@@ -15,6 +15,8 @@ from geometry_msgs.msg import PoseStamped
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import CameraInfo, Image, Imu, JointState
 from tf2_msgs.msg import TFMessage
+from visualization_msgs.msg import MarkerArray, Marker
+from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
 
 from g1_sim.node import G1SimNode
 
@@ -112,19 +114,30 @@ class RosIntegrationTest(unittest.TestCase):
         try:
             sim_node = G1SimNode(parameter_overrides=[
                 Parameter('enable_sensors', value=True),
-                Parameter('motion_mode', value='kinematic_sweep')])
+                Parameter('motion_mode', value='kinematic_sweep'),
+                Parameter('publish_robot_visuals', value=True)])
             self.assertIsNone(sim_node.imu_pub)
             client = Node('g1_sweep_test')
-            poses = []
+            poses, visuals = [], []
             client.create_subscription(PoseStamped, '/g1/ground_truth/base_pose', poses.append, 10)
+            qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                             reliability=ReliabilityPolicy.RELIABLE)
+            client.create_subscription(MarkerArray, '/g1/visual_markers', visuals.append, qos)
             executor.add_node(sim_node)
             executor.add_node(client)
             deadline = time.monotonic() + 10
-            while not poses and time.monotonic() < deadline:
+            while (not poses or not visuals) and time.monotonic() < deadline:
                 executor.spin_once(timeout_sec=0.1)
             self.assertTrue(poses, 'No ground-truth pose received')
             self.assertEqual(poses[-1].header.frame_id, 'odom')
             self.assertGreater(poses[-1].pose.position.z, 0.0)
+            self.assertTrue(visuals, 'No visual markers received')
+            self.assertGreaterEqual(len(visuals[-1].markers), 30)
+            pelvis = next(m for m in visuals[-1].markers if m.mesh_resource.endswith('/pelvis.STL'))
+            self.assertEqual(pelvis.header.frame_id, 'odom')
+            self.assertEqual(pelvis.type, Marker.MESH_RESOURCE)
+            self.assertGreater(pelvis.color.a, 0)
+            self.assertTrue(os.path.isfile(pelvis.mesh_resource.removeprefix('file://')))
         finally:
             executor.shutdown()
             if client is not None:

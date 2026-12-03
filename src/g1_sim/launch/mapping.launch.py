@@ -25,7 +25,8 @@ def _start_nodes(context):
     simulator = Node(
         package='g1_sim', executable='g1_sim', name='g1_sim', output='screen',
         parameters=[{'viewer': ParameterValue(LaunchConfiguration('viewer'), value_type=bool),
-                     'enable_sensors': True, 'motion_mode': motion, 'use_sim_time': False}])
+                     'enable_sensors': True, 'motion_mode': motion, 'use_sim_time': False,
+                     'publish_robot_visuals': ParameterValue(LaunchConfiguration('robot_visuals'), value_type=bool)}])
     mapper_parameters = {'use_sim_time': True, 'frame_id': 'base_link',
                          'odom_frame_id': 'odom', 'map_frame_id': 'map',
                          'database_path': database, 'subscribe_depth': True,
@@ -63,6 +64,8 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('viewer', default_value='false', description='Show MuJoCo viewer'),
         DeclareLaunchArgument('map_viewer', default_value='false', description='Show RViz map viewer'),
+        DeclareLaunchArgument('robot_visuals', default_value=LaunchConfiguration('map_viewer'),
+                              description='Publish G1 visual markers (defaults to map_viewer)'),
         DeclareLaunchArgument('motion_mode', default_value='physics',
                               choices=['physics', 'kinematic_sweep'],
                               description='Use a nonphysical scripted sweep for mapping tests'),

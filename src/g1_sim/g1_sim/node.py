@@ -9,6 +9,8 @@ from geometry_msgs.msg import PoseStamped, TransformStamped
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import CameraInfo, Image, Imu, JointState
 from tf2_ros import TransformBroadcaster
+from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
+from visualization_msgs.msg import Marker, MarkerArray
 
 from .simulation import G1Simulation
 
@@ -24,6 +26,17 @@ class G1SimNode(Node):
         self.sensors_enabled = self.get_parameter('enable_sensors').value
         motion_mode = self.get_parameter('motion_mode').value
         self.sim = G1Simulation(path, with_sensors=self.sensors_enabled, motion_mode=motion_mode)
+        self.declare_parameter('publish_robot_visuals', False)
+        self.robot_visuals = None
+        self.visual_pub = None
+        if self.get_parameter('publish_robot_visuals').value:
+            if not self.sensors_enabled:
+                raise ValueError('Robot visuals need sensor ground-truth TF; enable_sensors must be true')
+            from .robot_visual import RobotVisuals
+            self.robot_visuals = RobotVisuals(self.sim, path)
+            qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                             durability=DurabilityPolicy.TRANSIENT_LOCAL)
+            self.visual_pub = self.create_publisher(MarkerArray, '/g1/visual_markers', qos)
         self.sweep_finished = False
         self.sensors = None
         self.tick_count = 0
@@ -81,6 +94,8 @@ class G1SimNode(Node):
             samples = self.sensors.samples() if self.sensors else None
             self.tick_count += 1
             images = None
+            visuals = (self.robot_visuals.snapshot()
+                       if self.robot_visuals and self.tick_count % 20 == 0 else None)
             if self.sensors and self.tick_count % 10 == 0:
                 try:
                     images = self.sensors.render()
@@ -111,6 +126,26 @@ class G1SimNode(Node):
         self.joints_pub.publish(joints)
         if samples is not None:
             self.publish_sensors(clock.clock, samples, images)
+        if visuals is not None:
+            self.publish_visuals(clock.clock, visuals)
+
+    def publish_visuals(self, stamp, visuals):
+        markers = MarkerArray()
+        for geom, uri, rgba, scale, position, quat in visuals:
+            marker = Marker()
+            marker.header.stamp = stamp
+            marker.header.frame_id = 'odom'
+            marker.ns = 'g1_visual'
+            marker.id = geom
+            marker.type = Marker.MESH_RESOURCE
+            marker.action = Marker.ADD
+            marker.mesh_resource = uri
+            marker.pose.position.x, marker.pose.position.y, marker.pose.position.z = map(float, position)
+            marker.pose.orientation.w, marker.pose.orientation.x, marker.pose.orientation.y, marker.pose.orientation.z = map(float, quat)
+            marker.scale.x, marker.scale.y, marker.scale.z = map(float, scale)
+            marker.color.r, marker.color.g, marker.color.b, marker.color.a = map(float, rgba)
+            markers.markers.append(marker)
+        self.visual_pub.publish(markers)
 
     @staticmethod
     def transform(stamp, child, pose):

@@ -53,6 +53,7 @@ class MappingIntegrationTest(unittest.TestCase):
         from rtabmap_msgs.msg import MapGraph
         from nav_msgs.msg import OccupancyGrid
         from sensor_msgs.msg import PointCloud2
+        from visualization_msgs.msg import MarkerArray
         from collections import deque
         import math
         import struct
@@ -79,19 +80,20 @@ class MappingIntegrationTest(unittest.TestCase):
             with open(log_path, 'w+') as log:
                 process = subprocess.Popen(
                     ['ros2', 'launch', 'g1_sim', 'mapping.launch.py', 'viewer:=false',
-                     'motion_mode:=kinematic_sweep',
+                     'motion_mode:=kinematic_sweep', 'robot_visuals:=true',
                      'database_path:=' + os.path.join(directory, 'sweep.db')],
                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                 rclpy.init()
                 node = Node('g1_sweep_mapping_test')
                 poses, graphs = [], []
-                grids, clouds = deque(maxlen=1), deque(maxlen=1)
+                grids, clouds, markers = deque(maxlen=1), deque(maxlen=1), deque(maxlen=1)
                 node.create_subscription(PoseStamped, '/g1/ground_truth/base_pose', poses.append, 10)
                 graph_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                                        reliability=ReliabilityPolicy.RELIABLE)
                 node.create_subscription(MapGraph, '/rtabmap/mapGraph', graphs.append, graph_qos)
                 node.create_subscription(OccupancyGrid, '/rtabmap/map', grids.append, graph_qos)
                 node.create_subscription(PointCloud2, '/rtabmap/cloud_map', clouds.append, graph_qos)
+                node.create_subscription(MarkerArray, '/g1/visual_markers', markers.append, graph_qos)
                 try:
                     deadline = time.monotonic() + 150
                     while time.monotonic() < deadline and process.poll() is None:
@@ -100,7 +102,7 @@ class MappingIntegrationTest(unittest.TestCase):
                                 and any(len(graph.poses_id) >= 2 for graph in graphs)
                                 and grids and grids[-1].info.width and grids[-1].info.height
                                 and any(cell >= 0 for cell in grids[-1].data)
-                                and clouds and has_3d_points(clouds[-1])):
+                                and clouds and has_3d_points(clouds[-1]) and markers):
                             break
                     log.flush()
                     log.seek(0)
@@ -119,6 +121,15 @@ class MappingIntegrationTest(unittest.TestCase):
                     self.assertEqual(cloud.header.frame_id, 'map')
                     self.assertTrue(has_3d_points(cloud),
                                     'Map cloud lacks meaningful 3D height variation; launch output:\n' + output)
+                    self.assertTrue(markers and len(markers[-1].markers) >= 30,
+                                    'No G1 visual markers; launch output:\n' + output)
+                    self.assertTrue(all(m.header.frame_id == 'odom' for m in markers[-1].markers))
+                    evaluation = subprocess.run(['ros2', 'run', 'g1_sim', 'g1_evaluate_map'],
+                                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                                text=True, timeout=60)
+                    self.assertEqual(evaluation.returncode, 0, evaluation.stdout + '\n' + output)
+                    self.assertIn('Wall front', evaluation.stdout)
+                    self.assertIn('Finite cloud points:', evaluation.stdout)
                 finally:
                     node.destroy_node()
                     rclpy.shutdown()

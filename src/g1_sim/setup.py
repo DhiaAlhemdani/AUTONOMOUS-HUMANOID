@@ -19,5 +19,6 @@ setup(
     maintainer_email='maintainers@users.noreply.github.com',
     description='Simulation-only MuJoCo G1 joint bridge for ROS 2.',
     license='MIT',
-    entry_points={'console_scripts': ['g1_sim = g1_sim.node:main']},
+    entry_points={'console_scripts': ['g1_sim = g1_sim.node:main',
+                                      'g1_evaluate_map = g1_sim.evaluate_map:main']},
 )

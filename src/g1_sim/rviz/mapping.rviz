@@ -55,6 +55,16 @@ Visualization Manager:
       Decay Time: 0
       Selectable: true
       Use Fixed Frame: true
+    - Class: rviz_default_plugins/MarkerArray
+      Name: G1 Visual Model
+      Enabled: true
+      Value: true
+      Topic:
+        Value: /g1/visual_markers
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Depth: 1
   Global Options:
     Background Color: 35; 39; 47
     Fixed Frame: map

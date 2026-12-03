@@ -5,6 +5,8 @@ import math
 import mujoco
 import numpy as np
 
+from .scene import MAPPING_BOXES
+
 
 class G1Simulation:
     """Simulation modes: normal physics or a nonphysical mapping-only kinematic sweep."""
@@ -26,11 +28,7 @@ class G1Simulation:
             torso.add_camera(name='g1_rgbd_camera', pos=[0.1, 0.0, 0.4],
                              quat=[0.5, 0.5, -0.5, -0.5], fovy=60.0)
             # Simple landmarks for an initial mapping scene, not a navigation benchmark.
-            for name, pos, size, rgba in (
-                ('mapping_box_left', [2.0, 0.65, 0.5], [0.3, 0.3, 0.5], [0.8, 0.2, 0.1, 1]),
-                ('mapping_box_right', [2.5, -0.75, 0.7], [0.3, 0.3, 0.7], [0.1, 0.3, 0.8, 1]),
-                ('mapping_wall', [4.0, 0, 1.0], [0.1, 3.0, 1.0], [0.65, 0.65, 0.65, 1]),
-            ):
+            for name, pos, size, rgba in MAPPING_BOXES:
                 spec.worldbody.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_BOX,
                                         pos=pos, size=size, rgba=rgba)
             self.model = spec.compile()

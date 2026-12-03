@@ -193,8 +193,12 @@ DOCKER_CONTEXT=default ./docker/run-viewer.sh --mapping-sweep --map-viewer
 ```
 
 This opens both MuJoCo and RViz in the same container. In RViz the fixed frame is
-`map`; use the **Occupancy Grid** and **Assembled Map Cloud** checkboxes to
-show either layer separately or together. Orbit and zoom with the mouse. The 2D
+`map`; use the **Occupancy Grid**, **Assembled Map Cloud**, and **G1 Visual
+Model** checkboxes to show layers separately or together. The G1 display uses
+the actual MuJoCo visual meshes and poses as markers; it is not a URDF or a
+robot-state-publisher model. Its link poses are simulation ground truth in
+`odom`, rendered in `map` through RTAB-Map's TF. Orbit and zoom with the mouse.
+The 2D
 occupancy grid is a top-down projection; the point cloud shows the 3D occupancy
 points (sweep mode requests `Grid/3D=true`). Watch for wall shape, duplicated or
 smeared surfaces and missing regions as the sweep moves. A nonempty graph or map
@@ -223,8 +227,42 @@ force 3D grid generation. This starts a **new** live run, not a replay of your
 previous sweep database; the earlier database remains in the persistent volume.
 
 For direct ROS launches, `map_viewer:=true` enables RViz independently of the
-MuJoCo `viewer` argument. Both require a graphical display. All of this still
-uses ground-truth odometry, not VIO, walking, balance, or a trained policy.
+MuJoCo `viewer` argument. It also enables visual markers by default; set
+`robot_visuals:=false` to disable them or `robot_visuals:=true` to publish them
+without RViz. The marker mesh file URLs point to the installed Menagerie assets
+inside the container; a remote RViz would need the same paths and files. Both
+windows require a graphical display. All of this still uses ground-truth
+odometry, not VIO, walking, balance, or a trained policy.
+
+### Compare the live map with the known scene
+
+While the same sweep container is **still running**, wait for the completion
+message and for the RViz map and graph to settle. In a second terminal run:
+
+```sh
+docker --context default exec g1-sim /humanoid-entrypoint.sh \
+  ros2 run g1_sim g1_evaluate_map
+```
+
+This subscribes to the live `/rtabmap/cloud_map` (it does not read a saved DB),
+transforms it to the MuJoCo `odom` frame using the **latest** map-to-odom TF,
+and compares each finite point to the nearest surface of the known floor, two
+boxes, or wall. It reports median and 90th-percentile distances, the fraction
+within 0.10 m, and nearest-surface assignment counts. It also divides the wall's
+front face into 0.10 m cells and counts cells with a point within 0.10 m of the
+face. Cloud and TF timestamps are printed: because the latest TF may not be from
+the cloud's exact timestamp, use these numbers only after the map has settled.
+The tool waits up to 45 wall-clock seconds for a nonempty cloud and TF; adjust
+with `--timeout 90` if needed.
+
+These are **descriptive checks**, not pass/fail scores. The wall cell denominator
+includes occluded and out-of-view areas, and the closest-surface test can give
+credit to points near the wrong surface (including the infinite floor). Voxel
+size, segmentation, image coverage, and the chosen 0.10 m threshold affect the
+results. This assumes the unmodified mapping scene and perfect ground-truth
+odometry; it does not measure VIO, general SLAM accuracy, or full completeness.
+The report uses the current live map, so rerun it after changes to see a new
+snapshot. Press Ctrl+C in the original terminal to stop after inspection.
 
 To run all simulation and ROS integration tests inside the image:
 
