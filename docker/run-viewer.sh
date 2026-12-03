@@ -27,16 +27,21 @@ if [[ -z "$(xauth -f "$auth_file" list)" ]]; then
 fi
 
 # Software rendering avoids requiring NVIDIA Container Toolkit for this first viewer.
-if [[ "${1:-}" == '--mapping' && $# -eq 1 ]]; then
-    command=(ros2 launch g1_sim mapping.launch.py viewer:=true)
-elif [[ "${1:-}" == '--mapping-sweep' && $# -eq 1 ]]; then
-    command=(ros2 launch g1_sim mapping.launch.py viewer:=true motion_mode:=kinematic_sweep)
-elif [[ $# -eq 0 ]]; then
-    command=(ros2 run g1_sim g1_sim --ros-args -p viewer:=true)
-else
-    echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep]' >&2
-    exit 1
-fi
+case "$*" in
+    '')
+        command=(ros2 run g1_sim g1_sim --ros-args -p viewer:=true) ;;
+    '--mapping')
+        command=(ros2 launch g1_sim mapping.launch.py viewer:=true) ;;
+    '--mapping --map-viewer')
+        command=(ros2 launch g1_sim mapping.launch.py viewer:=true map_viewer:=true) ;;
+    '--mapping-sweep')
+        command=(ros2 launch g1_sim mapping.launch.py viewer:=true motion_mode:=kinematic_sweep) ;;
+    '--mapping-sweep --map-viewer')
+        command=(ros2 launch g1_sim mapping.launch.py viewer:=true motion_mode:=kinematic_sweep map_viewer:=true) ;;
+    *)
+        echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep] [--map-viewer]' >&2
+        exit 1 ;;
+esac
 
 docker run --rm -it --name g1-sim \
     -e DISPLAY -e XAUTHORITY=/tmp/.g1-Xauthority -e LIBGL_ALWAYS_SOFTWARE=1 \

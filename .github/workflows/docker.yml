@@ -55,7 +55,20 @@ jobs:
       - name: Test G1 MuJoCo simulation and ROS bridge
         run: |
           docker run --rm autonomous-humanoid:ci ros2 pkg prefix g1_sim
+          docker run --rm autonomous-humanoid:ci ros2 pkg prefix rviz2
           docker run --rm -e G1_TEST_RENDER=1 -e G1_TEST_MAPPING=1 autonomous-humanoid:ci python3 -m unittest discover -s /workspace/tests -v
+
+      - name: Smoke test RViz with a virtual display
+        run: |
+          docker run --rm -e QT_QPA_PLATFORM=xcb -e EGL_PLATFORM=x11 autonomous-humanoid:ci bash -c '
+            set +e
+            xvfb-run -a timeout --signal=INT 15s rviz2 -d /workspace/install/share/g1_sim/rviz/mapping.rviz
+            status=$?
+            if [ "$status" -ne 124 ]; then
+              echo "RViz exited before the timeout (status $status)" >&2
+              exit 1
+            fi
+          '
 
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'

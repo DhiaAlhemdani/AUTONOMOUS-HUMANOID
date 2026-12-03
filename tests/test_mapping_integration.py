@@ -51,6 +51,28 @@ class MappingIntegrationTest(unittest.TestCase):
         from rclpy.node import Node
         from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
         from rtabmap_msgs.msg import MapGraph
+        from nav_msgs.msg import OccupancyGrid
+        from sensor_msgs.msg import PointCloud2
+        from collections import deque
+        import math
+        import struct
+
+        def has_3d_points(cloud):
+            z_field = next((field for field in cloud.fields if field.name == 'z'), None)
+            if not z_field or z_field.datatype != 7 or not cloud.width or not cloud.height:
+                return False
+            endian = '>' if cloud.is_bigendian else '<'
+            total = cloud.width * cloud.height
+            stride = max(1, total // 10000)
+            z_values = []
+            for i in range(0, total, stride):
+                offset = (i // cloud.width) * cloud.row_step + (i % cloud.width) * cloud.point_step + z_field.offset
+                if offset + 4 > len(cloud.data):
+                    return False
+                z = struct.unpack_from(endian + 'f', cloud.data, offset)[0]
+                if math.isfinite(z):
+                    z_values.append(z)
+            return bool(z_values and max(z_values) - min(z_values) > 0.1)
 
         with tempfile.TemporaryDirectory() as directory:
             log_path = os.path.join(directory, 'sweep.log')
@@ -63,16 +85,22 @@ class MappingIntegrationTest(unittest.TestCase):
                 rclpy.init()
                 node = Node('g1_sweep_mapping_test')
                 poses, graphs = [], []
+                grids, clouds = deque(maxlen=1), deque(maxlen=1)
                 node.create_subscription(PoseStamped, '/g1/ground_truth/base_pose', poses.append, 10)
                 graph_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                                        reliability=ReliabilityPolicy.RELIABLE)
                 node.create_subscription(MapGraph, '/rtabmap/mapGraph', graphs.append, graph_qos)
+                node.create_subscription(OccupancyGrid, '/rtabmap/map', grids.append, graph_qos)
+                node.create_subscription(PointCloud2, '/rtabmap/cloud_map', clouds.append, graph_qos)
                 try:
                     deadline = time.monotonic() + 150
                     while time.monotonic() < deadline and process.poll() is None:
                         rclpy.spin_once(node, timeout_sec=0.2)
-                        if poses and poses[-1].pose.position.x >= 0.6 and any(
-                                len(graph.poses_id) >= 2 for graph in graphs):
+                        if (poses and poses[-1].pose.position.x >= 0.6
+                                and any(len(graph.poses_id) >= 2 for graph in graphs)
+                                and grids and grids[-1].info.width and grids[-1].info.height
+                                and any(cell >= 0 for cell in grids[-1].data)
+                                and clouds and has_3d_points(clouds[-1])):
                             break
                     log.flush()
                     log.seek(0)
@@ -81,6 +109,16 @@ class MappingIntegrationTest(unittest.TestCase):
                                     'Sweep did not reach 0.6 m; launch output:\n' + output)
                     self.assertTrue(any(len(graph.poses_id) >= 2 for graph in graphs),
                                     'RTAB-Map graph did not grow to two nodes; launch output:\n' + output)
+                    self.assertTrue(grids and grids[-1].info.width and grids[-1].info.height
+                                    and any(cell >= 0 for cell in grids[-1].data),
+                                    'No non-empty occupancy grid; launch output:\n' + output)
+                    self.assertTrue(clouds and clouds[-1].width * clouds[-1].height > 0,
+                                    'No non-empty map cloud; launch output:\n' + output)
+                    self.assertEqual(grids[-1].header.frame_id, 'map')
+                    cloud = clouds[-1]
+                    self.assertEqual(cloud.header.frame_id, 'map')
+                    self.assertTrue(has_3d_points(cloud),
+                                    'Map cloud lacks meaningful 3D height variation; launch output:\n' + output)
                 finally:
                     node.destroy_node()
                     rclpy.shutdown()

@@ -182,6 +182,38 @@ logs rather than assuming mapping worked. To run headlessly, use the `g1-map`
 command above with `motion_mode:=kinematic_sweep` appended. You can override
 `database_path` explicitly, but doing so can reuse or modify the chosen database.
 
+### View the sweep map in RViz
+
+After updating the checkout, rebuild the image (the viewer needs the RViz package).
+With Docker context `default`, use the same host-network workaround if necessary:
+
+```sh
+docker --context default build --network=host -t autonomous-humanoid:local .
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --mapping-sweep --map-viewer
+```
+
+This opens both MuJoCo and RViz in the same container. In RViz the fixed frame is
+`map`; use the **Occupancy Grid** and **Assembled Map Cloud** checkboxes to
+show either layer separately or together. Orbit and zoom with the mouse. The 2D
+occupancy grid is a top-down projection; the point cloud shows the 3D occupancy
+points (sweep mode requests `Grid/3D=true`). Watch for wall shape, duplicated or
+smeared surfaces and missing regions as the sweep moves. A nonempty graph or map
+is not itself proof of accurate mapping. Software rendering of two windows and
+map assembly may slow the simulation; allow time for data to appear.
+
+The displays subscribe to `/rtabmap/map` and `/rtabmap/cloud_map` with reliable,
+transient-local QoS. Map generation is subscriber-driven: if a display is empty,
+ensure it is enabled, wait for frames, check its RViz status and the mapper logs.
+A missing `map` frame while RTAB-Map starts is normal; persistent errors are not.
+RViz closing does not stop the mapping process; stop the launch with Ctrl+C.
+The normal mapping mode also supports `--mapping --map-viewer`, but it does not
+force 3D grid generation. This starts a **new** live run, not a replay of your
+previous sweep database; the earlier database remains in the persistent volume.
+
+For direct ROS launches, `map_viewer:=true` enables RViz independently of the
+MuJoCo `viewer` argument. Both require a graphical display. All of this still
+uses ground-truth odometry, not VIO, walking, balance, or a trained policy.
+
 To run all simulation and ROS integration tests inside the image:
 
 ```sh

@@ -52,6 +52,11 @@ RUN git init -q /tmp/menagerie \
     && cp -a /tmp/menagerie/unitree_g1 /opt/humanoid/models/ \
     && rm -rf /tmp/menagerie
 
+# Keep the GUI dependency separate so existing Python and G1 model layers stay cached.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ros-jazzy-rviz2 python3-yaml xvfb xauth \
+    && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /workspace
 COPY src /workspace/src
 COPY scripts /workspace/scripts
