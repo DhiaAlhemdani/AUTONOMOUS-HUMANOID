@@ -140,3 +140,65 @@ class MappingIntegrationTest(unittest.TestCase):
                     except subprocess.TimeoutExpired:
                         os.killpg(process.pid, signal.SIGKILL)
                         process.wait()
+
+    def test_visual_odometry_sweep_tracks_and_grows_map(self):
+        import json
+        import rclpy
+        from rclpy.node import Node
+        from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+        from rtabmap_msgs.msg import MapGraph
+        from std_msgs.msg import String
+
+        with tempfile.TemporaryDirectory() as directory:
+            with open(os.path.join(directory, 'visual.log'), 'w+') as log:
+                process = subprocess.Popen(
+                    ['ros2', 'launch', 'g1_sim', 'mapping.launch.py', 'viewer:=false',
+                     'motion_mode:=kinematic_sweep', 'odometry_source:=visual',
+                     'database_path:=' + os.path.join(directory, 'vo.db')],
+                    stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                rclpy.init()
+                node = Node('g1_vo_integration_test')
+                reports, graphs = [], []
+                qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                                 reliability=ReliabilityPolicy.RELIABLE)
+                node.create_subscription(String, '/g1/visual_odom_comparison',
+                                         lambda msg: reports.append(json.loads(msg.data)), qos)
+                node.create_subscription(MapGraph, '/rtabmap/mapGraph', graphs.append, qos)
+                try:
+                    deadline = time.monotonic() + 240
+                    while time.monotonic() < deadline and process.poll() is None:
+                        rclpy.spin_once(node, timeout_sec=0.2)
+                        metrics = reports[-1]['metrics'] if reports else None
+                        if (metrics and reports[-1]['matched_samples'] >= 3
+                                and metrics['ground_truth_displacement_m'] >= 0.4
+                                and metrics['visual_displacement_m'] >= 0.1
+                                and any(len(graph.poses_id) >= 2 for graph in graphs)):
+                            break
+                    log.flush()
+                    log.seek(0)
+                    output = log.read()[-20000:]
+                    report = reports[-1] if reports else None
+                    self.assertIsNotNone(report, 'No VO comparison; launch output:\n' + output)
+                    self.assertGreaterEqual(report['matched_samples'], 3, str(report) + '\n' + output)
+                    self.assertIsNotNone(report['metrics'], str(report) + '\n' + output)
+                    self.assertGreaterEqual(report['metrics']['ground_truth_displacement_m'], 0.4,
+                                            str(report) + '\n' + output)
+                    self.assertGreaterEqual(report['metrics']['visual_displacement_m'], 0.1,
+                                            str(report) + '\n' + output)
+                    self.assertTrue(any(len(graph.poses_id) >= 2 for graph in graphs),
+                                    'Visual-odometry map graph did not grow; launch output:\n' + output)
+                    evaluation = subprocess.run(['ros2', 'run', 'g1_sim', 'g1_evaluate_map', '--timeout', '20'],
+                                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                                text=True, timeout=30)
+                    self.assertNotEqual(evaluation.returncode, 0, evaluation.stdout)
+                    self.assertIn('requires ground-truth odom', evaluation.stdout)
+                finally:
+                    node.destroy_node()
+                    rclpy.shutdown()
+                    if process.poll() is None:
+                        os.killpg(process.pid, signal.SIGINT)
+                    try:
+                        process.wait(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(process.pid, signal.SIGKILL)
+                        process.wait()

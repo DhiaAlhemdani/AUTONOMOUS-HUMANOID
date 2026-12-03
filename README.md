@@ -93,9 +93,10 @@ use the Compose command in the preceding section.
 
 ## RGB-D, IMU and initial mapping
 
-The optional mapping mode enables a torso-mounted simulated camera and IMU,
-three simple landmarks, and RTAB-Map. **It uses perfect MuJoCo ground-truth
-poses as odometry**, not visual odometry, sensor fusion, or a learned policy.
+The default mapping mode enables a torso-mounted simulated camera and IMU,
+three simple landmarks, and RTAB-Map. **By default it uses perfect MuJoCo
+ground-truth poses as odometry**, not visual odometry, sensor fusion, or a
+learned policy. The optional RGB-D visual-odometry sweep is described below.
 IMU orientation is marked unavailable; gyro and acceleration are published, but
 the RTAB-Map configuration does not fuse the IMU. With no locomotion controller,
 the stationary robot sees only a limited part of the environment. This is a
@@ -234,6 +235,65 @@ inside the container; a remote RViz would need the same paths and files. Both
 windows require a graphical display. All of this still uses ground-truth
 odometry, not VIO, walking, balance, or a trained policy.
 
+### Experimental RGB-D visual odometry sweep
+
+This separate mode estimates motion from RGB and depth using RTAB-Map's
+`rgbd_odometry`; it does **not** fuse the IMU and is not VIO. Ground truth is
+published solely for comparison: it is not supplied as odometry, a TF guess,
+or a correction to the visual estimator or mapper. The mapper synchronizes the
+estimated odometry topic with RGB-D frames. The sensor-to-base transforms are
+computed from MuJoCo's simulated robot kinematics. The estimated `odom` frame is
+not the ground-truth world frame.
+
+To improve feature availability, this mode applies deterministic colored patch
+textures to the same wall and boxes; their geometry is unchanged. After a five
+simulated-second stationary warmup, the usual 20 simulated-second, 1.2 m
+nonphysical sweep runs and then holds. As before, there is no walking, physics,
+IMU output or balance in the sweep. Software rendering and visual odometry can
+run slower than real time, and tracking may fail despite the textures.
+
+Stop the old container, rebuild after pulling, and start the VO sweep:
+
+```sh
+docker --context default build --network=host -t autonomous-humanoid:local .
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --mapping-sweep --map-viewer --visual-odometry --host-ipc
+```
+
+`--host-ipc` remains an opt-in workaround that reduces container isolation;
+omit it if not needed. Each VO sweep gets a new `/data/rtabmap_vo_sweep_*.db`
+in the existing Docker volume, without overwriting earlier maps. The G1 marker
+model follows the **estimated** base pose in this mode; its articulated shape is
+still taken from simulated ground-truth joint kinematics. It may be absent or
+stale when tracking is lost. Direct launch uses `motion_mode:=kinematic_sweep
+odometry_source:=visual`; visual odometry is currently restricted to the sweep.
+
+A comparison node starts with the sweep and keeps a bounded history. Wait for the
+sweep completion message and allow processing to catch up. While the container
+is still running, inspect its latest report in another terminal:
+
+```sh
+docker --context default exec g1-sim /humanoid-entrypoint.sh \
+  ros2 topic echo /g1/visual_odom_comparison --qos-durability transient_local --once
+```
+
+The report pairs VO messages with camera-sample ground truth at **identical
+simulation timestamps**, anchors each trajectory to its first matched pose,
+and reports matched-sample count, start/end timestamps, matched ground-truth
+and VO displacements, translation error (latest, RMSE, maximum), and latest
+rotation error. `lost_frames`, invalid messages, evicted unmatched samples,
+last VO status/time, and the last matched timestamp expose gaps and failures.
+An empty `metrics` value or very small matched ground-truth displacement does
+not establish tracking; the node may have missed startup or tracking may have
+been lost. A report ending before the robot finished doesn't cover the entire
+sweep. Errors cover matched samples only and can exclude lost intervals; do not
+interpret a low RMSE alone as success. The report is live and resets when the
+container stops; it is not saved in the map database. For detailed diagnostics,
+inspect launch logs for odometry lost or synchronization warnings.
+
+`g1_evaluate_map` below is **ground-truth-odom only** and deliberately refuses
+this VO mode because VO `odom` is not the MuJoCo world frame. This avoids a
+misleading scene-distance comparison without a valid world-frame alignment.
+
 ### Compare the live map with the known scene
 
 While the same sweep container is **still running**, wait for the completion
@@ -244,7 +304,8 @@ docker --context default exec g1-sim /humanoid-entrypoint.sh \
   ros2 run g1_sim g1_evaluate_map
 ```
 
-This subscribes to the live `/rtabmap/cloud_map` (it does not read a saved DB),
+In ground-truth-odometry mode only, this subscribes to the live
+`/rtabmap/cloud_map` (it does not read a saved DB),
 transforms it to the MuJoCo `odom` frame using the **latest** map-to-odom TF,
 and compares each finite point to the nearest surface of the known floor, two
 boxes, or wall. It reports median and 90th-percentile distances, the fraction

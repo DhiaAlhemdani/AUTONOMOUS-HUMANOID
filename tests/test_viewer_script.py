@@ -52,6 +52,16 @@ print(json.dumps(sys.argv[1:]))
         self.assertIn('map_viewer:=true', args)
         self.assertIn('reduces container isolation', result.stderr)
 
+    def test_visual_odometry_is_opt_in(self):
+        result = self.run_viewer('--mapping-sweep', '--visual-odometry', '--map-viewer')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = json.loads(result.stdout)
+        self.assertIn('motion_mode:=kinematic_sweep', args)
+        self.assertIn('odometry_source:=visual', args)
+        self.assertIn('map_viewer:=true', args)
+        self.assertNotEqual(self.run_viewer('--visual-odometry').returncode, 0)
+        self.assertNotEqual(self.run_viewer('--mapping', '--visual-odometry').returncode, 0)
+
     def test_invalid_combinations_are_rejected(self):
         for options in [('--map-viewer',), ('--mapping', '--mapping-sweep'), ('--invalid',)]:
             with self.subTest(options=options):

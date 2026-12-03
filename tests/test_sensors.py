@@ -55,6 +55,42 @@ class G1SensorTest(unittest.TestCase):
         np.testing.assert_allclose(moved['imu'][0] - initial['imu'][0], [0.6, 0, 0], atol=1e-7)
         sensors.close()
 
+    def test_visual_odom_extrinsics_are_base_relative_and_motion_invariant(self):
+        from g1_sim.pose_math import relative_pose, rotation_matrix
+        sim = G1Simulation(MODEL_PATH, with_sensors=True, motion_mode='kinematic_sweep',
+                           sweep_delay=5.0, textured_scene=True)
+        sensors = G1Sensors(sim)
+        initial = sensors.samples()
+        relative_camera = relative_pose(initial['base'], initial['camera'])
+        relative_imu = relative_pose(initial['base'], initial['imu'])
+        sim.step(2500)  # VO warmup: no movement for first 5 simulated seconds
+        self.assertAlmostEqual(sim.data.qpos[sim._base_qpos_index], 0)
+        sim.step(5000)
+        moved = sensors.samples()
+        self.assertAlmostEqual(moved['base'][0][0] - initial['base'][0][0], 0.6)
+        for reference, frame in [(relative_camera, 'camera'), (relative_imu, 'imu')]:
+            measured = relative_pose(moved['base'], moved[frame])
+            np.testing.assert_allclose(reference[0], measured[0], atol=1e-8)
+            np.testing.assert_allclose(rotation_matrix(reference[1]), rotation_matrix(measured[1]), atol=1e-8)
+        self.assertGreaterEqual(sim.model.ntex, 5)
+        sensors.close()
+
+    @unittest.skipUnless(os.environ.get('G1_TEST_RENDER') == '1', 'Needs EGL rendering')
+    def test_textured_visual_scene_renders_differently(self):
+        self.sensors.samples()
+        original, _ = self.sensors.render()
+        textured_sim = G1Simulation(MODEL_PATH, with_sensors=True,
+                                    motion_mode='kinematic_sweep', textured_scene=True)
+        textured_sensor = G1Sensors(textured_sim)
+        try:
+            textured_sensor.samples()
+            textured, depth = textured_sensor.render()
+            self.assertEqual(textured.shape, original.shape)
+            self.assertGreater(np.count_nonzero(np.any(textured != original, axis=2)), 1000)
+            self.assertGreater(np.count_nonzero(depth > 0), depth.size // 2)
+        finally:
+            textured_sensor.close()
+
     @unittest.skipUnless(os.environ.get('G1_TEST_RENDER') == '1', 'Needs EGL rendering')
     def test_registered_rgb_and_metric_depth(self):
         self.sensors.samples()

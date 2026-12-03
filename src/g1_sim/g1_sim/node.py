@@ -11,6 +11,9 @@ from sensor_msgs.msg import CameraInfo, Image, Imu, JointState
 from tf2_ros import TransformBroadcaster
 from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
 from visualization_msgs.msg import Marker, MarkerArray
+from std_msgs.msg import String
+
+from .pose_math import relative_pose
 
 from .simulation import G1Simulation
 
@@ -23,9 +26,17 @@ class G1SimNode(Node):
         path = self.get_parameter('model_path').value
         self.declare_parameter('enable_sensors', False)
         self.declare_parameter('motion_mode', 'physics')
+        self.declare_parameter('odometry_source', 'ground_truth')
+        self.odometry_source = self.get_parameter('odometry_source').value
+        if self.odometry_source not in ('ground_truth', 'visual'):
+            raise ValueError('odometry_source must be ground_truth or visual')
         self.sensors_enabled = self.get_parameter('enable_sensors').value
         motion_mode = self.get_parameter('motion_mode').value
-        self.sim = G1Simulation(path, with_sensors=self.sensors_enabled, motion_mode=motion_mode)
+        if self.odometry_source == 'visual' and (not self.sensors_enabled or motion_mode != 'kinematic_sweep'):
+            raise ValueError('Visual odometry currently requires a sensor-enabled kinematic sweep')
+        self.sim = G1Simulation(path, with_sensors=self.sensors_enabled, motion_mode=motion_mode,
+                                sweep_delay=5.0 if self.odometry_source == 'visual' else 0.0,
+                                textured_scene=self.odometry_source == 'visual')
         self.declare_parameter('publish_robot_visuals', False)
         self.robot_visuals = None
         self.visual_pub = None
@@ -48,6 +59,12 @@ class G1SimNode(Node):
             self.imu_pub = (self.create_publisher(Imu, '/g1/imu', 10)
                             if self.sim.motion_mode == 'physics' else None)
             self.pose_pub = self.create_publisher(PoseStamped, '/g1/ground_truth/base_pose', 10)
+            self.sample_pose_pub = (self.create_publisher(PoseStamped, '/g1/ground_truth/rgbd_pose', 50)
+                                    if self.odometry_source == 'visual' else None)
+            source_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                                    durability=DurabilityPolicy.TRANSIENT_LOCAL)
+            self.source_pub = self.create_publisher(String, '/g1/odometry_source', source_qos)
+            self.source_pub.publish(String(data=self.odometry_source))
             self.rgb_pub = self.create_publisher(Image, '/g1/camera/rgb/image_raw', 10)
             self.depth_pub = self.create_publisher(Image, '/g1/camera/depth/image_raw', 10)
             self.info_pub = self.create_publisher(CameraInfo, '/g1/camera/camera_info', 10)
@@ -96,6 +113,10 @@ class G1SimNode(Node):
             images = None
             visuals = (self.robot_visuals.snapshot()
                        if self.robot_visuals and self.tick_count % 20 == 0 else None)
+            if visuals is not None and self.odometry_source == 'visual':
+                base_pose = samples['base']
+                visuals = [(geom, uri, rgba, scale, *relative_pose(base_pose, (position, quat)))
+                           for geom, uri, rgba, scale, position, quat in visuals]
             if self.sensors and self.tick_count % 10 == 0:
                 try:
                     images = self.sensors.render()
@@ -104,7 +125,7 @@ class G1SimNode(Node):
                         f'RGB-D rendering failed: {exc}. Check EGL/Mesa support.')
                     raise
         if (self.sim.motion_mode == 'kinematic_sweep' and not self.sweep_finished
-                and self.sim.data.time >= self.sim.SWEEP_DURATION):
+                and self.sim.data.time >= self.sim.SWEEP_DURATION + self.sim.sweep_delay):
             self.sweep_finished = True
             self.get_logger().info('Kinematic mapping sweep completed; holding final pose.')
         if self.viewer:
@@ -134,7 +155,7 @@ class G1SimNode(Node):
         for geom, uri, rgba, scale, position, quat in visuals:
             marker = Marker()
             marker.header.stamp = stamp
-            marker.header.frame_id = 'odom'
+            marker.header.frame_id = 'base_link' if self.odometry_source == 'visual' else 'odom'
             marker.ns = 'g1_visual'
             marker.id = geom
             marker.type = Marker.MESH_RESOURCE
@@ -148,29 +169,40 @@ class G1SimNode(Node):
         self.visual_pub.publish(markers)
 
     @staticmethod
-    def transform(stamp, child, pose):
+    def transform(stamp, child, pose, parent='odom'):
         position, quaternion = pose
         msg = TransformStamped()
         msg.header.stamp = stamp
-        msg.header.frame_id = 'odom'
+        msg.header.frame_id = parent
         msg.child_frame_id = child
         msg.transform.translation.x, msg.transform.translation.y, msg.transform.translation.z = map(float, position)
         msg.transform.rotation.w, msg.transform.rotation.x, msg.transform.rotation.y, msg.transform.rotation.z = map(float, quaternion)
         return msg
 
     def publish_sensors(self, stamp, samples, images):
-        self.tf_pub.sendTransform([
-            self.transform(stamp, 'base_link', samples['base']),
-            self.transform(stamp, 'imu_link', samples['imu']),
-            self.transform(stamp, 'camera_optical_frame', samples['camera']),
-        ])
+        if self.odometry_source == 'visual':
+            # No ground-truth world->base TF is exposed to visual odometry.
+            # These are the simulated articulated sensor extrinsics in base_link.
+            transforms = [
+                self.transform(stamp, 'imu_link', relative_pose(samples['base'], samples['imu']), 'base_link'),
+                self.transform(stamp, 'camera_optical_frame', relative_pose(samples['base'], samples['camera']), 'base_link'),
+            ]
+        else:
+            transforms = [
+                self.transform(stamp, 'base_link', samples['base']),
+                self.transform(stamp, 'imu_link', samples['imu']),
+                self.transform(stamp, 'camera_optical_frame', samples['camera']),
+            ]
+        self.tf_pub.sendTransform(transforms)
         pose = PoseStamped()
         pose.header.stamp = stamp
-        pose.header.frame_id = 'odom'
+        pose.header.frame_id = 'ground_truth' if self.odometry_source == 'visual' else 'odom'
         position, quaternion = samples['base']
         pose.pose.position.x, pose.pose.position.y, pose.pose.position.z = map(float, position)
         pose.pose.orientation.w, pose.pose.orientation.x, pose.pose.orientation.y, pose.pose.orientation.z = map(float, quaternion)
         self.pose_pub.publish(pose)
+        if images is not None and self.sample_pose_pub is not None:
+            self.sample_pose_pub.publish(pose)
         if self.imu_pub is not None:
             imu = Imu()
             imu.header.stamp = stamp

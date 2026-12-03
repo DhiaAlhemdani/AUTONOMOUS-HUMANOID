@@ -146,6 +146,48 @@ class RosIntegrationTest(unittest.TestCase):
                 sim_node.destroy_node()
             rclpy.shutdown()
 
+    @patch('g1_sim.sensors.G1Sensors.render')
+    def test_visual_mode_never_publishes_ground_truth_as_odom_tf(self, render):
+        render.return_value = (np.zeros((240, 320, 3), dtype=np.uint8),
+                               np.ones((240, 320), dtype=np.float32))
+        rclpy.init()
+        sim_node = None
+        client = None
+        executor = SingleThreadedExecutor()
+        try:
+            sim_node = G1SimNode(parameter_overrides=[
+                Parameter('enable_sensors', value=True),
+                Parameter('motion_mode', value='kinematic_sweep'),
+                Parameter('odometry_source', value='visual'),
+                Parameter('publish_robot_visuals', value=True)])
+            client = Node('g1_visual_tf_test')
+            transforms, poses, visuals = [], [], []
+            client.create_subscription(TFMessage, '/tf', transforms.append, 100)
+            client.create_subscription(PoseStamped, '/g1/ground_truth/rgbd_pose', poses.append, 50)
+            qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                             reliability=ReliabilityPolicy.RELIABLE)
+            client.create_subscription(MarkerArray, '/g1/visual_markers', visuals.append, qos)
+            executor.add_node(sim_node)
+            executor.add_node(client)
+            deadline = time.monotonic() + 15
+            while not all((transforms, poses, visuals)) and time.monotonic() < deadline:
+                executor.spin_once(timeout_sec=0.1)
+            self.assertTrue(all((transforms, poses, visuals)))
+            frames = {(t.header.frame_id, t.child_frame_id)
+                      for message in transforms for t in message.transforms}
+            self.assertIn(('base_link', 'camera_optical_frame'), frames)
+            self.assertIn(('base_link', 'imu_link'), frames)
+            self.assertNotIn(('odom', 'base_link'), frames)
+            self.assertEqual(poses[-1].header.frame_id, 'ground_truth')
+            self.assertTrue(all(m.header.frame_id == 'base_link' for m in visuals[-1].markers))
+        finally:
+            executor.shutdown()
+            if client is not None:
+                client.destroy_node()
+            if sim_node is not None:
+                sim_node.destroy_node()
+            rclpy.shutdown()
+
     def test_optional_viewer_sync_and_close(self):
         rclpy.init()
         node = None

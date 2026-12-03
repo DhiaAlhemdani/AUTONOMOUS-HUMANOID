@@ -19,21 +19,28 @@ def main():
     from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
     from rclpy.time import Time
     from sensor_msgs.msg import PointCloud2
+    from std_msgs.msg import String
     from tf2_ros import Buffer, TransformListener, TransformException
 
     rclpy.init(args=[])
     node = Node('g1_map_evaluation')
     buffer = Buffer()
     listener = TransformListener(buffer, node)
-    received = []
+    received, source = [], []
     qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                      durability=DurabilityPolicy.TRANSIENT_LOCAL)
     node.create_subscription(PointCloud2, '/rtabmap/cloud_map', lambda msg: received.__setitem__(slice(None), [msg]), qos)
+    node.create_subscription(String, '/g1/odometry_source', lambda msg: source.__setitem__(slice(None), [msg.data]), qos)
     deadline = time.monotonic() + args.timeout
     error = 'No non-empty /rtabmap/cloud_map received'
     try:
         while time.monotonic() < deadline:
             rclpy.spin_once(node, timeout_sec=0.2)
+            if not source:
+                error = 'No /g1/odometry_source; start a current ground-truth mapping run'
+                continue
+            if source[0] != 'ground_truth':
+                raise RuntimeError('This scene evaluator requires ground-truth odom; visual odom is not the MuJoCo world frame')
             if not received or not received[0].width or not received[0].height:
                 continue
             cloud = received[0]

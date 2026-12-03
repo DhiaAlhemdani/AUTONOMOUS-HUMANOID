@@ -7,6 +7,7 @@ set -euo pipefail
 mode=standalone
 map_viewer=false
 host_ipc=false
+visual_odometry=false
 while (($#)); do
     case "$1" in
         --mapping|--mapping-sweep)
@@ -17,14 +18,20 @@ while (($#)); do
             mode="$1" ;;
         --map-viewer) map_viewer=true ;;
         --host-ipc) host_ipc=true ;;
+        --visual-odometry) visual_odometry=true ;;
         *)
-            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep] [--map-viewer] [--host-ipc]' >&2
+            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep] [--map-viewer] [--host-ipc] [--visual-odometry]' >&2
             exit 1 ;;
     esac
     shift
 done
 if [[ "$mode" == standalone && "$map_viewer" == true ]]; then
     echo '--map-viewer requires --mapping or --mapping-sweep.' >&2
+    exit 1
+fi
+
+if [[ "$visual_odometry" == true && "$mode" != --mapping-sweep ]]; then
+    echo '--visual-odometry currently requires --mapping-sweep.' >&2
     exit 1
 fi
 
@@ -61,6 +68,9 @@ case "$mode" in
     --mapping-sweep)
         command=(ros2 launch g1_sim mapping.launch.py viewer:=true motion_mode:=kinematic_sweep) ;;
 esac
+if [[ "$visual_odometry" == true ]]; then
+    command+=(odometry_source:=visual)
+fi
 if [[ "$map_viewer" == true ]]; then
     command+=(map_viewer:=true)
 fi

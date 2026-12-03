@@ -14,10 +14,16 @@ class G1Simulation:
     SWEEP_DURATION = 20.0  # simulated seconds
     SWEEP_DISTANCE = 1.2  # metres in world +X
 
-    def __init__(self, model_path, *, with_sensors=False, motion_mode='physics'):
+    def __init__(self, model_path, *, with_sensors=False, motion_mode='physics',
+                 sweep_delay=0.0, textured_scene=False):
         if motion_mode not in ('physics', 'kinematic_sweep'):
             raise ValueError(f'Unknown simulation motion_mode: {motion_mode}')
+        if not math.isfinite(sweep_delay) or sweep_delay < 0:
+            raise ValueError('sweep_delay must be finite and nonnegative')
+        if textured_scene and not with_sensors:
+            raise ValueError('textured_scene requires sensors')
         self.motion_mode = motion_mode
+        self.sweep_delay = float(sweep_delay)
         if with_sensors:
             # Modify the in-memory model only; the pinned upstream files are untouched.
             spec = mujoco.MjSpec.from_file(str(model_path))
@@ -28,9 +34,23 @@ class G1Simulation:
             torso.add_camera(name='g1_rgbd_camera', pos=[0.1, 0.0, 0.4],
                              quat=[0.5, 0.5, -0.5, -0.5], fovy=60.0)
             # Simple landmarks for an initial mapping scene, not a navigation benchmark.
-            for name, pos, size, rgba in MAPPING_BOXES:
+            for index, (name, pos, size, rgba) in enumerate(MAPPING_BOXES):
+                material = ''
+                if textured_scene:
+                    # Deterministic, non-repeating color patches improve visual features
+                    # while leaving all reference geometry unchanged.
+                    rng = np.random.default_rng(1942 + index)
+                    patches = rng.integers(30, 230, size=(32, 32, 3), dtype=np.uint8)
+                    pixels = np.repeat(np.repeat(patches, 8, axis=0), 8, axis=1)
+                    texture_name = f'{name}_vo_texture'
+                    material = f'{name}_vo_material'
+                    texture = spec.add_texture(name=texture_name, type=mujoco.mjtTexture.mjTEXTURE_2D,
+                                               width=256, height=256, nchannel=3)
+                    texture.data = pixels.tobytes()
+                    mat = spec.add_material(name=material)
+                    mat.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = texture_name
                 spec.worldbody.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_BOX,
-                                        pos=pos, size=size, rgba=rgba)
+                                        pos=pos, size=size, rgba=rgba, material=material)
             self.model = spec.compile()
         else:
             self.model = mujoco.MjModel.from_xml_path(str(model_path))
@@ -102,7 +122,7 @@ class G1Simulation:
         # Mapping test only: interpolate a pose, freeze joints, and update kinematics.
         # This does not integrate physics or model foot contact, walking or IMU dynamics.
         self.data.time += steps * self.model.opt.timestep
-        progress = min(max(self.data.time / self.SWEEP_DURATION, 0.0), 1.0)
+        progress = min(max((self.data.time - self.sweep_delay) / self.SWEEP_DURATION, 0.0), 1.0)
         smooth = progress * progress * (3.0 - 2.0 * progress)
         self.data.qpos[:] = self._sweep_start_qpos
         self.data.qpos[self._base_qpos_index] += self.SWEEP_DISTANCE * smooth
