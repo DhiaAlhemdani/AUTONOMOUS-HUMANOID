@@ -1,30 +1,44 @@
-# ROS 2 Jazzy development/runtime foundation for the roadmap.
-# This image does not implement the robot's mapping, control, or safety systems.
+# Simulation-only ROS 2 Jazzy + MuJoCo foundation.
 FROM ros:jazzy-ros-base
 
 LABEL org.opencontainers.image.title="Autonomous Humanoid" \
-      org.opencontainers.image.description="ROS 2 Jazzy and ONNX Runtime foundation for the Autonomous Humanoid project" \
+      org.opencontainers.image.description="ROS 2 Jazzy and MuJoCo G1 simulation foundation" \
       org.opencontainers.image.source="https://github.com/DhiaAlhemdani/AUTONOMOUS-HUMANOID" \
-      org.opencontainers.image.licenses="MIT"
+      org.opencontainers.image.licenses="MIT AND BSD-3-Clause"
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3-pip python3-colcon-common-extensions \
+    git libgl1 python3-pip python3-colcon-common-extensions \
+    ros-jazzy-sensor-msgs ros-jazzy-rosgraph-msgs \
     && rm -rf /var/lib/apt/lists/*
 
-# Jazzy is based on Ubuntu 24.04, whose system Python requires this flag.
-# Constrain NumPy to 1.x to avoid breaking ROS Python packages built against it.
 COPY requirements.txt /tmp/requirements.txt
 RUN python3 -m pip install --break-system-packages -r /tmp/requirements.txt \
     && rm /tmp/requirements.txt
 
+# Download only the G1 model and its assets, pinned to a reproducible revision.
+# Its BSD-3-Clause license is retained alongside the model.
+ARG MENAGERIE_REV=79a68d43c43bf2a2b281495be4c0fe7759506db2
+RUN git init -q /tmp/menagerie \
+    && git -C /tmp/menagerie remote add origin https://github.com/google-deepmind/mujoco_menagerie.git \
+    && git -C /tmp/menagerie config core.sparseCheckout true \
+    && printf 'unitree_g1/\n' > /tmp/menagerie/.git/info/sparse-checkout \
+    && git -C /tmp/menagerie fetch -q --depth 1 origin "$MENAGERIE_REV" \
+    && git -C /tmp/menagerie checkout -q --detach FETCH_HEAD \
+    && mkdir -p /opt/humanoid/models \
+    && cp -a /tmp/menagerie/unitree_g1 /opt/humanoid/models/ \
+    && rm -rf /tmp/menagerie
+
 WORKDIR /workspace
+COPY src /workspace/src
+COPY tests /workspace/tests
 COPY docs /workspace/docs
 COPY LICENSE /workspace/LICENSE
+RUN bash -c 'source /opt/ros/jazzy/setup.bash && colcon build --merge-install'
 
-# The upstream ROS image's entrypoint sources /opt/ros/jazzy/setup.bash before
-# executing the requested command. There is no robot application to launch yet.
+COPY docker/entrypoint.sh /humanoid-entrypoint.sh
+ENTRYPOINT ["/humanoid-entrypoint.sh"]
 CMD ["bash"]

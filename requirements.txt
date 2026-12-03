@@ -1,3 +1,4 @@
-# CPU inference foundation; GPU/Jetson deployments need a compatible build.
+# CPU inference and headless physics. NVIDIA/Isaac Lab installs are separate.
 numpy>=1.26,<2
 onnxruntime==1.20.1
+mujoco==3.3.7
