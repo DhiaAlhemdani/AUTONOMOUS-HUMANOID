@@ -1,0 +1,7 @@
+services:
+  humanoid:
+    build:
+      context: .
+    image: autonomous-humanoid:local
+    stdin_open: true
+    tty: true
