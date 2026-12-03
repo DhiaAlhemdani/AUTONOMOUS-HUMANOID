@@ -65,6 +65,25 @@ Visualization Manager:
         Durability Policy: Transient Local
         History Policy: Keep Last
         Depth: 1
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Current Multi-LiDAR Scan
+      Enabled: false
+      Value: false
+      Alpha: 1
+      Topic:
+        Value: /g1/lidar/combined
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Depth: 5
+      Style: Points
+      Size (Pixels): 3
+      Size (m): 0.03
+      Color Transformer: FlatColor
+      Color: 255; 205; 35
+      Position Transformer: XYZ
+      Decay Time: 0
+      Use Fixed Frame: true
   Global Options:
     Background Color: 35; 39; 47
     Fixed Frame: map

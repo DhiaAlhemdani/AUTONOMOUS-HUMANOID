@@ -4,7 +4,8 @@ A **simulation-only** humanoid project based on the [roadmap](docs/roadmap.md).
 The first milestone runs the 29-actuator Unitree G1 model in MuJoCo,
 publishes joint states and simulation time to ROS 2 Jazzy, and accepts joint
 position targets. An optional mapping mode adds simulated IMU and RGB-D topics
-and a starter RTAB-Map node. The model comes from the [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie/tree/79a68d43c43bf2a2b281495be4c0fe7759506db2/unitree_g1),
+and a starter RTAB-Map node. An opt-in dual 3D LiDAR mode adds simulated
+first-return scans. The model comes from the [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie/tree/79a68d43c43bf2a2b281495be4c0fe7759506db2/unitree_g1),
 pinned in the Dockerfile; its BSD-3-Clause license is included with the model
 inside the image at `/opt/humanoid/models/unitree_g1/LICENSE`.
 
@@ -93,10 +94,9 @@ use the Compose command in the preceding section.
 
 ## RGB-D, IMU and initial mapping
 
-The default mapping mode enables a torso-mounted simulated camera and IMU,
-three simple landmarks, and RTAB-Map. **By default it uses perfect MuJoCo
-ground-truth poses as odometry**, not visual odometry, sensor fusion, or a
-learned policy. The optional RGB-D visual-odometry sweep is described below.
+The optional mapping mode enables a torso-mounted simulated camera and IMU,
+three simple landmarks, and RTAB-Map. **It uses perfect MuJoCo ground-truth
+poses as odometry**, not visual odometry, sensor fusion, or a learned policy.
 IMU orientation is marked unavailable; gyro and acceleration are published, but
 the RTAB-Map configuration does not fuse the IMU. With no locomotion controller,
 the stationary robot sees only a limited part of the environment. This is a
@@ -235,80 +235,67 @@ inside the container; a remote RViz would need the same paths and files. Both
 windows require a graphical display. All of this still uses ground-truth
 odometry, not VIO, walking, balance, or a trained policy.
 
-### Experimental RGB-D visual odometry sweep
+### Simulated multi-LiDAR mapping
 
-This separate mode estimates motion from RGB and depth using RTAB-Map's
-`rgbd_odometry`; it does **not** fuse the IMU and is not VIO. Ground truth is
-published solely for comparison: it is not supplied as odometry, a TF guess,
-or a correction to the visual estimator or mapper. The mapper synchronizes the
-estimated odometry topic with RGB-D frames. The sensor-to-base transforms are
-computed from MuJoCo's simulated robot kinematics. The estimated `odom` frame is
-not the ground-truth world frame.
-
-To improve feature availability, this mode applies deterministic brightness
-patches to the same wall and boxes; the textures preserve their red, blue and
-gray color families, but are patterned rather than solid. Their geometry is
-unchanged. The previous experimental version used multicolored textures, so VO
-results across the two versions are not directly comparable. After a five
-simulated-second stationary warmup, the usual 20 simulated-second, 1.2 m
-nonphysical sweep runs and then holds. As before, there is no walking, physics,
-IMU output or balance in the sweep. Software rendering and visual odometry can
-run slower than real time, and tracking may fail despite the textures.
-
-Stop the old container, rebuild after pulling, and start the VO sweep:
+Rebuild after pulling the changes and stop any previous `g1-sim` container:
 
 ```sh
 docker --context default build --network=host -t autonomous-humanoid:local .
-DOCKER_CONTEXT=default ./docker/run-viewer.sh --mapping-sweep --map-viewer --visual-odometry --host-ipc
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --mapping-sweep --map-viewer --multi-lidar --host-ipc
 ```
 
-`--host-ipc` remains an opt-in workaround that reduces container isolation;
-omit it if not needed. Each VO sweep gets a new `/data/rtabmap_vo_sweep_*.db`
-in the existing Docker volume, without overwriting earlier maps. The G1 marker
-model follows the latest available **estimated** base pose in this mode; its
-articulated shape is still taken from simulated ground-truth joint kinematics.
-RViz uses the latest available transform rather than the marker's simulation
-stamp to tolerate VO processing latency. The display may therefore lag and show
-a stale pose when tracking is lost: consult the VO report, not the model alone.
-VO starts at its own arbitrary origin (typically the initial base pose), so the
-occupancy grid's zero-height plane need not coincide with the simulated floor and
-can obscure part of the model. Toggle **Occupancy Grid** off to inspect the robot.
-If it is still absent, check the **G1 Visual Model** status in RViz for TF or mesh
-errors and confirm visual odometry is tracking.
-Direct launch uses `motion_mode:=kinematic_sweep odometry_source:=visual`;
-visual odometry is currently restricted to the sweep.
+Omit `--host-ipc` if your desktop works without it; sharing IPC reduces container
+isolation. In RViz enable **Current Multi-LiDAR Scan** to see the live yellow
+combined scan. **Assembled Map Cloud** is RTAB-Map's accumulated map, not a
+raw scan. The sweep is scripted and uses the simulator's perfect pose as
+odometry. This is LiDAR sensing and mapping, **not LiDAR odometry, IMU fusion,
+validated loop closure, or a completed SLAM front-end**. Existing RGB-D is still
+used. Each LiDAR-enabled launch defaults to a fresh `/data/rtabmap_lidar_*.db`
+in the persistent volume; prior databases are not deleted. An explicit
+`database_path` overrides that protection and may modify the chosen DB.
 
-To use the original **solid colors** instead, add `--plain-scene` to the VO
-viewer command (or use `vo_textures:=false` with a direct launch). This removes
-feature textures and may cause visual tracking to fail or drift. It does not
-change the earlier ground-truth-odometry modes.
+The illustrative simulated mounts are on either side of the torso; they do not
+represent actual G1 hardware. Each scan is instantaneous, with 180 azimuth
+samples over 360°, 16 vertical channels over −30° to +30°, and a 0.1–10 m
+range. They use MuJoCo geometry and ideal first returns, without noise,
+reflectivity, divergence, or rolling-scan motion distortion. Robot meshes can
+block rays; self-hits are omitted rather than reported as obstacles. Neither
+sensor sees through a box: regions hidden from both remain **unknown**, not
+invented. More coverage from two sensors is not a guarantee of full visibility.
 
-A comparison node starts with the sweep and keeps a bounded history. Wait for the
-sweep completion message and allow processing to catch up. While the container
-is still running, inspect its latest report in another terminal:
+The two `sensor_msgs/PointCloud2` topics `/g1/lidar/left/points` and
+`/g1/lidar/right/points` use their own `g1_lidar_left_link` and
+`g1_lidar_right_link` frames; `/g1/lidar/combined` contains their hits in
+`base_link`. Scans, RGB-D and their TF are sampled at the same simulation time
+(nominally 10 Hz, potentially slower in wall time). RTAB-Map subscribes to the
+combined scan and RGB-D with exact timestamp synchronization and `Grid/Sensor=2`.
+It is configured with `Grid/3D=true` and `Grid/RayTracing=false`: a merged cloud
+has no per-point sensor origin, so ray-clearing from the base would be invalid.
+Ground segmentation and occupancy filtering still apply; do not treat the map as
+validated free space or a navigation-ready representation.
+
+The coverage diagnostic uses **ground-truth scene geometry** and the actual
+LiDAR hit IDs, not a SLAM estimate. It counts 0.10 m cells on the front face of
+the known wall, per sensor and their union, for the latest scan and cumulatively
+since startup. Cells are counted only when an actual first return hits that face;
+the 1,200-cell denominator includes occluded, unsampled and out-of-range cells.
+A cell without a hit is unobserved, not necessarily an obstacle or free space.
+Inspect it in a second terminal while the container is running:
 
 ```sh
 docker --context default exec g1-sim /humanoid-entrypoint.sh \
-  ros2 topic echo /g1/visual_odom_comparison --qos-durability transient_local --full-length --once
+  ros2 topic echo /g1/lidar/wall_coverage --qos-durability transient_local --once
+
+docker --context default exec g1-sim /humanoid-entrypoint.sh \
+  ros2 topic hz /g1/lidar/combined
 ```
 
-The report pairs VO messages with camera-sample ground truth at **identical
-simulation timestamps**, anchors each trajectory to its first matched pose,
-and reports matched-sample count, start/end timestamps, matched ground-truth
-and VO displacements, translation error (latest, RMSE, maximum), and latest
-rotation error. `lost_frames`, invalid messages, evicted unmatched samples,
-last VO status/time, and the last matched timestamp expose gaps and failures.
-An empty `metrics` value or very small matched ground-truth displacement does
-not establish tracking; the node may have missed startup or tracking may have
-been lost. A report ending before the robot finished doesn't cover the entire
-sweep. Errors cover matched samples only and can exclude lost intervals; do not
-interpret a low RMSE alone as success. The report is live and resets when the
-container stops; it is not saved in the map database. For detailed diagnostics,
-inspect launch logs for odometry lost or synchronization warnings.
-
-`g1_evaluate_map` below is **ground-truth-odom only** and deliberately refuses
-this VO mode because VO `odom` is not the MuJoCo world frame. This avoids a
-misleading scene-distance comparison without a valid world-frame alignment.
+The latter runs until Ctrl+C. For headless operation use the headless mapping
+command above with `motion_mode:=kinematic_sweep multi_lidar:=true` appended.
+These diagnostics measure sensor coverage independently of map quality. Future
+work must implement and evaluate LiDAR-based pose estimation, IMU fusion and
+loop closures without ground-truth odometry; the existing map comparison uses
+ground truth and is not that validation.
 
 ### Compare the live map with the known scene
 
@@ -320,8 +307,7 @@ docker --context default exec g1-sim /humanoid-entrypoint.sh \
   ros2 run g1_sim g1_evaluate_map
 ```
 
-In ground-truth-odometry mode only, this subscribes to the live
-`/rtabmap/cloud_map` (it does not read a saved DB),
+This subscribes to the live `/rtabmap/cloud_map` (it does not read a saved DB),
 transforms it to the MuJoCo `odom` frame using the **latest** map-to-odom TF,
 and compares each finite point to the nearest surface of the known floor, two
 boxes, or wall. It reports median and 90th-percentile distances, the fraction

@@ -17,6 +17,8 @@ class RvizConfigurationTest(unittest.TestCase):
         self.assertEqual(displays['Occupancy Grid']['Class'], 'rviz_default_plugins/Map')
         self.assertEqual(displays['Assembled Map Cloud']['Class'], 'rviz_default_plugins/PointCloud2')
         self.assertEqual(displays['G1 Visual Model']['Class'], 'rviz_default_plugins/MarkerArray')
+        self.assertEqual(displays['Current Multi-LiDAR Scan']['Topic']['Value'], '/g1/lidar/combined')
+        self.assertFalse(displays['Current Multi-LiDAR Scan']['Enabled'])
         for name, topic in [('Occupancy Grid', '/rtabmap/map'),
                             ('Assembled Map Cloud', '/rtabmap/cloud_map'),
                             ('G1 Visual Model', '/g1/visual_markers')]:

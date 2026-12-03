@@ -53,6 +53,8 @@ class MappingIntegrationTest(unittest.TestCase):
         from rtabmap_msgs.msg import MapGraph
         from nav_msgs.msg import OccupancyGrid
         from sensor_msgs.msg import PointCloud2
+        from std_msgs.msg import String
+        import json
         from visualization_msgs.msg import MarkerArray
         from collections import deque
         import math
@@ -80,13 +82,14 @@ class MappingIntegrationTest(unittest.TestCase):
             with open(log_path, 'w+') as log:
                 process = subprocess.Popen(
                     ['ros2', 'launch', 'g1_sim', 'mapping.launch.py', 'viewer:=false',
-                     'motion_mode:=kinematic_sweep', 'robot_visuals:=true',
+                     'motion_mode:=kinematic_sweep', 'robot_visuals:=true', 'multi_lidar:=true',
                      'database_path:=' + os.path.join(directory, 'sweep.db')],
                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                 rclpy.init()
                 node = Node('g1_sweep_mapping_test')
                 poses, graphs = [], []
                 grids, clouds, markers = deque(maxlen=1), deque(maxlen=1), deque(maxlen=1)
+                scans, coverage = deque(maxlen=1), deque(maxlen=1)
                 node.create_subscription(PoseStamped, '/g1/ground_truth/base_pose', poses.append, 10)
                 graph_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                                        reliability=ReliabilityPolicy.RELIABLE)
@@ -94,6 +97,8 @@ class MappingIntegrationTest(unittest.TestCase):
                 node.create_subscription(OccupancyGrid, '/rtabmap/map', grids.append, graph_qos)
                 node.create_subscription(PointCloud2, '/rtabmap/cloud_map', clouds.append, graph_qos)
                 node.create_subscription(MarkerArray, '/g1/visual_markers', markers.append, graph_qos)
+                node.create_subscription(PointCloud2, '/g1/lidar/combined', scans.append, 10)
+                node.create_subscription(String, '/g1/lidar/wall_coverage', coverage.append, graph_qos)
                 try:
                     deadline = time.monotonic() + 150
                     while time.monotonic() < deadline and process.poll() is None:
@@ -102,7 +107,8 @@ class MappingIntegrationTest(unittest.TestCase):
                                 and any(len(graph.poses_id) >= 2 for graph in graphs)
                                 and grids and grids[-1].info.width and grids[-1].info.height
                                 and any(cell >= 0 for cell in grids[-1].data)
-                                and clouds and has_3d_points(clouds[-1]) and markers):
+                                and clouds and has_3d_points(clouds[-1]) and markers
+                                and scans and coverage and node.count_subscribers('/g1/lidar/combined') >= 2):
                             break
                     log.flush()
                     log.seek(0)
@@ -121,6 +127,11 @@ class MappingIntegrationTest(unittest.TestCase):
                     self.assertEqual(cloud.header.frame_id, 'map')
                     self.assertTrue(has_3d_points(cloud),
                                     'Map cloud lacks meaningful 3D height variation; launch output:\n' + output)
+                    self.assertTrue(scans and scans[-1].header.frame_id == 'base_link'
+                                    and has_3d_points(scans[-1]), 'No valid combined 3D LiDAR scan; launch output:\n' + output)
+                    self.assertTrue(coverage and json.loads(coverage[-1].data)['accumulated_wall_cells']['union'] > 0)
+                    self.assertGreaterEqual(node.count_subscribers('/g1/lidar/combined'), 2,
+                                            'Mapper did not subscribe to combined LiDAR scan; launch output:\n' + output)
                     self.assertTrue(markers and len(markers[-1].markers) >= 30,
                                     'No G1 visual markers; launch output:\n' + output)
                     self.assertTrue(all(m.header.frame_id == 'odom' for m in markers[-1].markers))
@@ -130,85 +141,6 @@ class MappingIntegrationTest(unittest.TestCase):
                     self.assertEqual(evaluation.returncode, 0, evaluation.stdout + '\n' + output)
                     self.assertIn('Wall front', evaluation.stdout)
                     self.assertIn('Finite cloud points:', evaluation.stdout)
-                finally:
-                    node.destroy_node()
-                    rclpy.shutdown()
-                    if process.poll() is None:
-                        os.killpg(process.pid, signal.SIGINT)
-                    try:
-                        process.wait(timeout=15)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(process.pid, signal.SIGKILL)
-                        process.wait()
-
-    def test_visual_odometry_sweep_tracks_and_grows_map(self):
-        import json
-        import rclpy
-        from rclpy.node import Node
-        from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-        from rtabmap_msgs.msg import MapGraph
-        from std_msgs.msg import String
-        from visualization_msgs.msg import MarkerArray
-        from rclpy.time import Time
-        from tf2_ros import Buffer, TransformListener, TransformException
-
-        with tempfile.TemporaryDirectory() as directory:
-            with open(os.path.join(directory, 'visual.log'), 'w+') as log:
-                process = subprocess.Popen(
-                    ['ros2', 'launch', 'g1_sim', 'mapping.launch.py', 'viewer:=false',
-                     'motion_mode:=kinematic_sweep', 'odometry_source:=visual', 'robot_visuals:=true',
-                     'database_path:=' + os.path.join(directory, 'vo.db')],
-                    stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-                rclpy.init()
-                node = Node('g1_vo_integration_test')
-                reports, graphs, markers = [], [], []
-                tf_buffer = Buffer()
-                tf_listener = TransformListener(tf_buffer, node)
-                has_robot_tf = False
-                qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
-                                 reliability=ReliabilityPolicy.RELIABLE)
-                node.create_subscription(String, '/g1/visual_odom_comparison',
-                                         lambda msg: reports.append(json.loads(msg.data)), qos)
-                node.create_subscription(MapGraph, '/rtabmap/mapGraph', graphs.append, qos)
-                node.create_subscription(MarkerArray, '/g1/visual_markers', markers.append, qos)
-                try:
-                    deadline = time.monotonic() + 240
-                    while time.monotonic() < deadline and process.poll() is None:
-                        rclpy.spin_once(node, timeout_sec=0.2)
-                        metrics = reports[-1]['metrics'] if reports else None
-                        try:
-                            tf_buffer.lookup_transform('map', 'base_link', Time())
-                            has_robot_tf = True
-                        except TransformException:
-                            pass
-                        if (metrics and reports[-1]['matched_samples'] >= 3
-                                and metrics['ground_truth_displacement_m'] >= 0.4
-                                and metrics['visual_displacement_m'] >= 0.1
-                                and any(len(graph.poses_id) >= 2 for graph in graphs)
-                                and markers and has_robot_tf):
-                            break
-                    log.flush()
-                    log.seek(0)
-                    output = log.read()[-20000:]
-                    report = reports[-1] if reports else None
-                    self.assertIsNotNone(report, 'No VO comparison; launch output:\n' + output)
-                    self.assertGreaterEqual(report['matched_samples'], 3, str(report) + '\n' + output)
-                    self.assertIsNotNone(report['metrics'], str(report) + '\n' + output)
-                    self.assertGreaterEqual(report['metrics']['ground_truth_displacement_m'], 0.4,
-                                            str(report) + '\n' + output)
-                    self.assertGreaterEqual(report['metrics']['visual_displacement_m'], 0.1,
-                                            str(report) + '\n' + output)
-                    self.assertTrue(any(len(graph.poses_id) >= 2 for graph in graphs),
-                                    'Visual-odometry map graph did not grow; launch output:\n' + output)
-                    self.assertTrue(has_robot_tf, 'No map-to-base TF for RViz; launch output:\n' + output)
-                    self.assertTrue(markers and markers[-1].markers, 'No G1 markers; launch output:\n' + output)
-                    self.assertTrue(all(m.header.frame_id == 'base_link' and m.frame_locked
-                                        for m in markers[-1].markers))
-                    evaluation = subprocess.run(['ros2', 'run', 'g1_sim', 'g1_evaluate_map', '--timeout', '20'],
-                                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                                text=True, timeout=30)
-                    self.assertNotEqual(evaluation.returncode, 0, evaluation.stdout)
-                    self.assertIn('requires ground-truth odom', evaluation.stdout)
                 finally:
                     node.destroy_node()
                     rclpy.shutdown()

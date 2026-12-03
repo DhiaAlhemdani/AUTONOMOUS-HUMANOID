@@ -1,19 +1,20 @@
 """ROS 2 bridge for the G1 simulation; never connects to robot hardware."""
 
+import json
 import os
 from contextlib import nullcontext
+
+import numpy as np
 
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import PoseStamped, TransformStamped
 from rosgraph_msgs.msg import Clock
-from sensor_msgs.msg import CameraInfo, Image, Imu, JointState
+from sensor_msgs.msg import CameraInfo, Image, Imu, JointState, PointCloud2, PointField
+from std_msgs.msg import String
 from tf2_ros import TransformBroadcaster
 from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
 from visualization_msgs.msg import Marker, MarkerArray
-from std_msgs.msg import String
-
-from .pose_math import relative_pose
 
 from .simulation import G1Simulation
 
@@ -26,19 +27,22 @@ class G1SimNode(Node):
         path = self.get_parameter('model_path').value
         self.declare_parameter('enable_sensors', False)
         self.declare_parameter('motion_mode', 'physics')
-        self.declare_parameter('odometry_source', 'ground_truth')
-        self.declare_parameter('vo_textures', True)
-        self.odometry_source = self.get_parameter('odometry_source').value
-        if self.odometry_source not in ('ground_truth', 'visual'):
-            raise ValueError('odometry_source must be ground_truth or visual')
+        self.declare_parameter('enable_multi_lidar', False)
         self.sensors_enabled = self.get_parameter('enable_sensors').value
         motion_mode = self.get_parameter('motion_mode').value
-        if self.odometry_source == 'visual' and (not self.sensors_enabled or motion_mode != 'kinematic_sweep'):
-            raise ValueError('Visual odometry currently requires a sensor-enabled kinematic sweep')
+        self.lidar_enabled = self.get_parameter('enable_multi_lidar').value
         self.sim = G1Simulation(path, with_sensors=self.sensors_enabled, motion_mode=motion_mode,
-                                sweep_delay=5.0 if self.odometry_source == 'visual' else 0.0,
-                                textured_scene=(self.odometry_source == 'visual'
-                                                and self.get_parameter('vo_textures').value))
+                                with_lidar=self.lidar_enabled)
+        self.lidars = None
+        if self.lidar_enabled:
+            from .lidar import MultiLidar
+            self.lidars = MultiLidar(self.sim)
+            self.lidar_pubs = {side: self.create_publisher(PointCloud2, f'/g1/lidar/{side}/points', 10)
+                               for side in ('left', 'right')}
+            self.lidar_combined_pub = self.create_publisher(PointCloud2, '/g1/lidar/combined', 10)
+            qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                             durability=DurabilityPolicy.TRANSIENT_LOCAL)
+            self.lidar_coverage_pub = self.create_publisher(String, '/g1/lidar/wall_coverage', qos)
         self.declare_parameter('publish_robot_visuals', False)
         self.robot_visuals = None
         self.visual_pub = None
@@ -61,12 +65,6 @@ class G1SimNode(Node):
             self.imu_pub = (self.create_publisher(Imu, '/g1/imu', 10)
                             if self.sim.motion_mode == 'physics' else None)
             self.pose_pub = self.create_publisher(PoseStamped, '/g1/ground_truth/base_pose', 10)
-            self.sample_pose_pub = (self.create_publisher(PoseStamped, '/g1/ground_truth/rgbd_pose', 50)
-                                    if self.odometry_source == 'visual' else None)
-            source_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
-                                    durability=DurabilityPolicy.TRANSIENT_LOCAL)
-            self.source_pub = self.create_publisher(String, '/g1/odometry_source', source_qos)
-            self.source_pub.publish(String(data=self.odometry_source))
             self.rgb_pub = self.create_publisher(Image, '/g1/camera/rgb/image_raw', 10)
             self.depth_pub = self.create_publisher(Image, '/g1/camera/depth/image_raw', 10)
             self.info_pub = self.create_publisher(CameraInfo, '/g1/camera/camera_info', 10)
@@ -113,12 +111,9 @@ class G1SimNode(Node):
             samples = self.sensors.samples() if self.sensors else None
             self.tick_count += 1
             images = None
+            lidar_sample = None
             visuals = (self.robot_visuals.snapshot()
                        if self.robot_visuals and self.tick_count % 20 == 0 else None)
-            if visuals is not None and self.odometry_source == 'visual':
-                base_pose = samples['base']
-                visuals = [(geom, uri, rgba, scale, *relative_pose(base_pose, (position, quat)))
-                           for geom, uri, rgba, scale, position, quat in visuals]
             if self.sensors and self.tick_count % 10 == 0:
                 try:
                     images = self.sensors.render()
@@ -126,8 +121,10 @@ class G1SimNode(Node):
                     self.get_logger().error(
                         f'RGB-D rendering failed: {exc}. Check EGL/Mesa support.')
                     raise
+                if self.lidars:
+                    lidar_sample = self.lidars.sample()
         if (self.sim.motion_mode == 'kinematic_sweep' and not self.sweep_finished
-                and self.sim.data.time >= self.sim.SWEEP_DURATION + self.sim.sweep_delay):
+                and self.sim.data.time >= self.sim.SWEEP_DURATION):
             self.sweep_finished = True
             self.get_logger().info('Kinematic mapping sweep completed; holding final pose.')
         if self.viewer:
@@ -148,7 +145,7 @@ class G1SimNode(Node):
         joints.velocity = velocities.tolist()
         self.joints_pub.publish(joints)
         if samples is not None:
-            self.publish_sensors(clock.clock, samples, images)
+            self.publish_sensors(clock.clock, samples, images, lidar_sample)
         if visuals is not None:
             self.publish_visuals(clock.clock, visuals)
 
@@ -157,10 +154,7 @@ class G1SimNode(Node):
         for geom, uri, rgba, scale, position, quat in visuals:
             marker = Marker()
             marker.header.stamp = stamp
-            marker.header.frame_id = 'base_link' if self.odometry_source == 'visual' else 'odom'
-            # VO TF can lag behind simulator time. RViz resolves a frame-locked
-            # marker with the latest available transform, not the future stamp.
-            marker.frame_locked = self.odometry_source == 'visual'
+            marker.header.frame_id = 'odom'
             marker.ns = 'g1_visual'
             marker.id = geom
             marker.type = Marker.MESH_RESOURCE
@@ -174,40 +168,33 @@ class G1SimNode(Node):
         self.visual_pub.publish(markers)
 
     @staticmethod
-    def transform(stamp, child, pose, parent='odom'):
+    def transform(stamp, child, pose):
         position, quaternion = pose
         msg = TransformStamped()
         msg.header.stamp = stamp
-        msg.header.frame_id = parent
+        msg.header.frame_id = 'odom'
         msg.child_frame_id = child
         msg.transform.translation.x, msg.transform.translation.y, msg.transform.translation.z = map(float, position)
         msg.transform.rotation.w, msg.transform.rotation.x, msg.transform.rotation.y, msg.transform.rotation.z = map(float, quaternion)
         return msg
 
-    def publish_sensors(self, stamp, samples, images):
-        if self.odometry_source == 'visual':
-            # No ground-truth world->base TF is exposed to visual odometry.
-            # These are the simulated articulated sensor extrinsics in base_link.
-            transforms = [
-                self.transform(stamp, 'imu_link', relative_pose(samples['base'], samples['imu']), 'base_link'),
-                self.transform(stamp, 'camera_optical_frame', relative_pose(samples['base'], samples['camera']), 'base_link'),
-            ]
-        else:
-            transforms = [
-                self.transform(stamp, 'base_link', samples['base']),
-                self.transform(stamp, 'imu_link', samples['imu']),
-                self.transform(stamp, 'camera_optical_frame', samples['camera']),
-            ]
+    def publish_sensors(self, stamp, samples, images, lidar_sample=None):
+        transforms = [
+            self.transform(stamp, 'base_link', samples['base']),
+            self.transform(stamp, 'imu_link', samples['imu']),
+            self.transform(stamp, 'camera_optical_frame', samples['camera']),
+        ]
+        if lidar_sample is not None:
+            for side in ('left', 'right'):
+                transforms.append(self.transform(stamp, f'g1_lidar_{side}_link', lidar_sample[side]['pose']))
         self.tf_pub.sendTransform(transforms)
         pose = PoseStamped()
         pose.header.stamp = stamp
-        pose.header.frame_id = 'ground_truth' if self.odometry_source == 'visual' else 'odom'
+        pose.header.frame_id = 'odom'
         position, quaternion = samples['base']
         pose.pose.position.x, pose.pose.position.y, pose.pose.position.z = map(float, position)
         pose.pose.orientation.w, pose.pose.orientation.x, pose.pose.orientation.y, pose.pose.orientation.z = map(float, quaternion)
         self.pose_pub.publish(pose)
-        if images is not None and self.sample_pose_pub is not None:
-            self.sample_pose_pub.publish(pose)
         if self.imu_pub is not None:
             imu = Imu()
             imu.header.stamp = stamp
@@ -240,9 +227,32 @@ class G1SimNode(Node):
         info.k = [fx, 0.0, cx, 0.0, fy, cy, 0.0, 0.0, 1.0]
         info.r = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
         info.p = [fx, 0.0, cx, 0.0, 0.0, fy, cy, 0.0, 0.0, 0.0, 1.0, 0.0]
+        if lidar_sample is not None:
+            for side in ('left', 'right'):
+                cloud = self.make_cloud(stamp, f'g1_lidar_{side}_link', lidar_sample[side]['points'])
+                self.lidar_pubs[side].publish(cloud)
+            self.lidar_combined_pub.publish(self.make_cloud(stamp, 'base_link', lidar_sample['combined']))
+            coverage = dict(lidar_sample['coverage'], sim_time_s=stamp.sec + stamp.nanosec / 1e9)
+            self.lidar_coverage_pub.publish(String(data=json.dumps(coverage)))
         self.info_pub.publish(info)
         self.rgb_pub.publish(rgb_msg)
         self.depth_pub.publish(depth_msg)
+
+    @staticmethod
+    def make_cloud(stamp, frame, points):
+        cloud = PointCloud2()
+        cloud.header.stamp = stamp
+        cloud.header.frame_id = frame
+        xyz = np.ascontiguousarray(points, dtype='<f4').reshape(-1, 3)
+        cloud.height, cloud.width = 1, len(xyz)
+        cloud.fields = [PointField(name=name, offset=offset, datatype=PointField.FLOAT32, count=1)
+                        for name, offset in [('x', 0), ('y', 4), ('z', 8)]]
+        cloud.is_bigendian = False
+        cloud.point_step = 12
+        cloud.row_step = 12 * cloud.width
+        cloud.is_dense = True
+        cloud.data = xyz.tobytes()
+        return cloud
 
     def destroy_node(self):
         if self.sensors is not None:

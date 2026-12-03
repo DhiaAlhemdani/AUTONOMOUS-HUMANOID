@@ -7,8 +7,7 @@ set -euo pipefail
 mode=standalone
 map_viewer=false
 host_ipc=false
-visual_odometry=false
-plain_scene=false
+multi_lidar=false
 while (($#)); do
     case "$1" in
         --mapping|--mapping-sweep)
@@ -19,10 +18,9 @@ while (($#)); do
             mode="$1" ;;
         --map-viewer) map_viewer=true ;;
         --host-ipc) host_ipc=true ;;
-        --visual-odometry) visual_odometry=true ;;
-        --plain-scene) plain_scene=true ;;
+        --multi-lidar) multi_lidar=true ;;
         *)
-            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep] [--map-viewer] [--host-ipc] [--visual-odometry] [--plain-scene]' >&2
+            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep] [--map-viewer] [--host-ipc] [--multi-lidar]' >&2
             exit 1 ;;
     esac
     shift
@@ -32,13 +30,8 @@ if [[ "$mode" == standalone && "$map_viewer" == true ]]; then
     exit 1
 fi
 
-if [[ "$visual_odometry" == true && "$mode" != --mapping-sweep ]]; then
-    echo '--visual-odometry currently requires --mapping-sweep.' >&2
-    exit 1
-fi
-
-if [[ "$plain_scene" == true && "$visual_odometry" != true ]]; then
-    echo '--plain-scene requires --visual-odometry.' >&2
+if [[ "$mode" == standalone && "$multi_lidar" == true ]]; then
+    echo '--multi-lidar requires --mapping or --mapping-sweep.' >&2
     exit 1
 fi
 
@@ -75,14 +68,11 @@ case "$mode" in
     --mapping-sweep)
         command=(ros2 launch g1_sim mapping.launch.py viewer:=true motion_mode:=kinematic_sweep) ;;
 esac
-if [[ "$visual_odometry" == true ]]; then
-    command+=(odometry_source:=visual)
+if [[ "$multi_lidar" == true ]]; then
+    command+=(multi_lidar:=true)
 fi
 if [[ "$map_viewer" == true ]]; then
     command+=(map_viewer:=true)
-fi
-if [[ "$plain_scene" == true ]]; then
-    command+=(vo_textures:=false)
 fi
 ipc_options=()
 if [[ "$host_ipc" == true ]]; then

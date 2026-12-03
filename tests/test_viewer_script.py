@@ -52,25 +52,12 @@ print(json.dumps(sys.argv[1:]))
         self.assertIn('map_viewer:=true', args)
         self.assertIn('reduces container isolation', result.stderr)
 
-    def test_visual_odometry_is_opt_in(self):
-        result = self.run_viewer('--mapping-sweep', '--visual-odometry', '--map-viewer')
+    def test_multi_lidar_is_forwarded(self):
+        result = self.run_viewer('--mapping-sweep', '--multi-lidar')
         self.assertEqual(result.returncode, 0, result.stderr)
-        args = json.loads(result.stdout)
-        self.assertIn('motion_mode:=kinematic_sweep', args)
-        self.assertIn('odometry_source:=visual', args)
-        self.assertIn('map_viewer:=true', args)
-        self.assertNotEqual(self.run_viewer('--visual-odometry').returncode, 0)
-        self.assertNotEqual(self.run_viewer('--mapping', '--visual-odometry').returncode, 0)
-
-    def test_plain_scene_is_optional_and_requires_visual_odometry(self):
-        result = self.run_viewer('--mapping-sweep', '--visual-odometry', '--plain-scene')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('vo_textures:=false', json.loads(result.stdout))
-        self.assertNotEqual(self.run_viewer('--mapping-sweep', '--plain-scene').returncode, 0)
-        textured = self.run_viewer('--mapping-sweep', '--visual-odometry')
-        self.assertNotIn('vo_textures:=false', json.loads(textured.stdout))
+        self.assertIn('multi_lidar:=true', json.loads(result.stdout))
 
     def test_invalid_combinations_are_rejected(self):
-        for options in [('--map-viewer',), ('--mapping', '--mapping-sweep'), ('--invalid',)]:
+        for options in [('--map-viewer',), ('--multi-lidar',), ('--mapping', '--mapping-sweep'), ('--invalid',)]:
             with self.subTest(options=options):
                 self.assertNotEqual(self.run_viewer(*options).returncode, 0)

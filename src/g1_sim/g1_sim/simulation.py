@@ -14,16 +14,12 @@ class G1Simulation:
     SWEEP_DURATION = 20.0  # simulated seconds
     SWEEP_DISTANCE = 1.2  # metres in world +X
 
-    def __init__(self, model_path, *, with_sensors=False, motion_mode='physics',
-                 sweep_delay=0.0, textured_scene=False):
+    def __init__(self, model_path, *, with_sensors=False, motion_mode='physics', with_lidar=False):
         if motion_mode not in ('physics', 'kinematic_sweep'):
             raise ValueError(f'Unknown simulation motion_mode: {motion_mode}')
-        if not math.isfinite(sweep_delay) or sweep_delay < 0:
-            raise ValueError('sweep_delay must be finite and nonnegative')
-        if textured_scene and not with_sensors:
-            raise ValueError('textured_scene requires sensors')
+        if with_lidar and not with_sensors:
+            raise ValueError('Multi-LiDAR requires the mapping sensor scene')
         self.motion_mode = motion_mode
-        self.sweep_delay = float(sweep_delay)
         if with_sensors:
             # Modify the in-memory model only; the pinned upstream files are untouched.
             spec = mujoco.MjSpec.from_file(str(model_path))
@@ -33,26 +29,14 @@ class G1Simulation:
             # MuJoCo camera looks along -Z with +Y up. This faces robot +X.
             torso.add_camera(name='g1_rgbd_camera', pos=[0.1, 0.0, 0.4],
                              quat=[0.5, 0.5, -0.5, -0.5], fovy=60.0)
+            if with_lidar:
+                # Symmetric illustrative torso mounts, not claims about G1 hardware.
+                torso.add_site(name='g1_lidar_left', pos=[0.08, 0.22, 0.28], size=[0.01, 0.01, 0.01])
+                torso.add_site(name='g1_lidar_right', pos=[0.08, -0.22, 0.28], size=[0.01, 0.01, 0.01])
             # Simple landmarks for an initial mapping scene, not a navigation benchmark.
-            for index, (name, pos, size, rgba) in enumerate(MAPPING_BOXES):
-                material = ''
-                if textured_scene:
-                    # Monochrome brightness variation keeps each object's original
-                    # color family while supplying reproducible visual features.
-                    rng = np.random.default_rng(1942 + index)
-                    brightness = rng.integers(85, 256, size=(32, 32, 1), dtype=np.uint16)
-                    base_color = np.rint(np.asarray(rgba[:3]) * 255).astype(np.uint16)
-                    patches = (brightness * base_color // 255).astype(np.uint8)
-                    pixels = np.repeat(np.repeat(patches, 8, axis=0), 8, axis=1)
-                    texture_name = f'{name}_vo_texture'
-                    material = f'{name}_vo_material'
-                    texture = spec.add_texture(name=texture_name, type=mujoco.mjtTexture.mjTEXTURE_2D,
-                                               width=256, height=256, nchannel=3)
-                    texture.data = pixels.tobytes()
-                    mat = spec.add_material(name=material)
-                    mat.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = texture_name
+            for name, pos, size, rgba in MAPPING_BOXES:
                 spec.worldbody.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_BOX,
-                                        pos=pos, size=size, rgba=rgba, material=material)
+                                        pos=pos, size=size, rgba=rgba)
             self.model = spec.compile()
         else:
             self.model = mujoco.MjModel.from_xml_path(str(model_path))
@@ -124,7 +108,7 @@ class G1Simulation:
         # Mapping test only: interpolate a pose, freeze joints, and update kinematics.
         # This does not integrate physics or model foot contact, walking or IMU dynamics.
         self.data.time += steps * self.model.opt.timestep
-        progress = min(max((self.data.time - self.sweep_delay) / self.SWEEP_DURATION, 0.0), 1.0)
+        progress = min(max(self.data.time / self.SWEEP_DURATION, 0.0), 1.0)
         smooth = progress * progress * (3.0 - 2.0 * progress)
         self.data.qpos[:] = self._sweep_start_qpos
         self.data.qpos[self._base_qpos_index] += self.SWEEP_DISTANCE * smooth

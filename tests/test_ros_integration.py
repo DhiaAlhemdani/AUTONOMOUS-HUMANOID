@@ -13,7 +13,9 @@ from rclpy.node import Node
 from rclpy.parameter import Parameter
 from geometry_msgs.msg import PoseStamped
 from rosgraph_msgs.msg import Clock
-from sensor_msgs.msg import CameraInfo, Image, Imu, JointState
+from sensor_msgs.msg import CameraInfo, Image, Imu, JointState, PointCloud2
+from std_msgs.msg import String
+import json
 from tf2_msgs.msg import TFMessage
 from visualization_msgs.msg import MarkerArray, Marker
 from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
@@ -135,7 +137,6 @@ class RosIntegrationTest(unittest.TestCase):
             self.assertGreaterEqual(len(visuals[-1].markers), 30)
             pelvis = next(m for m in visuals[-1].markers if m.mesh_resource.endswith('/pelvis.STL'))
             self.assertEqual(pelvis.header.frame_id, 'odom')
-            self.assertFalse(pelvis.frame_locked)
             self.assertEqual(pelvis.type, Marker.MESH_RESOURCE)
             self.assertGreater(pelvis.color.a, 0)
             self.assertTrue(os.path.isfile(pelvis.mesh_resource.removeprefix('file://')))
@@ -148,46 +149,60 @@ class RosIntegrationTest(unittest.TestCase):
             rclpy.shutdown()
 
     @patch('g1_sim.sensors.G1Sensors.render')
-    def test_visual_mode_never_publishes_ground_truth_as_odom_tf(self, render):
+    def test_lidar_clouds_share_timestamp_with_rgbd_and_tf(self, render):
         render.return_value = (np.zeros((240, 320, 3), dtype=np.uint8),
                                np.ones((240, 320), dtype=np.float32))
         rclpy.init()
-        sim_node = None
-        client = None
+        node = client = None
         executor = SingleThreadedExecutor()
         try:
-            sim_node = G1SimNode(parameter_overrides=[
-                Parameter('enable_sensors', value=True),
-                Parameter('motion_mode', value='kinematic_sweep'),
-                Parameter('odometry_source', value='visual'),
-                Parameter('publish_robot_visuals', value=True)])
-            client = Node('g1_visual_tf_test')
-            transforms, poses, visuals = [], [], []
-            client.create_subscription(TFMessage, '/tf', transforms.append, 100)
-            client.create_subscription(PoseStamped, '/g1/ground_truth/rgbd_pose', poses.append, 50)
-            qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
-                             reliability=ReliabilityPolicy.RELIABLE)
-            client.create_subscription(MarkerArray, '/g1/visual_markers', visuals.append, qos)
-            executor.add_node(sim_node)
+            node = G1SimNode(parameter_overrides=[Parameter('enable_sensors', value=True),
+                                                   Parameter('enable_multi_lidar', value=True),
+                                                   Parameter('motion_mode', value='kinematic_sweep')])
+            client = Node('g1_lidar_test')
+            messages = {name: [] for name in ('left', 'right', 'combined', 'rgb', 'depth', 'info', 'tf', 'coverage')}
+            for name in ('left', 'right', 'combined'):
+                topic = '/g1/lidar/combined' if name == 'combined' else f'/g1/lidar/{name}/points'
+                client.create_subscription(PointCloud2, topic, messages[name].append, 10)
+            client.create_subscription(Image, '/g1/camera/rgb/image_raw', messages['rgb'].append, 10)
+            client.create_subscription(Image, '/g1/camera/depth/image_raw', messages['depth'].append, 10)
+            client.create_subscription(CameraInfo, '/g1/camera/camera_info', messages['info'].append, 10)
+            client.create_subscription(TFMessage, '/tf', messages['tf'].append, 10)
+            qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+            client.create_subscription(String, '/g1/lidar/wall_coverage', messages['coverage'].append, qos)
+            executor.add_node(node)
             executor.add_node(client)
-            deadline = time.monotonic() + 15
-            while not all((transforms, poses, visuals)) and time.monotonic() < deadline:
+            def time_key(stamp):
+                return (stamp.sec, stamp.nanosec)
+
+            def shared_stamps():
+                streams = ('left', 'right', 'combined', 'rgb', 'depth', 'info')
+                sets = [{time_key(msg.header.stamp) for msg in messages[key]} for key in streams]
+                tf_stamps = [{time_key(t.header.stamp) for msg in messages['tf'] for t in msg.transforms
+                              if t.child_frame_id == f'g1_lidar_{side}_link'} for side in ('left', 'right')]
+                return set.intersection(*(sets + tf_stamps))
+
+            deadline = time.monotonic() + 20
+            while (not messages['coverage'] or not shared_stamps()) and time.monotonic() < deadline:
                 executor.spin_once(timeout_sec=0.1)
-            self.assertTrue(all((transforms, poses, visuals)))
-            frames = {(t.header.frame_id, t.child_frame_id)
-                      for message in transforms for t in message.transforms}
-            self.assertIn(('base_link', 'camera_optical_frame'), frames)
-            self.assertIn(('base_link', 'imu_link'), frames)
-            self.assertNotIn(('odom', 'base_link'), frames)
-            self.assertEqual(poses[-1].header.frame_id, 'ground_truth')
-            self.assertTrue(all(m.header.frame_id == 'base_link' for m in visuals[-1].markers))
-            self.assertTrue(all(m.frame_locked for m in visuals[-1].markers))
+            self.assertTrue(messages['coverage'], 'No coverage report')
+            self.assertTrue(shared_stamps(), 'No shared LiDAR, RGB-D and TF timestamp')
+            stamp = next(iter(shared_stamps()))
+            for side in ('left', 'right'):
+                cloud = next(msg for msg in messages[side] if time_key(msg.header.stamp) == stamp)
+                self.assertEqual(cloud.header.frame_id, f'g1_lidar_{side}_link')
+                self.assertGreater(cloud.width, 0)
+                self.assertEqual(len(cloud.data), cloud.width * 12)
+                self.assertTrue(any(t.child_frame_id == f'g1_lidar_{side}_link' and time_key(t.header.stamp) == stamp
+                                    for msg in messages['tf'] for t in msg.transforms))
+            self.assertEqual(messages['combined'][0].header.frame_id, 'base_link')
+            self.assertGreater(json.loads(messages['coverage'][-1].data)['frame_union_wall_cells'], 0)
         finally:
             executor.shutdown()
             if client is not None:
                 client.destroy_node()
-            if sim_node is not None:
-                sim_node.destroy_node()
+            if node is not None:
+                node.destroy_node()
             rclpy.shutdown()
 
     def test_optional_viewer_sync_and_close(self):
