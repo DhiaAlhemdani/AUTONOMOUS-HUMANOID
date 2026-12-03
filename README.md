@@ -273,7 +273,7 @@ is still running, inspect its latest report in another terminal:
 
 ```sh
 docker --context default exec g1-sim /humanoid-entrypoint.sh \
-  ros2 topic echo /g1/visual_odom_comparison --qos-durability transient_local --once
+  ros2 topic echo /g1/visual_odom_comparison --qos-durability transient_local --full-length --once
 ```
 
 The report pairs VO messages with camera-sample ground truth at **identical
