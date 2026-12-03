@@ -1,5 +1,6 @@
 """Exercise the ROS 2 topic interface and command callback in one executor."""
 
+import os
 import time
 from contextlib import nullcontext
 from unittest.mock import MagicMock, patch
@@ -10,7 +11,8 @@ from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.parameter import Parameter
 from rosgraph_msgs.msg import Clock
-from sensor_msgs.msg import JointState
+from sensor_msgs.msg import CameraInfo, Image, Imu, JointState
+from tf2_msgs.msg import TFMessage
 
 from g1_sim.node import G1SimNode
 
@@ -52,6 +54,43 @@ class RosIntegrationTest(unittest.TestCase):
                 publisher.publish(command)
                 executor.spin_once(timeout_sec=0.1)
             self.assertAlmostEqual(sim_node.sim.data.ctrl[actuator], 0.8)
+        finally:
+            executor.shutdown()
+            if client is not None:
+                client.destroy_node()
+            if sim_node is not None:
+                sim_node.destroy_node()
+            rclpy.shutdown()
+
+    @unittest.skipUnless(os.environ.get('G1_TEST_RENDER') == '1', 'Needs EGL rendering')
+    def test_sensor_topics_and_transforms(self):
+        rclpy.init()
+        sim_node = None
+        client = None
+        executor = SingleThreadedExecutor()
+        try:
+            sim_node = G1SimNode(parameter_overrides=[Parameter('enable_sensors', value=True)])
+            client = Node('g1_sensor_test')
+            rgb, depth, infos, imu, transforms = [], [], [], [], []
+            client.create_subscription(Image, '/g1/camera/rgb/image_raw', rgb.append, 10)
+            client.create_subscription(Image, '/g1/camera/depth/image_raw', depth.append, 10)
+            client.create_subscription(CameraInfo, '/g1/camera/camera_info', infos.append, 10)
+            client.create_subscription(Imu, '/g1/imu', imu.append, 10)
+            client.create_subscription(TFMessage, '/tf', transforms.append, 10)
+            executor.add_node(sim_node)
+            executor.add_node(client)
+            deadline = time.monotonic() + 40
+            while time.monotonic() < deadline and not all([rgb, depth, infos, imu, transforms]):
+                executor.spin_once(timeout_sec=0.1)
+            self.assertTrue(all([rgb, depth, infos, imu, transforms]), 'Missing simulated sensor topics')
+            self.assertEqual((rgb[-1].width, rgb[-1].height, rgb[-1].encoding), (320, 240, 'rgb8'))
+            self.assertEqual((depth[-1].width, depth[-1].height, depth[-1].encoding), (320, 240, '32FC1'))
+            self.assertEqual(len(rgb[-1].data), 320 * 240 * 3)
+            self.assertEqual(len(depth[-1].data), 320 * 240 * 4)
+            self.assertEqual(infos[-1].header.frame_id, 'camera_optical_frame')
+            self.assertEqual(imu[-1].orientation_covariance[0], -1.0)
+            self.assertEqual({t.child_frame_id for t in transforms[-1].transforms},
+                             {'base_link', 'imu_link', 'camera_optical_frame'})
         finally:
             executor.shutdown()
             if client is not None:

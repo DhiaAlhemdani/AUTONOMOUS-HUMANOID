@@ -3,12 +3,15 @@
 A **simulation-only** humanoid project based on the [roadmap](docs/roadmap.md).
 The first milestone runs the 29-actuator Unitree G1 model in MuJoCo,
 publishes joint states and simulation time to ROS 2 Jazzy, and accepts joint
-position targets. The model comes from the [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie/tree/79a68d43c43bf2a2b281495be4c0fe7759506db2/unitree_g1),
+position targets. An optional mapping mode adds simulated IMU and RGB-D topics
+and a starter RTAB-Map node. The model comes from the [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie/tree/79a68d43c43bf2a2b281495be4c0fe7759506db2/unitree_g1),
 pinned in the Dockerfile; its BSD-3-Clause license is included with the model
 inside the image at `/opt/humanoid/models/unitree_g1/LICENSE`.
 
 **Not a robot controller:** there is no balance controller, walking policy,
-SLAM, safety supervisor, Isaac Lab training, or hardware interface yet. The G1
+safety supervisor, Isaac Lab training, or hardware interface yet. The mapping
+mode below is an experimental simulation pipeline, not validated autonomous
+localization. The G1
 may fall even from its supplied standing pose. Position targets are basic MuJoCo
 actuator setpoints—not safe commands for a physical robot.
 
@@ -51,7 +54,7 @@ Ctrl+C in the first terminal. The node advances five MuJoCo steps per timer tick
 publishes simulation-time stamps and `/clock`, but is not guaranteed to run in
 real time. Consumers may enable `use_sim_time`; the simulator itself must use
 wall time to avoid waiting for its own clock. Run only one `/clock` publisher per
-ROS domain. There is no RGB-D/LiDAR bridge yet.
+ROS domain. This basic mode does not start the simulated sensors.
 
 
 ## View the simulation (Ubuntu desktop)
@@ -87,10 +90,65 @@ joint commands. Closing the window leaves the simulation running headless;
 stop it with Ctrl+C in the first terminal. To run without a viewer, continue to
 use the Compose command in the preceding section.
 
+
+## RGB-D, IMU and initial mapping
+
+The optional mapping mode enables a torso-mounted simulated camera and IMU,
+three simple landmarks, and RTAB-Map. **It uses perfect MuJoCo ground-truth
+poses as odometry**, not visual odometry, sensor fusion, or a learned policy.
+IMU orientation is marked unavailable; gyro and acceleration are published, but
+the RTAB-Map configuration does not fuse the IMU. With no locomotion controller,
+the stationary robot sees only a limited part of the environment. This is a
+wiring milestone, not a complete SLAM benchmark or navigation stack.
+
+Stop any previous `g1-sim` container, then rebuild after pulling the latest code.
+For the Ubuntu Docker Engine setup described above:
+
+```sh
+docker --context default build --network=host -t autonomous-humanoid:local .
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --mapping
+```
+
+The last command starts both the MuJoCo viewer and RTAB-Map. As before, a second
+terminal can access the **same container**:
+
+```sh
+docker --context default exec -it g1-sim /humanoid-entrypoint.sh bash
+ros2 topic echo /g1/imu --once
+ros2 topic echo /g1/camera/camera_info --once
+ros2 topic hz /g1/camera/rgb/image_raw
+```
+
+Stop `ros2 topic hz` with Ctrl+C. RTAB-Map publishes status on `/rtabmap/info`
+and the occupancy grid on `/rtabmap/map` when available. Camera RGB (`rgb8`),
+registered depth (`32FC1`, metres), and camera info share a timestamp and the
+`camera_optical_frame` frame. Image size is 320×240; camera rendering is scheduled
+every ten physics timer ticks (nominally 10 Hz), and IMU/TF every tick. Actual
+rates may be lower with software rendering. The ground-truth TF tree is
+`odom → base_link`, `odom → imu_link`, and `odom → camera_optical_frame`; RTAB-Map
+may publish `map → odom`. The ground-truth sensor frames reflect torso movement.
+
+The viewer script stores the database in Docker volume `g1-rtabmap`, mounted at
+`/data`; it persists after the container stops. Stop mapping with Ctrl+C, allowing
+RTAB-Map to close its database. Existing data is reused on the next run.
+Closing just the viewer window leaves the simulation running headlessly.
+
+For a headless alternative (same named volume):
+
+```sh
+docker --context default run --rm -it --name g1-map -v g1-rtabmap:/data \
+  autonomous-humanoid:local ros2 launch g1_sim mapping.launch.py
+```
+
+Don't run both examples simultaneously in the same ROS domain: they publish the
+same topics and clock. To inspect the headless container, replace `g1-sim` with
+`g1-map` in the `docker exec` command above.
+
 To run all simulation and ROS integration tests inside the image:
 
 ```sh
-docker compose run --rm humanoid python3 -m unittest discover -s /workspace/tests -v
+docker --context default run --rm -e G1_TEST_RENDER=1 -e G1_TEST_MAPPING=1 \
+  autonomous-humanoid:local python3 -m unittest discover -s /workspace/tests -v
 ```
 
 The upstream ROS entrypoint behavior is preserved by `/humanoid-entrypoint.sh`,

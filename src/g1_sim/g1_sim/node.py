@@ -5,8 +5,10 @@ from contextlib import nullcontext
 
 import rclpy
 from rclpy.node import Node
+from geometry_msgs.msg import TransformStamped
 from rosgraph_msgs.msg import Clock
-from sensor_msgs.msg import JointState
+from sensor_msgs.msg import CameraInfo, Image, Imu, JointState
+from tf2_ros import TransformBroadcaster
 
 from .simulation import G1Simulation
 
@@ -17,7 +19,19 @@ class G1SimNode(Node):
         self.declare_parameter('model_path', os.environ.get(
             'G1_MODEL_PATH', '/opt/humanoid/models/unitree_g1/scene.xml'))
         path = self.get_parameter('model_path').value
-        self.sim = G1Simulation(path)
+        self.declare_parameter('enable_sensors', False)
+        self.sensors_enabled = self.get_parameter('enable_sensors').value
+        self.sim = G1Simulation(path, with_sensors=self.sensors_enabled)
+        self.sensors = None
+        self.tick_count = 0
+        if self.sensors_enabled:
+            from .sensors import G1Sensors
+            self.sensors = G1Sensors(self.sim)
+            self.tf_pub = TransformBroadcaster(self)
+            self.imu_pub = self.create_publisher(Imu, '/g1/imu', 10)
+            self.rgb_pub = self.create_publisher(Image, '/g1/camera/rgb/image_raw', 10)
+            self.depth_pub = self.create_publisher(Image, '/g1/camera/depth/image_raw', 10)
+            self.info_pub = self.create_publisher(CameraInfo, '/g1/camera/camera_info', 10)
         self.declare_parameter('viewer', False)
         self.viewer = None
         if self.get_parameter('viewer').value:
@@ -54,6 +68,16 @@ class G1SimNode(Node):
             self.sim.step(self.steps_per_tick)
             nanoseconds = int(round(self.sim.data.time * 1_000_000_000))
             positions, velocities = self.sim.state()
+            samples = self.sensors.samples() if self.sensors else None
+            self.tick_count += 1
+            images = None
+            if self.sensors and self.tick_count % 10 == 0:
+                try:
+                    images = self.sensors.render()
+                except Exception as exc:
+                    self.get_logger().error(
+                        f'RGB-D rendering failed: {exc}. Check EGL/Mesa support.')
+                    raise
         if self.viewer:
             if self.viewer.is_running():
                 self.viewer.sync()
@@ -71,8 +95,64 @@ class G1SimNode(Node):
         joints.position = positions.tolist()
         joints.velocity = velocities.tolist()
         self.joints_pub.publish(joints)
+        if samples is not None:
+            self.publish_sensors(clock.clock, samples, images)
+
+    @staticmethod
+    def transform(stamp, child, pose):
+        position, quaternion = pose
+        msg = TransformStamped()
+        msg.header.stamp = stamp
+        msg.header.frame_id = 'odom'
+        msg.child_frame_id = child
+        msg.transform.translation.x, msg.transform.translation.y, msg.transform.translation.z = map(float, position)
+        msg.transform.rotation.w, msg.transform.rotation.x, msg.transform.rotation.y, msg.transform.rotation.z = map(float, quaternion)
+        return msg
+
+    def publish_sensors(self, stamp, samples, images):
+        self.tf_pub.sendTransform([
+            self.transform(stamp, 'base_link', samples['base']),
+            self.transform(stamp, 'imu_link', samples['imu']),
+            self.transform(stamp, 'camera_optical_frame', samples['camera']),
+        ])
+        imu = Imu()
+        imu.header.stamp = stamp
+        imu.header.frame_id = 'imu_link'
+        # MuJoCo provides gyro and accelerometer, not a fused orientation estimate.
+        imu.orientation_covariance[0] = -1.0
+        imu.angular_velocity.x, imu.angular_velocity.y, imu.angular_velocity.z = map(float, samples['gyro'])
+        imu.linear_acceleration.x, imu.linear_acceleration.y, imu.linear_acceleration.z = map(float, samples['accel'])
+        self.imu_pub.publish(imu)
+        if images is None:
+            return
+        rgb, depth = images
+        width, height = self.sensors.WIDTH, self.sensors.HEIGHT
+        rgb_msg = Image()
+        rgb_msg.header.stamp = stamp
+        rgb_msg.header.frame_id = 'camera_optical_frame'
+        rgb_msg.width, rgb_msg.height, rgb_msg.encoding, rgb_msg.step = width, height, 'rgb8', width * 3
+        rgb_msg.data = rgb.tobytes()
+        depth_msg = Image()
+        depth_msg.header = rgb_msg.header
+        depth_msg.width, depth_msg.height, depth_msg.encoding, depth_msg.step = width, height, '32FC1', width * 4
+        depth_msg.is_bigendian = 0
+        depth_msg.data = depth.tobytes()
+        fx, fy, cx, cy = self.sensors.camera_intrinsics()
+        info = CameraInfo()
+        info.header = rgb_msg.header
+        info.width, info.height = width, height
+        info.distortion_model = 'plumb_bob'
+        info.d = [0.0] * 5
+        info.k = [fx, 0.0, cx, 0.0, fy, cy, 0.0, 0.0, 1.0]
+        info.r = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+        info.p = [fx, 0.0, cx, 0.0, 0.0, fy, cy, 0.0, 0.0, 0.0, 1.0, 0.0]
+        self.info_pub.publish(info)
+        self.rgb_pub.publish(rgb_msg)
+        self.depth_pub.publish(depth_msg)
 
     def destroy_node(self):
+        if self.sensors is not None:
+            self.sensors.close()
         if self.viewer is not None:
             self.viewer.close()
             self.viewer = None

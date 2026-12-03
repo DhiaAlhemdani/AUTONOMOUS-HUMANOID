@@ -9,8 +9,27 @@ import numpy as np
 class G1Simulation:
     """Run the pinned Menagerie G1 model with position targets, not a balance policy."""
 
-    def __init__(self, model_path):
-        self.model = mujoco.MjModel.from_xml_path(str(model_path))
+    def __init__(self, model_path, *, with_sensors=False):
+        if with_sensors:
+            # Modify the in-memory model only; the pinned upstream files are untouched.
+            spec = mujoco.MjSpec.from_file(str(model_path))
+            torso = spec.body('torso_link')
+            if torso is None:
+                raise ValueError('The G1 model must contain torso_link')
+            # MuJoCo camera looks along -Z with +Y up. This faces robot +X.
+            torso.add_camera(name='g1_rgbd_camera', pos=[0.1, 0.0, 0.4],
+                             quat=[0.5, 0.5, -0.5, -0.5], fovy=60.0)
+            # Simple landmarks for an initial mapping scene, not a navigation benchmark.
+            for name, pos, size, rgba in (
+                ('mapping_box_left', [2.0, 0.65, 0.5], [0.3, 0.3, 0.5], [0.8, 0.2, 0.1, 1]),
+                ('mapping_box_right', [2.5, -0.75, 0.7], [0.3, 0.3, 0.7], [0.1, 0.3, 0.8, 1]),
+                ('mapping_wall', [4.0, 0, 1.0], [0.1, 3.0, 1.0], [0.65, 0.65, 0.65, 1]),
+            ):
+                spec.worldbody.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_BOX,
+                                        pos=pos, size=size, rgba=rgba)
+            self.model = spec.compile()
+        else:
+            self.model = mujoco.MjModel.from_xml_path(str(model_path))
         self.data = mujoco.MjData(self.model)
         key = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_KEY, 'stand')
         if key < 0:

@@ -27,9 +27,18 @@ if [[ -z "$(xauth -f "$auth_file" list)" ]]; then
 fi
 
 # Software rendering avoids requiring NVIDIA Container Toolkit for this first viewer.
+if [[ "${1:-}" == '--mapping' && $# -eq 1 ]]; then
+    command=(ros2 launch g1_sim mapping.launch.py viewer:=true database_path:=/data/rtabmap.db)
+elif [[ $# -eq 0 ]]; then
+    command=(ros2 run g1_sim g1_sim --ros-args -p viewer:=true)
+else
+    echo 'Usage: docker/run-viewer.sh [--mapping]' >&2
+    exit 1
+fi
+
 docker run --rm -it --name g1-sim \
     -e DISPLAY -e XAUTHORITY=/tmp/.g1-Xauthority -e LIBGL_ALWAYS_SOFTWARE=1 \
     -v /tmp/.X11-unix:/tmp/.X11-unix:ro \
     -v "$auth_file:/tmp/.g1-Xauthority:ro" \
-    autonomous-humanoid:local \
-    ros2 run g1_sim g1_sim --ros-args -p viewer:=true
+    -v g1-rtabmap:/data \
+    autonomous-humanoid:local "${command[@]}"

@@ -8,12 +8,16 @@ LABEL org.opencontainers.image.title="Autonomous Humanoid" \
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
+    PIP_NO_CACHE_DIR=1 \
+    MUJOCO_GL=egl \
+    EGL_PLATFORM=surfaceless \
+    LIBGL_ALWAYS_SOFTWARE=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    git libgl1 libgl1-mesa-dri libglx-mesa0 libx11-6 libxcursor1 \
+    git libgl1 libegl1 libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libx11-6 libxcursor1 \
     libxi6 libxinerama1 libxrandr2 python3-pip python3-colcon-common-extensions \
-    ros-jazzy-sensor-msgs ros-jazzy-rosgraph-msgs \
+    ros-jazzy-sensor-msgs ros-jazzy-rosgraph-msgs ros-jazzy-tf2-ros \
+    ros-jazzy-rtabmap-slam \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt /tmp/requirements.txt
@@ -38,7 +42,7 @@ COPY src /workspace/src
 COPY tests /workspace/tests
 COPY docs /workspace/docs
 COPY LICENSE /workspace/LICENSE
-RUN bash -c 'source /opt/ros/jazzy/setup.bash && colcon build --merge-install'
+RUN mkdir -p /data && bash -c 'source /opt/ros/jazzy/setup.bash && colcon build --merge-install'
 
 COPY docker/entrypoint.sh /humanoid-entrypoint.sh
 ENTRYPOINT ["/humanoid-entrypoint.sh"]
