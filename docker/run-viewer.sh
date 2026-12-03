@@ -2,6 +2,32 @@
 # Start a local, simulation-only GUI using the host's X11/XWayland display.
 set -euo pipefail
 
+# Host IPC can work around MIT-SHM errors, but weakens container isolation.
+# It is opt-in and applies only to this container.
+mode=standalone
+map_viewer=false
+host_ipc=false
+while (($#)); do
+    case "$1" in
+        --mapping|--mapping-sweep)
+            if [[ "$mode" != standalone ]]; then
+                echo 'Choose only one mapping mode.' >&2
+                exit 1
+            fi
+            mode="$1" ;;
+        --map-viewer) map_viewer=true ;;
+        --host-ipc) host_ipc=true ;;
+        *)
+            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep] [--map-viewer] [--host-ipc]' >&2
+            exit 1 ;;
+    esac
+    shift
+done
+if [[ "$mode" == standalone && "$map_viewer" == true ]]; then
+    echo '--map-viewer requires --mapping or --mapping-sweep.' >&2
+    exit 1
+fi
+
 if ! command -v xauth >/dev/null; then
     echo 'xauth is required on the host (Ubuntu: sudo apt install xauth).' >&2
     exit 1
@@ -27,23 +53,24 @@ if [[ -z "$(xauth -f "$auth_file" list)" ]]; then
 fi
 
 # Software rendering avoids requiring NVIDIA Container Toolkit for this first viewer.
-case "$*" in
-    '')
+case "$mode" in
+    standalone)
         command=(ros2 run g1_sim g1_sim --ros-args -p viewer:=true) ;;
-    '--mapping')
+    --mapping)
         command=(ros2 launch g1_sim mapping.launch.py viewer:=true) ;;
-    '--mapping --map-viewer')
-        command=(ros2 launch g1_sim mapping.launch.py viewer:=true map_viewer:=true) ;;
-    '--mapping-sweep')
+    --mapping-sweep)
         command=(ros2 launch g1_sim mapping.launch.py viewer:=true motion_mode:=kinematic_sweep) ;;
-    '--mapping-sweep --map-viewer')
-        command=(ros2 launch g1_sim mapping.launch.py viewer:=true motion_mode:=kinematic_sweep map_viewer:=true) ;;
-    *)
-        echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep] [--map-viewer]' >&2
-        exit 1 ;;
 esac
+if [[ "$map_viewer" == true ]]; then
+    command+=(map_viewer:=true)
+fi
+ipc_options=()
+if [[ "$host_ipc" == true ]]; then
+    echo 'Warning: sharing the host IPC namespace reduces container isolation.' >&2
+    ipc_options+=(--ipc=host)
+fi
 
-docker run --rm -it --name g1-sim \
+docker run --rm -it --name g1-sim "${ipc_options[@]}" \
     -e DISPLAY -e XAUTHORITY=/tmp/.g1-Xauthority -e LIBGL_ALWAYS_SOFTWARE=1 \
     -v /tmp/.X11-unix:/tmp/.X11-unix:ro \
     -v "$auth_file:/tmp/.g1-Xauthority:ro" \

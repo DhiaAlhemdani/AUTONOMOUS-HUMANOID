@@ -201,6 +201,18 @@ smeared surfaces and missing regions as the sweep moves. A nonempty graph or map
 is not itself proof of accurate mapping. Software rendering of two windows and
 map assembly may slow the simulation; allow time for data to appear.
 
+If MuJoCo exits with an X11 `MIT-SHM` / `X_ShmPutImage` error, you can try
+sharing the host IPC namespace for this one container:
+
+```sh
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --mapping-sweep --map-viewer --host-ipc
+```
+
+`--host-ipc` is an **opt-in troubleshooting workaround**, not the default. It
+reduces isolation by exposing host IPC resources to the container; use it only
+with a trusted image and stop the container when finished. It may not resolve
+every X11 rendering failure. No image rebuild is needed to use this script flag.
+
 The displays subscribe to `/rtabmap/map` and `/rtabmap/cloud_map` with reliable,
 transient-local QoS. Map generation is subscriber-driven: if a display is empty,
 ensure it is enabled, wait for frames, check its RViz status and the mapper logs.
