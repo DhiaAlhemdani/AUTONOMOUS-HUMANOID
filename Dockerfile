@@ -21,8 +21,23 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt /tmp/requirements.txt
-RUN python3 -m pip install --break-system-packages -r /tmp/requirements.txt \
-    && rm /tmp/requirements.txt
+# Optional host-downloaded wheels. Verify every wheel we use against pinned
+# hashes before installing them; pip still verifies its network downloads.
+COPY wheelhouse /tmp/wheelhouse
+RUN mkdir -p /tmp/verified-wheels \
+    && while read -r hash filename; do \
+        if [ -f "/tmp/wheelhouse/$filename" ]; then \
+          printf '%s  %s\n' "$hash" "/tmp/wheelhouse/$filename" | sha256sum -c - \
+          && cp "/tmp/wheelhouse/$filename" /tmp/verified-wheels/ || exit 1; \
+        fi; \
+      done < /tmp/wheelhouse/SHA256SUMS \
+    && for wheel in /tmp/verified-wheels/*.whl; do \
+        if [ -f "$wheel" ]; then \
+          python3 -m pip install --break-system-packages --no-deps "$wheel" || exit 1; \
+        fi; \
+      done \
+    && python3 -m pip install --break-system-packages -r /tmp/requirements.txt \
+    && rm -rf /tmp/requirements.txt /tmp/wheelhouse /tmp/verified-wheels
 
 # Download only the G1 model and its assets, pinned to a reproducible revision.
 # Its BSD-3-Clause license is retained alongside the model.
@@ -39,6 +54,8 @@ RUN git init -q /tmp/menagerie \
 
 WORKDIR /workspace
 COPY src /workspace/src
+COPY scripts /workspace/scripts
+COPY wheelhouse/SHA256SUMS /workspace/wheelhouse/SHA256SUMS
 COPY tests /workspace/tests
 COPY docs /workspace/docs
 COPY LICENSE /workspace/LICENSE

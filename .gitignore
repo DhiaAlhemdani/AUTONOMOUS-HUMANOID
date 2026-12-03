@@ -6,3 +6,7 @@ __pycache__/
 *.py[cod]
 .venv/
 .env
+
+# Optional verified local package downloads (never commit wheels or partials)
+/wheelhouse/*.whl
+/wheelhouse/*.part

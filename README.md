@@ -156,6 +156,31 @@ which sources ROS and the built workspace. You can start a shell with
 `docker compose run --rm humanoid`. There is no privileged mode, device access,
 host networking, or GPU access by default.
 
+
+## Troubleshooting interrupted package downloads
+
+If your network drops large downloads during `docker build`, you can prefetch the
+pinned x86-64 / Python 3.12 ONNX Runtime and MuJoCo wheels on the host:
+
+```sh
+python3 scripts/fetch_wheels.py
+# Or fetch just one: python3 scripts/fetch_wheels.py onnxruntime
+docker --context default build --network=host -t autonomous-humanoid:local .
+```
+
+The helper retries interrupted downloads using HTTP Range requests when supported,
+resumes from `.part` files, and moves a wheel into place only after its byte count
+and SHA-256 match `wheelhouse/SHA256SUMS`. Rerun it to resume if attempts run out.
+The Docker build checks the hashes again before using the local wheels. Unknown
+wheels are not used. Wheels and partial files are ignored by Git and should not be
+committed. A bad existing wheel or a hash mismatch stops the build/download; inspect
+and remove the indicated file before retrying. Never bypass integrity checks.
+
+This is **not an offline build**: Docker still needs network access for the base
+image, apt packages, other Python dependencies, and the pinned G1 model. Servers
+that do not support Range requests will restart a download rather than resume it.
+If downloads keep failing, check your network connection or proxy configuration.
+
 ## GitHub Actions and GHCR
 
 [The workflow](.github/workflows/docker.yml) builds and tests the image on pull
