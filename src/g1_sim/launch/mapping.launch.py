@@ -29,6 +29,7 @@ def _start_nodes(context):
         package='g1_sim', executable='g1_sim', name='g1_sim', output='screen',
         parameters=[{'viewer': ParameterValue(LaunchConfiguration('viewer'), value_type=bool),
                      'enable_sensors': True, 'motion_mode': motion, 'odometry_source': source, 'use_sim_time': False,
+                     'vo_textures': ParameterValue(LaunchConfiguration('vo_textures'), value_type=bool),
                      'publish_robot_visuals': ParameterValue(LaunchConfiguration('robot_visuals'), value_type=bool)}])
     mapper_parameters = {'use_sim_time': True, 'frame_id': 'base_link',
                          'odom_frame_id': 'odom', 'map_frame_id': 'map',
@@ -96,6 +97,8 @@ def generate_launch_description():
         DeclareLaunchArgument('map_viewer', default_value='false', description='Show RViz map viewer'),
         DeclareLaunchArgument('robot_visuals', default_value=LaunchConfiguration('map_viewer'),
                               description='Publish G1 visual markers (defaults to map_viewer)'),
+        DeclareLaunchArgument('vo_textures', default_value='true',
+                              description='Use color-preserving feature textures in visual odometry mode'),
         DeclareLaunchArgument('odometry_source', default_value='ground_truth',
                               choices=['ground_truth', 'visual'],
                               description='Ground-truth odom or RGB-D visual odom (not VIO)'),

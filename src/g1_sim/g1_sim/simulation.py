@@ -37,10 +37,12 @@ class G1Simulation:
             for index, (name, pos, size, rgba) in enumerate(MAPPING_BOXES):
                 material = ''
                 if textured_scene:
-                    # Deterministic, non-repeating color patches improve visual features
-                    # while leaving all reference geometry unchanged.
+                    # Monochrome brightness variation keeps each object's original
+                    # color family while supplying reproducible visual features.
                     rng = np.random.default_rng(1942 + index)
-                    patches = rng.integers(30, 230, size=(32, 32, 3), dtype=np.uint8)
+                    brightness = rng.integers(85, 256, size=(32, 32, 1), dtype=np.uint16)
+                    base_color = np.rint(np.asarray(rgba[:3]) * 255).astype(np.uint16)
+                    patches = (brightness * base_color // 255).astype(np.uint8)
                     pixels = np.repeat(np.repeat(patches, 8, axis=0), 8, axis=1)
                     texture_name = f'{name}_vo_texture'
                     material = f'{name}_vo_material'

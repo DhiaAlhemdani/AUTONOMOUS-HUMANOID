@@ -64,6 +64,7 @@ class MappingLaunchTest(unittest.TestCase):
         self.assertIn('g1_odometry_comparison', nodes)
         sim = nodes['g1_sim'].kwargs['parameters'][0]
         self.assertEqual(sim['odometry_source'], 'visual')
+        self.assertEqual(sim['vo_textures'].args[0].name, 'vo_textures')
         mapper = nodes['rtabmap'].kwargs
         self.assertEqual(mapper['parameters'][0]['odom_frame_id'].args[0], '')
         self.assertIn(('odom', '/g1/visual_odom'), mapper['remappings'])

@@ -27,6 +27,7 @@ class G1SimNode(Node):
         self.declare_parameter('enable_sensors', False)
         self.declare_parameter('motion_mode', 'physics')
         self.declare_parameter('odometry_source', 'ground_truth')
+        self.declare_parameter('vo_textures', True)
         self.odometry_source = self.get_parameter('odometry_source').value
         if self.odometry_source not in ('ground_truth', 'visual'):
             raise ValueError('odometry_source must be ground_truth or visual')
@@ -36,7 +37,8 @@ class G1SimNode(Node):
             raise ValueError('Visual odometry currently requires a sensor-enabled kinematic sweep')
         self.sim = G1Simulation(path, with_sensors=self.sensors_enabled, motion_mode=motion_mode,
                                 sweep_delay=5.0 if self.odometry_source == 'visual' else 0.0,
-                                textured_scene=self.odometry_source == 'visual')
+                                textured_scene=(self.odometry_source == 'visual'
+                                                and self.get_parameter('vo_textures').value))
         self.declare_parameter('publish_robot_visuals', False)
         self.robot_visuals = None
         self.visual_pub = None
@@ -156,6 +158,9 @@ class G1SimNode(Node):
             marker = Marker()
             marker.header.stamp = stamp
             marker.header.frame_id = 'base_link' if self.odometry_source == 'visual' else 'odom'
+            # VO TF can lag behind simulator time. RViz resolves a frame-locked
+            # marker with the latest available transform, not the future stamp.
+            marker.frame_locked = self.odometry_source == 'visual'
             marker.ns = 'g1_visual'
             marker.id = geom
             marker.type = Marker.MESH_RESOURCE

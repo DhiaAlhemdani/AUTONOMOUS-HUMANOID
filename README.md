@@ -245,8 +245,11 @@ estimated odometry topic with RGB-D frames. The sensor-to-base transforms are
 computed from MuJoCo's simulated robot kinematics. The estimated `odom` frame is
 not the ground-truth world frame.
 
-To improve feature availability, this mode applies deterministic colored patch
-textures to the same wall and boxes; their geometry is unchanged. After a five
+To improve feature availability, this mode applies deterministic brightness
+patches to the same wall and boxes; the textures preserve their red, blue and
+gray color families, but are patterned rather than solid. Their geometry is
+unchanged. The previous experimental version used multicolored textures, so VO
+results across the two versions are not directly comparable. After a five
 simulated-second stationary warmup, the usual 20 simulated-second, 1.2 m
 nonphysical sweep runs and then holds. As before, there is no walking, physics,
 IMU output or balance in the sweep. Software rendering and visual odometry can
@@ -262,10 +265,23 @@ DOCKER_CONTEXT=default ./docker/run-viewer.sh --mapping-sweep --map-viewer --vis
 `--host-ipc` remains an opt-in workaround that reduces container isolation;
 omit it if not needed. Each VO sweep gets a new `/data/rtabmap_vo_sweep_*.db`
 in the existing Docker volume, without overwriting earlier maps. The G1 marker
-model follows the **estimated** base pose in this mode; its articulated shape is
-still taken from simulated ground-truth joint kinematics. It may be absent or
-stale when tracking is lost. Direct launch uses `motion_mode:=kinematic_sweep
-odometry_source:=visual`; visual odometry is currently restricted to the sweep.
+model follows the latest available **estimated** base pose in this mode; its
+articulated shape is still taken from simulated ground-truth joint kinematics.
+RViz uses the latest available transform rather than the marker's simulation
+stamp to tolerate VO processing latency. The display may therefore lag and show
+a stale pose when tracking is lost: consult the VO report, not the model alone.
+VO starts at its own arbitrary origin (typically the initial base pose), so the
+occupancy grid's zero-height plane need not coincide with the simulated floor and
+can obscure part of the model. Toggle **Occupancy Grid** off to inspect the robot.
+If it is still absent, check the **G1 Visual Model** status in RViz for TF or mesh
+errors and confirm visual odometry is tracking.
+Direct launch uses `motion_mode:=kinematic_sweep odometry_source:=visual`;
+visual odometry is currently restricted to the sweep.
+
+To use the original **solid colors** instead, add `--plain-scene` to the VO
+viewer command (or use `vo_textures:=false` with a direct launch). This removes
+feature textures and may cause visual tracking to fail or drift. It does not
+change the earlier ground-truth-odometry modes.
 
 A comparison node starts with the sweep and keeps a bounded history. Wait for the
 sweep completion message and allow processing to catch up. While the container

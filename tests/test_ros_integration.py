@@ -135,6 +135,7 @@ class RosIntegrationTest(unittest.TestCase):
             self.assertGreaterEqual(len(visuals[-1].markers), 30)
             pelvis = next(m for m in visuals[-1].markers if m.mesh_resource.endswith('/pelvis.STL'))
             self.assertEqual(pelvis.header.frame_id, 'odom')
+            self.assertFalse(pelvis.frame_locked)
             self.assertEqual(pelvis.type, Marker.MESH_RESOURCE)
             self.assertGreater(pelvis.color.a, 0)
             self.assertTrue(os.path.isfile(pelvis.mesh_resource.removeprefix('file://')))
@@ -180,6 +181,7 @@ class RosIntegrationTest(unittest.TestCase):
             self.assertNotIn(('odom', 'base_link'), frames)
             self.assertEqual(poses[-1].header.frame_id, 'ground_truth')
             self.assertTrue(all(m.header.frame_id == 'base_link' for m in visuals[-1].markers))
+            self.assertTrue(all(m.frame_locked for m in visuals[-1].markers))
         finally:
             executor.shutdown()
             if client is not None:

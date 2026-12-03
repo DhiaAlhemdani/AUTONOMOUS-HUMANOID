@@ -8,6 +8,7 @@ mode=standalone
 map_viewer=false
 host_ipc=false
 visual_odometry=false
+plain_scene=false
 while (($#)); do
     case "$1" in
         --mapping|--mapping-sweep)
@@ -19,8 +20,9 @@ while (($#)); do
         --map-viewer) map_viewer=true ;;
         --host-ipc) host_ipc=true ;;
         --visual-odometry) visual_odometry=true ;;
+        --plain-scene) plain_scene=true ;;
         *)
-            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep] [--map-viewer] [--host-ipc] [--visual-odometry]' >&2
+            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep] [--map-viewer] [--host-ipc] [--visual-odometry] [--plain-scene]' >&2
             exit 1 ;;
     esac
     shift
@@ -32,6 +34,11 @@ fi
 
 if [[ "$visual_odometry" == true && "$mode" != --mapping-sweep ]]; then
     echo '--visual-odometry currently requires --mapping-sweep.' >&2
+    exit 1
+fi
+
+if [[ "$plain_scene" == true && "$visual_odometry" != true ]]; then
+    echo '--plain-scene requires --visual-odometry.' >&2
     exit 1
 fi
 
@@ -73,6 +80,9 @@ if [[ "$visual_odometry" == true ]]; then
 fi
 if [[ "$map_viewer" == true ]]; then
     command+=(map_viewer:=true)
+fi
+if [[ "$plain_scene" == true ]]; then
+    command+=(vo_textures:=false)
 fi
 ipc_options=()
 if [[ "$host_ipc" == true ]]; then

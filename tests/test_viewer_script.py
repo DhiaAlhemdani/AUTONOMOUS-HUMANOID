@@ -62,6 +62,14 @@ print(json.dumps(sys.argv[1:]))
         self.assertNotEqual(self.run_viewer('--visual-odometry').returncode, 0)
         self.assertNotEqual(self.run_viewer('--mapping', '--visual-odometry').returncode, 0)
 
+    def test_plain_scene_is_optional_and_requires_visual_odometry(self):
+        result = self.run_viewer('--mapping-sweep', '--visual-odometry', '--plain-scene')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('vo_textures:=false', json.loads(result.stdout))
+        self.assertNotEqual(self.run_viewer('--mapping-sweep', '--plain-scene').returncode, 0)
+        textured = self.run_viewer('--mapping-sweep', '--visual-odometry')
+        self.assertNotIn('vo_textures:=false', json.loads(textured.stdout))
+
     def test_invalid_combinations_are_rejected(self):
         for options in [('--map-viewer',), ('--mapping', '--mapping-sweep'), ('--invalid',)]:
             with self.subTest(options=options):

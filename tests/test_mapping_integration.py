@@ -148,31 +148,44 @@ class MappingIntegrationTest(unittest.TestCase):
         from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
         from rtabmap_msgs.msg import MapGraph
         from std_msgs.msg import String
+        from visualization_msgs.msg import MarkerArray
+        from rclpy.time import Time
+        from tf2_ros import Buffer, TransformListener, TransformException
 
         with tempfile.TemporaryDirectory() as directory:
             with open(os.path.join(directory, 'visual.log'), 'w+') as log:
                 process = subprocess.Popen(
                     ['ros2', 'launch', 'g1_sim', 'mapping.launch.py', 'viewer:=false',
-                     'motion_mode:=kinematic_sweep', 'odometry_source:=visual',
+                     'motion_mode:=kinematic_sweep', 'odometry_source:=visual', 'robot_visuals:=true',
                      'database_path:=' + os.path.join(directory, 'vo.db')],
                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                 rclpy.init()
                 node = Node('g1_vo_integration_test')
-                reports, graphs = [], []
+                reports, graphs, markers = [], [], []
+                tf_buffer = Buffer()
+                tf_listener = TransformListener(tf_buffer, node)
+                has_robot_tf = False
                 qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                                  reliability=ReliabilityPolicy.RELIABLE)
                 node.create_subscription(String, '/g1/visual_odom_comparison',
                                          lambda msg: reports.append(json.loads(msg.data)), qos)
                 node.create_subscription(MapGraph, '/rtabmap/mapGraph', graphs.append, qos)
+                node.create_subscription(MarkerArray, '/g1/visual_markers', markers.append, qos)
                 try:
                     deadline = time.monotonic() + 240
                     while time.monotonic() < deadline and process.poll() is None:
                         rclpy.spin_once(node, timeout_sec=0.2)
                         metrics = reports[-1]['metrics'] if reports else None
+                        try:
+                            tf_buffer.lookup_transform('map', 'base_link', Time())
+                            has_robot_tf = True
+                        except TransformException:
+                            pass
                         if (metrics and reports[-1]['matched_samples'] >= 3
                                 and metrics['ground_truth_displacement_m'] >= 0.4
                                 and metrics['visual_displacement_m'] >= 0.1
-                                and any(len(graph.poses_id) >= 2 for graph in graphs)):
+                                and any(len(graph.poses_id) >= 2 for graph in graphs)
+                                and markers and has_robot_tf):
                             break
                     log.flush()
                     log.seek(0)
@@ -187,6 +200,10 @@ class MappingIntegrationTest(unittest.TestCase):
                                             str(report) + '\n' + output)
                     self.assertTrue(any(len(graph.poses_id) >= 2 for graph in graphs),
                                     'Visual-odometry map graph did not grow; launch output:\n' + output)
+                    self.assertTrue(has_robot_tf, 'No map-to-base TF for RViz; launch output:\n' + output)
+                    self.assertTrue(markers and markers[-1].markers, 'No G1 markers; launch output:\n' + output)
+                    self.assertTrue(all(m.header.frame_id == 'base_link' and m.frame_locked
+                                        for m in markers[-1].markers))
                     evaluation = subprocess.run(['ros2', 'run', 'g1_sim', 'g1_evaluate_map', '--timeout', '20'],
                                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                                 text=True, timeout=30)

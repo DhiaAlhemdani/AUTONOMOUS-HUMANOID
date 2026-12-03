@@ -73,7 +73,30 @@ class G1SensorTest(unittest.TestCase):
             np.testing.assert_allclose(reference[0], measured[0], atol=1e-8)
             np.testing.assert_allclose(rotation_matrix(reference[1]), rotation_matrix(measured[1]), atol=1e-8)
         self.assertGreaterEqual(sim.model.ntex, 5)
+        # Keep VO landmarks in their original red, blue and gray color families.
+        texture_means = []
+        for name in ('mapping_box_left', 'mapping_box_right', 'mapping_wall'):
+            tex_id = sim.model.texture(name + '_vo_texture').id
+            start = sim.model.tex_adr[tex_id]
+            n = sim.model.tex_width[tex_id] * sim.model.tex_height[tex_id] * 3
+            rgb = sim.model.tex_data[start:start + n].reshape(-1, 3)
+            texture_means.append(rgb.mean(axis=0))
+            self.assertGreater(float(rgb.std(axis=0).max()), 10)
+        self.assertGreater(texture_means[0][0], texture_means[0][2] * 3)
+        self.assertGreater(texture_means[1][2], texture_means[1][0] * 3)
+        np.testing.assert_allclose(texture_means[2], texture_means[2][0], atol=0.1)
         sensors.close()
+
+    def test_plain_visual_scene_matches_original_landmarks(self):
+        plain = G1Simulation(MODEL_PATH, with_sensors=True, motion_mode='kinematic_sweep',
+                             sweep_delay=5.0, textured_scene=False)
+        for name in ('mapping_box_left', 'mapping_box_right', 'mapping_wall'):
+            actual, original = plain.model.geom(name), self.sim.model.geom(name)
+            np.testing.assert_allclose(actual.pos, original.pos)
+            np.testing.assert_allclose(actual.size, original.size)
+            np.testing.assert_allclose(actual.rgba, original.rgba)
+            self.assertEqual(int(actual.matid[0]), int(original.matid[0]))
+        self.assertEqual(plain.model.ntex, self.sim.model.ntex)
 
     @unittest.skipUnless(os.environ.get('G1_TEST_RENDER') == '1', 'Needs EGL rendering')
     def test_textured_visual_scene_renders_differently(self):
