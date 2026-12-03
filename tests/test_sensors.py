@@ -44,6 +44,17 @@ class G1SensorTest(unittest.TestCase):
         self.assertAlmostEqual(fy, 207.8460969)
         self.assertEqual((cx, cy), (160.0, 120.0))
 
+    def test_sweep_updates_base_and_camera_ground_truth(self):
+        sim = G1Simulation(MODEL_PATH, with_sensors=True, motion_mode='kinematic_sweep')
+        sensors = G1Sensors(sim)
+        initial = sensors.samples()
+        sim.step(5000)
+        moved = sensors.samples()
+        np.testing.assert_allclose(moved['base'][0] - initial['base'][0], [0.6, 0, 0], atol=1e-7)
+        np.testing.assert_allclose(moved['camera'][0] - initial['camera'][0], [0.6, 0, 0], atol=1e-7)
+        np.testing.assert_allclose(moved['imu'][0] - initial['imu'][0], [0.6, 0, 0], atol=1e-7)
+        sensors.close()
+
     @unittest.skipUnless(os.environ.get('G1_TEST_RENDER') == '1', 'Needs EGL rendering')
     def test_registered_rgb_and_metric_depth(self):
         self.sensors.samples()

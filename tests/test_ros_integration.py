@@ -6,10 +6,12 @@ from contextlib import nullcontext
 from unittest.mock import MagicMock, patch
 import unittest
 
+import numpy as np
 import rclpy
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.parameter import Parameter
+from geometry_msgs.msg import PoseStamped
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import CameraInfo, Image, Imu, JointState
 from tf2_msgs.msg import TFMessage
@@ -91,6 +93,38 @@ class RosIntegrationTest(unittest.TestCase):
             self.assertEqual(imu[-1].orientation_covariance[0], -1.0)
             self.assertEqual({t.child_frame_id for t in transforms[-1].transforms},
                              {'base_link', 'imu_link', 'camera_optical_frame'})
+        finally:
+            executor.shutdown()
+            if client is not None:
+                client.destroy_node()
+            if sim_node is not None:
+                sim_node.destroy_node()
+            rclpy.shutdown()
+
+    @patch('g1_sim.sensors.G1Sensors.render')
+    def test_sweep_publishes_ground_truth_but_no_imu(self, render):
+        render.return_value = (np.zeros((240, 320, 3), dtype=np.uint8),
+                               np.ones((240, 320), dtype=np.float32))
+        rclpy.init()
+        sim_node = None
+        client = None
+        executor = SingleThreadedExecutor()
+        try:
+            sim_node = G1SimNode(parameter_overrides=[
+                Parameter('enable_sensors', value=True),
+                Parameter('motion_mode', value='kinematic_sweep')])
+            self.assertIsNone(sim_node.imu_pub)
+            client = Node('g1_sweep_test')
+            poses = []
+            client.create_subscription(PoseStamped, '/g1/ground_truth/base_pose', poses.append, 10)
+            executor.add_node(sim_node)
+            executor.add_node(client)
+            deadline = time.monotonic() + 10
+            while not poses and time.monotonic() < deadline:
+                executor.spin_once(timeout_sec=0.1)
+            self.assertTrue(poses, 'No ground-truth pose received')
+            self.assertEqual(poses[-1].header.frame_id, 'odom')
+            self.assertGreater(poses[-1].pose.position.z, 0.0)
         finally:
             executor.shutdown()
             if client is not None:

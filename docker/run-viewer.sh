@@ -28,11 +28,13 @@ fi
 
 # Software rendering avoids requiring NVIDIA Container Toolkit for this first viewer.
 if [[ "${1:-}" == '--mapping' && $# -eq 1 ]]; then
-    command=(ros2 launch g1_sim mapping.launch.py viewer:=true database_path:=/data/rtabmap.db)
+    command=(ros2 launch g1_sim mapping.launch.py viewer:=true)
+elif [[ "${1:-}" == '--mapping-sweep' && $# -eq 1 ]]; then
+    command=(ros2 launch g1_sim mapping.launch.py viewer:=true motion_mode:=kinematic_sweep)
 elif [[ $# -eq 0 ]]; then
     command=(ros2 run g1_sim g1_sim --ros-args -p viewer:=true)
 else
-    echo 'Usage: docker/run-viewer.sh [--mapping]' >&2
+    echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep]' >&2
     exit 1
 fi
 

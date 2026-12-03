@@ -7,9 +7,15 @@ import numpy as np
 
 
 class G1Simulation:
-    """Run the pinned Menagerie G1 model with position targets, not a balance policy."""
+    """Simulation modes: normal physics or a nonphysical mapping-only kinematic sweep."""
 
-    def __init__(self, model_path, *, with_sensors=False):
+    SWEEP_DURATION = 20.0  # simulated seconds
+    SWEEP_DISTANCE = 1.2  # metres in world +X
+
+    def __init__(self, model_path, *, with_sensors=False, motion_mode='physics'):
+        if motion_mode not in ('physics', 'kinematic_sweep'):
+            raise ValueError(f'Unknown simulation motion_mode: {motion_mode}')
+        self.motion_mode = motion_mode
         if with_sensors:
             # Modify the in-memory model only; the pinned upstream files are untouched.
             spec = mujoco.MjSpec.from_file(str(model_path))
@@ -36,6 +42,11 @@ class G1Simulation:
             raise ValueError('The model must have a stand keyframe')
         mujoco.mj_resetDataKeyframe(self.model, self.data, key)
         mujoco.mj_forward(self.model, self.data)
+        self._sweep_start_qpos = self.data.qpos.copy()
+        base_joint = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, 'floating_base_joint')
+        if base_joint < 0 or self.model.jnt_type[base_joint] != mujoco.mjtJoint.mjJNT_FREE:
+            raise ValueError('The model must contain the free floating_base_joint')
+        self._base_qpos_index = int(self.model.jnt_qposadr[base_joint])
 
         self.names = []
         self.qpos_indices = []
@@ -63,6 +74,8 @@ class G1Simulation:
         Reject invalid messages instead of partially applying or silently clipping them.
         Model control ranges are applied; this is not a safety controller.
         """
+        if self.motion_mode == 'kinematic_sweep':
+            raise ValueError('Joint commands are disabled during the kinematic mapping sweep')
         if not names or len(names) != len(positions):
             raise ValueError('names and positions must have the same nonzero length')
         if len(set(names)) != len(names):
@@ -84,8 +97,19 @@ class G1Simulation:
             self.data.ctrl[actuator] = value
 
     def step(self, steps=1):
-        for _ in range(steps):
-            mujoco.mj_step(self.model, self.data)
+        if self.motion_mode == 'physics':
+            for _ in range(steps):
+                mujoco.mj_step(self.model, self.data)
+            return
+        # Mapping test only: interpolate a pose, freeze joints, and update kinematics.
+        # This does not integrate physics or model foot contact, walking or IMU dynamics.
+        self.data.time += steps * self.model.opt.timestep
+        progress = min(max(self.data.time / self.SWEEP_DURATION, 0.0), 1.0)
+        smooth = progress * progress * (3.0 - 2.0 * progress)
+        self.data.qpos[:] = self._sweep_start_qpos
+        self.data.qpos[self._base_qpos_index] += self.SWEEP_DISTANCE * smooth
+        self.data.qvel[:] = 0.0
+        mujoco.mj_forward(self.model, self.data)
 
     def state(self):
         return (

@@ -5,7 +5,7 @@ from contextlib import nullcontext
 
 import rclpy
 from rclpy.node import Node
-from geometry_msgs.msg import TransformStamped
+from geometry_msgs.msg import PoseStamped, TransformStamped
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import CameraInfo, Image, Imu, JointState
 from tf2_ros import TransformBroadcaster
@@ -20,15 +20,21 @@ class G1SimNode(Node):
             'G1_MODEL_PATH', '/opt/humanoid/models/unitree_g1/scene.xml'))
         path = self.get_parameter('model_path').value
         self.declare_parameter('enable_sensors', False)
+        self.declare_parameter('motion_mode', 'physics')
         self.sensors_enabled = self.get_parameter('enable_sensors').value
-        self.sim = G1Simulation(path, with_sensors=self.sensors_enabled)
+        motion_mode = self.get_parameter('motion_mode').value
+        self.sim = G1Simulation(path, with_sensors=self.sensors_enabled, motion_mode=motion_mode)
+        self.sweep_finished = False
         self.sensors = None
         self.tick_count = 0
         if self.sensors_enabled:
             from .sensors import G1Sensors
             self.sensors = G1Sensors(self.sim)
             self.tf_pub = TransformBroadcaster(self)
-            self.imu_pub = self.create_publisher(Imu, '/g1/imu', 10)
+            # No IMU is published for a kinematic sweep: its derivatives are not physical.
+            self.imu_pub = (self.create_publisher(Imu, '/g1/imu', 10)
+                            if self.sim.motion_mode == 'physics' else None)
+            self.pose_pub = self.create_publisher(PoseStamped, '/g1/ground_truth/base_pose', 10)
             self.rgb_pub = self.create_publisher(Image, '/g1/camera/rgb/image_raw', 10)
             self.depth_pub = self.create_publisher(Image, '/g1/camera/depth/image_raw', 10)
             self.info_pub = self.create_publisher(CameraInfo, '/g1/camera/camera_info', 10)
@@ -54,6 +60,10 @@ class G1SimNode(Node):
         self.get_logger().info(
             f'Loaded G1 with {len(self.sim.names)} joints from {path}. '
             'Simulation only: no balance or safety controller is active.')
+        if self.sim.motion_mode == 'kinematic_sweep':
+            self.get_logger().warn(
+                'KINEMATIC MAPPING SWEEP: base pose is scripted, joints are frozen, '
+                'joint commands and IMU are disabled; this is not walking.')
 
     def on_command(self, msg):
         try:
@@ -78,6 +88,10 @@ class G1SimNode(Node):
                     self.get_logger().error(
                         f'RGB-D rendering failed: {exc}. Check EGL/Mesa support.')
                     raise
+        if (self.sim.motion_mode == 'kinematic_sweep' and not self.sweep_finished
+                and self.sim.data.time >= self.sim.SWEEP_DURATION):
+            self.sweep_finished = True
+            self.get_logger().info('Kinematic mapping sweep completed; holding final pose.')
         if self.viewer:
             if self.viewer.is_running():
                 self.viewer.sync()
@@ -115,14 +129,22 @@ class G1SimNode(Node):
             self.transform(stamp, 'imu_link', samples['imu']),
             self.transform(stamp, 'camera_optical_frame', samples['camera']),
         ])
-        imu = Imu()
-        imu.header.stamp = stamp
-        imu.header.frame_id = 'imu_link'
-        # MuJoCo provides gyro and accelerometer, not a fused orientation estimate.
-        imu.orientation_covariance[0] = -1.0
-        imu.angular_velocity.x, imu.angular_velocity.y, imu.angular_velocity.z = map(float, samples['gyro'])
-        imu.linear_acceleration.x, imu.linear_acceleration.y, imu.linear_acceleration.z = map(float, samples['accel'])
-        self.imu_pub.publish(imu)
+        pose = PoseStamped()
+        pose.header.stamp = stamp
+        pose.header.frame_id = 'odom'
+        position, quaternion = samples['base']
+        pose.pose.position.x, pose.pose.position.y, pose.pose.position.z = map(float, position)
+        pose.pose.orientation.w, pose.pose.orientation.x, pose.pose.orientation.y, pose.pose.orientation.z = map(float, quaternion)
+        self.pose_pub.publish(pose)
+        if self.imu_pub is not None:
+            imu = Imu()
+            imu.header.stamp = stamp
+            imu.header.frame_id = 'imu_link'
+            # MuJoCo provides gyro and accelerometer, not a fused orientation estimate.
+            imu.orientation_covariance[0] = -1.0
+            imu.angular_velocity.x, imu.angular_velocity.y, imu.angular_velocity.z = map(float, samples['gyro'])
+            imu.linear_acceleration.x, imu.linear_acceleration.y, imu.linear_acceleration.z = map(float, samples['accel'])
+            self.imu_pub.publish(imu)
         if images is None:
             return
         rgb, depth = images

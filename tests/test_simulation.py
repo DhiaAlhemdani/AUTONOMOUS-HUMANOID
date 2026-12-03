@@ -50,5 +50,36 @@ class G1SimulationTest(unittest.TestCase):
                 np.testing.assert_array_equal(self.sim.data.ctrl, original)
 
 
+class G1KinematicSweepTest(unittest.TestCase):
+    def test_sweep_follows_bounded_path_and_freezes_joints(self):
+        sim = G1Simulation(MODEL_PATH, motion_mode='kinematic_sweep')
+        base_index = sim._base_qpos_index
+        start_qpos = sim.data.qpos.copy()
+        sim.step(2500)  # five simulated seconds
+        self.assertAlmostEqual(sim.data.time, 5.0)
+        self.assertAlmostEqual(sim.data.qpos[base_index], start_qpos[base_index] + 0.1875)
+        np.testing.assert_allclose(sim.data.qpos[sim.qpos_indices], start_qpos[sim.qpos_indices])
+        np.testing.assert_allclose(sim.data.qvel, 0.0)
+        sim.step(2500)  # halfway through 20-second sweep
+        self.assertAlmostEqual(sim.data.qpos[base_index], start_qpos[base_index] + 0.6)
+        sim.step(5000)
+        self.assertAlmostEqual(sim.data.qpos[base_index], start_qpos[base_index] + 1.2)
+        final_pose = sim.data.qpos.copy()
+        sim.step(2500)
+        np.testing.assert_allclose(sim.data.qpos, final_pose)
+        self.assertEqual(len(sim.names), 29)
+
+    def test_sweep_rejects_joint_commands(self):
+        sim = G1Simulation(MODEL_PATH, motion_mode='kinematic_sweep')
+        before = sim.data.ctrl.copy()
+        with self.assertRaisesRegex(ValueError, 'disabled'):
+            sim.set_positions(['left_elbow_joint'], [0.8])
+        np.testing.assert_array_equal(sim.data.ctrl, before)
+
+    def test_invalid_motion_mode_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'Unknown simulation motion_mode'):
+            G1Simulation(MODEL_PATH, motion_mode='teleport')
+
+
 if __name__ == '__main__':
     unittest.main()

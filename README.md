@@ -130,8 +130,8 @@ may publish `map → odom`. The ground-truth sensor frames reflect torso movemen
 
 The viewer script stores the database in Docker volume `g1-rtabmap`, mounted at
 `/data`; it persists after the container stops. Stop mapping with Ctrl+C, allowing
-RTAB-Map to close its database. Existing data is reused on the next run.
-Closing just the viewer window leaves the simulation running headlessly.
+RTAB-Map to close its database. In normal mapping mode, existing data is reused on
+the next run. Closing just the viewer window leaves the simulation running headlessly.
 
 For a headless alternative (same named volume):
 
@@ -143,6 +143,44 @@ docker --context default run --rm -it --name g1-map -v g1-rtabmap:/data \
 Don't run both examples simultaneously in the same ROS domain: they publish the
 same topics and clock. To inspect the headless container, replace `g1-sim` with
 `g1-map` in the `docker exec` command above.
+
+
+### Scripted mapping sweep (not walking)
+
+This optional test sweeps the G1's **base pose kinematically** 1.2 metres forward
+over 20 simulated seconds, then holds the final pose. Joints are frozen; physics,
+foot contact, balance and locomotion are **not simulated** in this mode. Joint
+commands are rejected and the IMU topic is disabled because the scripted pose does
+not produce physically meaningful inertial measurements. RTAB-Map still uses
+perfect simulation ground-truth poses—not visual odometry or sensor fusion.
+
+Stop the previous container, then run:
+
+```sh
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --mapping-sweep
+```
+
+Each sweep defaults to a **new** uniquely named `/data/rtabmap_sweep_*.db` in
+the persistent `g1-rtabmap` Docker volume. The normal `rtabmap.db` is not deleted
+or reused. The selected database path appears in the launch output. Let the sweep
+run until the log says it is complete. Twenty seconds is simulation time; on
+software rendering this may take longer in wall-clock time.
+
+In a second terminal, inspect the ground-truth X position and the map graph IDs:
+
+```sh
+docker --context default exec g1-sim /humanoid-entrypoint.sh \
+  ros2 topic echo /g1/ground_truth/base_pose --field pose.position.x --once
+
+docker --context default exec g1-sim /humanoid-entrypoint.sh \
+  ros2 topic echo /rtabmap/mapGraph --field poses_id --qos-durability transient_local --once
+```
+
+The position should progress from approximately 0 to 1.2 m. A graph with multiple
+pose IDs indicates RTAB-Map added nodes; if it remains at one, inspect the launch
+logs rather than assuming mapping worked. To run headlessly, use the `g1-map`
+command above with `motion_mode:=kinematic_sweep` appended. You can override
+`database_path` explicitly, but doing so can reuse or modify the chosen database.
 
 To run all simulation and ROS integration tests inside the image:
 
