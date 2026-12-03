@@ -28,9 +28,13 @@ class G1SimNode(Node):
         self.declare_parameter('enable_sensors', False)
         self.declare_parameter('motion_mode', 'physics')
         self.declare_parameter('enable_multi_lidar', False)
+        self.declare_parameter('sensor_fusion', False)
         self.sensors_enabled = self.get_parameter('enable_sensors').value
         motion_mode = self.get_parameter('motion_mode').value
         self.lidar_enabled = self.get_parameter('enable_multi_lidar').value
+        self.sensor_fusion = self.get_parameter('sensor_fusion').value
+        if self.sensor_fusion and (not self.sensors_enabled or not self.lidar_enabled or motion_mode not in ('physics', 'tethered_test')):
+            raise ValueError('Sensor fusion requires sensors, multi-LiDAR and a physical mode; the kinematic sweep has no valid IMU')
         self.sim = G1Simulation(path, with_sensors=self.sensors_enabled, motion_mode=motion_mode,
                                 with_lidar=self.lidar_enabled)
         self.lidars = None
@@ -40,6 +44,8 @@ class G1SimNode(Node):
             self.lidar_pubs = {side: self.create_publisher(PointCloud2, f'/g1/lidar/{side}/points', 10)
                                for side in ('left', 'right')}
             self.lidar_combined_pub = self.create_publisher(PointCloud2, '/g1/lidar/combined', 10)
+            if self.sensor_fusion:
+                self.fusion_cloud_pub = self.create_publisher(PointCloud2, '/g1/fusion/geometry', 10)
             qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                              durability=DurabilityPolicy.TRANSIENT_LOCAL)
             self.lidar_coverage_pub = self.create_publisher(String, '/g1/lidar/wall_coverage', qos)
@@ -63,8 +69,14 @@ class G1SimNode(Node):
             self.tf_pub = TransformBroadcaster(self)
             # No IMU is published for a kinematic sweep: its derivatives are not physical.
             self.imu_pub = (self.create_publisher(Imu, '/g1/imu', 10)
-                            if self.sim.motion_mode == 'physics' else None)
+                            if self.sim.motion_mode in ('physics', 'tethered_test') else None)
             self.pose_pub = self.create_publisher(PoseStamped, '/g1/ground_truth/base_pose', 10)
+            if self.sensor_fusion:
+                self.tracking_truth_pub = self.create_publisher(PoseStamped, '/g1/ground_truth/tracking_pose', 10)
+            source_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                                    durability=DurabilityPolicy.TRANSIENT_LOCAL)
+            self.source_pub = self.create_publisher(String, '/g1/odometry_source', source_qos)
+            self.source_pub.publish(String(data='sensor_fusion' if self.sensor_fusion else 'ground_truth'))
             self.rgb_pub = self.create_publisher(Image, '/g1/camera/rgb/image_raw', 10)
             self.depth_pub = self.create_publisher(Image, '/g1/camera/depth/image_raw', 10)
             self.info_pub = self.create_publisher(CameraInfo, '/g1/camera/camera_info', 10)
@@ -90,6 +102,8 @@ class G1SimNode(Node):
         self.get_logger().info(
             f'Loaded G1 with {len(self.sim.names)} joints from {path}. '
             'Simulation only: no balance or safety controller is active.')
+        if self.sim.motion_mode == 'tethered_test':
+            self.get_logger().warn('TETHERED TEST: a moving external fixture drives the pelvis; this is not walking or balance.')
         if self.sim.motion_mode == 'kinematic_sweep':
             self.get_logger().warn(
                 'KINEMATIC MAPPING SWEEP: base pose is scripted, joints are frozen, '
@@ -147,14 +161,19 @@ class G1SimNode(Node):
         if samples is not None:
             self.publish_sensors(clock.clock, samples, images, lidar_sample)
         if visuals is not None:
-            self.publish_visuals(clock.clock, visuals)
+            self.publish_visuals(clock.clock, visuals, samples['torso'] if samples else None)
 
-    def publish_visuals(self, stamp, visuals):
+    def publish_visuals(self, stamp, visuals, torso_pose=None):
         markers = MarkerArray()
         for geom, uri, rgba, scale, position, quat in visuals:
             marker = Marker()
             marker.header.stamp = stamp
-            marker.header.frame_id = 'odom'
+            if self.sensor_fusion:
+                from .fusion_geometry import relative_pose
+                position, quat = relative_pose(torso_pose, (position, quat))
+                marker.header.frame_id = 'g1_tracking_link'
+            else:
+                marker.header.frame_id = 'odom'
             marker.ns = 'g1_visual'
             marker.id = geom
             marker.type = Marker.MESH_RESOURCE
@@ -168,39 +187,59 @@ class G1SimNode(Node):
         self.visual_pub.publish(markers)
 
     @staticmethod
-    def transform(stamp, child, pose):
+    def transform(stamp, child, pose, parent='odom'):
         position, quaternion = pose
         msg = TransformStamped()
         msg.header.stamp = stamp
-        msg.header.frame_id = 'odom'
+        msg.header.frame_id = parent
         msg.child_frame_id = child
         msg.transform.translation.x, msg.transform.translation.y, msg.transform.translation.z = map(float, position)
         msg.transform.rotation.w, msg.transform.rotation.x, msg.transform.rotation.y, msg.transform.rotation.z = map(float, quaternion)
         return msg
 
     def publish_sensors(self, stamp, samples, images, lidar_sample=None):
-        transforms = [
-            self.transform(stamp, 'base_link', samples['base']),
-            self.transform(stamp, 'imu_link', samples['imu']),
-            self.transform(stamp, 'camera_optical_frame', samples['camera']),
-        ]
-        if lidar_sample is not None:
-            for side in ('left', 'right'):
-                transforms.append(self.transform(stamp, f'g1_lidar_{side}_link', lidar_sample[side]['pose']))
+        if self.sensor_fusion:
+            # Publish articulated sensor extrinsics, but never world-to-robot ground truth.
+            from .fusion_geometry import relative_pose
+            transforms = [self.transform(stamp, child, relative_pose(samples['torso'], samples[key]), 'g1_tracking_link')
+                          for child, key in [('base_link', 'base'), ('imu_link', 'imu'),
+                                             ('camera_optical_frame', 'camera')]]
+            if lidar_sample is not None:
+                for side in ('left', 'right'):
+                    transforms.append(self.transform(stamp, f'g1_lidar_{side}_link',
+                                                    relative_pose(samples['torso'], lidar_sample[side]['pose']),
+                                                    'g1_tracking_link'))
+        else:
+            transforms = [self.transform(stamp, 'base_link', samples['base']),
+                          self.transform(stamp, 'imu_link', samples['imu']),
+                          self.transform(stamp, 'camera_optical_frame', samples['camera'])]
+            if lidar_sample is not None:
+                for side in ('left', 'right'):
+                    transforms.append(self.transform(stamp, f'g1_lidar_{side}_link', lidar_sample[side]['pose']))
         self.tf_pub.sendTransform(transforms)
         pose = PoseStamped()
         pose.header.stamp = stamp
-        pose.header.frame_id = 'odom'
+        pose.header.frame_id = 'ground_truth_world' if self.sensor_fusion else 'odom'
         position, quaternion = samples['base']
         pose.pose.position.x, pose.pose.position.y, pose.pose.position.z = map(float, position)
         pose.pose.orientation.w, pose.pose.orientation.x, pose.pose.orientation.y, pose.pose.orientation.z = map(float, quaternion)
         self.pose_pub.publish(pose)
+        if self.sensor_fusion:
+            truth = PoseStamped()
+            truth.header = pose.header
+            position, quaternion = samples['torso']
+            truth.pose.position.x, truth.pose.position.y, truth.pose.position.z = map(float, position)
+            truth.pose.orientation.w, truth.pose.orientation.x, truth.pose.orientation.y, truth.pose.orientation.z = map(float, quaternion)
+            self.tracking_truth_pub.publish(truth)
         if self.imu_pub is not None:
             imu = Imu()
             imu.header.stamp = stamp
             imu.header.frame_id = 'imu_link'
             # MuJoCo provides gyro and accelerometer, not a fused orientation estimate.
             imu.orientation_covariance[0] = -1.0
+            # Assumed nonzero estimator variances, not simulated sensor noise.
+            imu.angular_velocity_covariance = [0.0001, 0.0, 0.0, 0.0, 0.0001, 0.0, 0.0, 0.0, 0.0001]
+            imu.linear_acceleration_covariance = [0.01, 0.0, 0.0, 0.0, 0.01, 0.0, 0.0, 0.0, 0.01]
             imu.angular_velocity.x, imu.angular_velocity.y, imu.angular_velocity.z = map(float, samples['gyro'])
             imu.linear_acceleration.x, imu.linear_acceleration.y, imu.linear_acceleration.z = map(float, samples['accel'])
             self.imu_pub.publish(imu)
@@ -232,6 +271,10 @@ class G1SimNode(Node):
                 cloud = self.make_cloud(stamp, f'g1_lidar_{side}_link', lidar_sample[side]['points'])
                 self.lidar_pubs[side].publish(cloud)
             self.lidar_combined_pub.publish(self.make_cloud(stamp, 'base_link', lidar_sample['combined']))
+            if self.sensor_fusion:
+                from .fusion_geometry import tracking_cloud
+                cloud = tracking_cloud(depth, (fx, fy, cx, cy), samples['torso'], samples['camera'], lidar_sample)
+                self.fusion_cloud_pub.publish(self.make_cloud(stamp, 'g1_tracking_link', cloud))
             coverage = dict(lidar_sample['coverage'], sim_time_s=stamp.sec + stamp.nanosec / 1e9)
             self.lidar_coverage_pub.publish(String(data=json.dumps(coverage)))
         self.info_pub.publish(info)

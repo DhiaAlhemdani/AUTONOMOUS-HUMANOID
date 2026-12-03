@@ -11,7 +11,7 @@ inside the image at `/opt/humanoid/models/unitree_g1/LICENSE`.
 
 **Not a robot controller:** there is no balance controller, walking policy,
 safety supervisor, Isaac Lab training, or hardware interface yet. The mapping
-mode below is an experimental simulation pipeline, not validated autonomous
+modes below are experimental simulation pipelines, not validated autonomous
 localization. The G1
 may fall even from its supplied standing pose. Position targets are basic MuJoCo
 actuator setpoints—not safe commands for a physical robot.
@@ -296,6 +296,78 @@ These diagnostics measure sensor coverage independently of map quality. Future
 work must implement and evaluate LiDAR-based pose estimation, IMU fusion and
 loop closures without ground-truth odometry; the existing map comparison uses
 ground truth and is not that validation.
+
+### Experimental IMU + RGB-D depth + multi-LiDAR fusion
+
+This opt-in test combines **geometry**, not RGB feature-based visual odometry:
+registered depth is projected into a point cloud, merged with first-return hits
+from both LiDARs at the same timestamp, and registered by RTAB-Map ICP. A
+Madgwick filter estimates IMU tilt from gyro and acceleration (no magnetometer);
+`robot_localization`'s EKF combines that IMU orientation, angular velocity and
+gravity-compensated acceleration with the ICP pose. RGB images continue to feed
+RTAB-Map for mapping/loop candidates but are not used by this odometry estimator.
+This is **loose fusion**, not a tightly coupled LiDAR–visual–inertial SLAM system.
+
+Stop the previous container, update the checkout and rebuild (new ROS packages
+are required), then run:
+
+```sh
+docker --context default build --network=host -t autonomous-humanoid:local .
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --mapping --map-viewer --sensor-fusion --host-ipc
+```
+
+Omit `--host-ipc` if it isn't needed. The flag automatically enables both
+LiDARs and **tethered_test**: an external moving MuJoCo fixture supports and
+moves the pelvis up to 0.6 m after a 5 s settling period, over 20 simulated
+seconds. The body and joints are dynamically simulated and the IMU comes from
+MuJoCo's physical sensor, but this fixture is **not walking, balance, or a
+locomotion controller**. Contact and fixture compliance can make actual motion
+differ from its target. With software rendering, simulation seconds can take
+longer in real time. The old kinematic sweep has no valid IMU and is rejected
+for fusion. A direct launch can instead use `motion_mode:=physics`, but the
+unsupported G1 can fall. Direct launches must explicitly set both
+`multi_lidar:=true sensor_fusion:=true`.
+
+Inspect the live pipeline in a second terminal:
+
+```sh
+docker --context default exec -it g1-sim /humanoid-entrypoint.sh bash
+ros2 topic hz /g1/fusion/imu
+# Ctrl+C, then:
+ros2 topic hz /g1/fusion/geometry
+# Ctrl+C, then:
+ros2 topic hz /g1/fusion/icp_odom
+# Ctrl+C, then:
+ros2 topic echo /g1/fusion/odometry --once
+```
+
+`/g1/fusion/geometry` is the depth-plus-two-LiDAR cloud in `g1_tracking_link`;
+`/g1/fusion/icp_odom` is the geometric estimate before IMU fusion, and
+`/g1/fusion/odometry` is the EKF output. The EKF alone publishes
+`odom → g1_tracking_link`; the mapper uses this TF, not simulator world pose.
+The tracking frame is on the torso, where the IMU and sensors are mounted;
+`g1_tracking_link → base_link` and sensor extrinsics come from simulated joint
+kinematics. Ground-truth poses remain separately available at
+`/g1/ground_truth/tracking_pose` and `/g1/ground_truth/base_pose` in
+`ground_truth_world` for later evaluation; they are **not** estimator inputs.
+The existing `g1_evaluate_map` requires ground-truth odom and refuses this mode.
+Fusion runs get a fresh `/data/rtabmap_fusion_*.db` by default, preserving older
+databases; an explicit database path can reuse or modify data.
+
+**Limitations:** this is an unvalidated prototype, not an accuracy or loop-closure
+result. The camera depth may include robot surfaces; the LiDAR filters self-hits.
+Ideal sensor data has assumed, not measured, covariances; the EKF does not model
+IMU bias or all correlations, and no magnetometer observes absolute yaw. The
+IMU's nonzero mounting offset and rapidly changing body dynamics can introduce
+lever-arm errors; the filter's tilt estimate can be wrong during acceleration.
+ICP may drift or lose tracking in sparse, repetitive, occluded or fast-motion
+scenes. The EKF can keep publishing inertial predictions when ICP stops, and
+tracking resumption can be discontinuous: **a live EKF topic alone does not prove
+fusion is healthy**. Check ICP rate and logs as well. Neither LiDAR nor depth
+sees through opaque objects, and merged-cloud ray clearing remains disabled.
+Do not use this pipeline for navigation or claim full SLAM until time-aligned
+ground-truth comparisons, sensor ablations, tracking-loss handling and loop
+closure are tested.
 
 ### Compare the live map with the known scene
 

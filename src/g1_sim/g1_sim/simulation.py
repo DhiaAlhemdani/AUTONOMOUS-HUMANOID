@@ -15,8 +15,10 @@ class G1Simulation:
     SWEEP_DISTANCE = 1.2  # metres in world +X
 
     def __init__(self, model_path, *, with_sensors=False, motion_mode='physics', with_lidar=False):
-        if motion_mode not in ('physics', 'kinematic_sweep'):
+        if motion_mode not in ('physics', 'kinematic_sweep', 'tethered_test'):
             raise ValueError(f'Unknown simulation motion_mode: {motion_mode}')
+        if motion_mode == 'tethered_test' and not with_sensors:
+            raise ValueError('tethered_test requires the sensor scene')
         if with_lidar and not with_sensors:
             raise ValueError('Multi-LiDAR requires the mapping sensor scene')
         self.motion_mode = motion_mode
@@ -33,6 +35,12 @@ class G1Simulation:
                 # Symmetric illustrative torso mounts, not claims about G1 hardware.
                 torso.add_site(name='g1_lidar_left', pos=[0.08, 0.22, 0.28], size=[0.01, 0.01, 0.01])
                 torso.add_site(name='g1_lidar_right', pos=[0.08, -0.22, 0.28], size=[0.01, 0.01, 0.01])
+            if motion_mode == 'tethered_test':
+                # A moving external fixture, not a balance or locomotion controller.
+                spec.worldbody.add_body(name='g1_test_fixture', mocap=True, pos=[0, 0, 0.793])
+                spec.add_equality(name='g1_fixture_weld', type=mujoco.mjtEq.mjEQ_WELD,
+                                  objtype=mujoco.mjtObj.mjOBJ_BODY, name1='g1_test_fixture',
+                                  name2='pelvis', solref=[0.02, 1.0])
             # Simple landmarks for an initial mapping scene, not a navigation benchmark.
             for name, pos, size, rgba in MAPPING_BOXES:
                 spec.worldbody.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_BOX,
@@ -71,6 +79,12 @@ class G1Simulation:
             self.actuator_indices[name] = actuator
         if len(self.names) != 29:
             raise ValueError(f'Expected 29 actuated joints, got {len(self.names)}')
+        if self.motion_mode == 'tethered_test':
+            body = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, 'g1_test_fixture')
+            self.fixture_id = int(self.model.body_mocapid[body])
+            self.fixture_start = self.data.mocap_pos[self.fixture_id].copy()
+            for actuator, qpos in zip(range(self.model.nu), self.qpos_indices):
+                self.data.ctrl[actuator] = self.data.qpos[qpos]
 
     def set_positions(self, names, positions):
         """Atomically update a nonempty subset of position targets in radians.
@@ -101,8 +115,13 @@ class G1Simulation:
             self.data.ctrl[actuator] = value
 
     def step(self, steps=1):
-        if self.motion_mode == 'physics':
+        if self.motion_mode in ('physics', 'tethered_test'):
             for _ in range(steps):
+                if self.motion_mode == 'tethered_test':
+                    # Smooth 0.6 m fixture translation after a 5 s settling period.
+                    progress = min(max((self.data.time - 5.0) / 20.0, 0.0), 1.0)
+                    smooth = progress * progress * (3.0 - 2.0 * progress)
+                    self.data.mocap_pos[self.fixture_id] = self.fixture_start + [0.6 * smooth, 0, 0]
                 mujoco.mj_step(self.model, self.data)
             return
         # Mapping test only: interpolate a pose, freeze joints, and update kinematics.

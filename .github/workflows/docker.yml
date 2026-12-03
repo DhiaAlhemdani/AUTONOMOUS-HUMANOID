@@ -56,6 +56,9 @@ jobs:
         run: |
           docker run --rm autonomous-humanoid:ci ros2 pkg prefix g1_sim
           docker run --rm autonomous-humanoid:ci ros2 pkg prefix rviz2
+          docker run --rm autonomous-humanoid:ci ros2 pkg prefix rtabmap_odom
+          docker run --rm autonomous-humanoid:ci ros2 pkg prefix robot_localization
+          docker run --rm autonomous-humanoid:ci ros2 pkg prefix imu_filter_madgwick
           docker run --rm -e G1_TEST_RENDER=1 -e G1_TEST_MAPPING=1 autonomous-humanoid:ci python3 -m unittest discover -s /workspace/tests -v
 
       - name: Smoke test RViz with a virtual display

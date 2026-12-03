@@ -17,7 +17,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     git libgl1 libegl1 libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libx11-6 libxcursor1 \
     libxi6 libxinerama1 libxrandr2 python3-pip python3-colcon-common-extensions \
     ros-jazzy-sensor-msgs ros-jazzy-rosgraph-msgs ros-jazzy-tf2-ros \
-    ros-jazzy-rtabmap-slam \
+    ros-jazzy-rtabmap-slam ros-jazzy-rtabmap-odom \
+    ros-jazzy-robot-localization ros-jazzy-imu-filter-madgwick \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt /tmp/requirements.txt

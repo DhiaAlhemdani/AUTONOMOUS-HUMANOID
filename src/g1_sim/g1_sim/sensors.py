@@ -17,6 +17,7 @@ class G1Sensors:
         self.data = simulation.data
         self.camera_id = self._id(mujoco.mjtObj.mjOBJ_CAMERA, self.CAMERA_NAME)
         self.base_id = self._id(mujoco.mjtObj.mjOBJ_BODY, 'pelvis')
+        self.torso_id = self._id(mujoco.mjtObj.mjOBJ_BODY, 'torso_link')
         self.imu_id = self._id(mujoco.mjtObj.mjOBJ_SITE, 'imu_in_torso')
         self.gyro_id = self._id(mujoco.mjtObj.mjOBJ_SENSOR, 'imu-torso-angular-velocity')
         self.accel_id = self._id(mujoco.mjtObj.mjOBJ_SENSOR, 'imu-torso-linear-acceleration')
@@ -47,6 +48,7 @@ class G1Sensors:
         optical_rotation = camera_rotation @ np.diag([1., -1., -1.])
         return {
             'base': (self.data.xpos[self.base_id].copy(), self.data.xquat[self.base_id].copy()),
+            'torso': (self.data.xpos[self.torso_id].copy(), self.data.xquat[self.torso_id].copy()),
             'imu': (self.data.site_xpos[self.imu_id].copy(),
                     self._quat(self.data.site_xmat[self.imu_id])),
             'camera': (self.data.cam_xpos[self.camera_id].copy(), self._quat(optical_rotation)),

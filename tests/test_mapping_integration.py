@@ -151,3 +151,62 @@ class MappingIntegrationTest(unittest.TestCase):
                     except subprocess.TimeoutExpired:
                         os.killpg(process.pid, signal.SIGKILL)
                         process.wait()
+
+    def test_tethered_fusion_pipeline_produces_estimates(self):
+        from collections import deque
+        import math
+        import rclpy
+        from rclpy.node import Node
+        from sensor_msgs.msg import Imu, PointCloud2
+        from nav_msgs.msg import Odometry
+        from rtabmap_msgs.msg import Info
+        from geometry_msgs.msg import PoseStamped
+
+        with tempfile.TemporaryDirectory() as directory:
+            with open(os.path.join(directory, 'fusion.log'), 'w+') as log:
+                process = subprocess.Popen(
+                    ['ros2', 'launch', 'g1_sim', 'mapping.launch.py', 'viewer:=false',
+                     'motion_mode:=tethered_test', 'multi_lidar:=true', 'sensor_fusion:=true',
+                     'database_path:=' + os.path.join(directory, 'fusion.db')],
+                    stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                rclpy.init()
+                node = Node('g1_fusion_pipeline_test')
+                data = {name: deque(maxlen=100) for name in ('imu', 'geometry', 'icp', 'ekf', 'map', 'truth')}
+                for cls, topic, key in [(Imu, '/g1/fusion/imu', 'imu'),
+                    (PointCloud2, '/g1/fusion/geometry', 'geometry'),
+                    (Odometry, '/g1/fusion/icp_odom', 'icp'),
+                    (Odometry, '/g1/fusion/odometry', 'ekf'),
+                    (Info, '/rtabmap/info', 'map'),
+                    (PoseStamped, '/g1/ground_truth/base_pose', 'truth')]:
+                    node.create_subscription(cls, topic, data[key].append, 10)
+                try:
+                    deadline = time.monotonic() + 180
+                    while time.monotonic() < deadline and process.poll() is None:
+                        rclpy.spin_once(node, timeout_sec=0.2)
+                        if all(data.values()) and len(data['icp']) >= 2 and data['truth'][-1].pose.position.x > 0.1:
+                            break
+                    log.flush()
+                    log.seek(0)
+                    output = log.read()[-16000:]
+                    for key in data:
+                        self.assertTrue(data[key], f'No {key} from fusion pipeline; log:\n{output}')
+                    self.assertGreaterEqual(len(data['icp']), 2, output)
+                    for topic in ('/g1/fusion/geometry', '/g1/fusion/imu', '/g1/fusion/icp_odom'):
+                        self.assertGreaterEqual(node.count_subscribers(topic), 2,
+                                                f'Estimator missing subscription to {topic}; log:\n{output}')
+                    self.assertGreater(data['truth'][-1].pose.position.x, 0.1, output)
+                    self.assertEqual(data['geometry'][-1].header.frame_id, 'g1_tracking_link')
+                    self.assertEqual(data['ekf'][-1].header.frame_id, 'odom')
+                    self.assertEqual(data['ekf'][-1].child_frame_id, 'g1_tracking_link')
+                    pose = data['ekf'][-1].pose.pose.position
+                    self.assertTrue(all(math.isfinite(x) for x in (pose.x, pose.y, pose.z)))
+                finally:
+                    node.destroy_node()
+                    rclpy.shutdown()
+                    if process.poll() is None:
+                        os.killpg(process.pid, signal.SIGINT)
+                    try:
+                        process.wait(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(process.pid, signal.SIGKILL)
+                        process.wait()

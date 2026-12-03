@@ -205,6 +205,57 @@ class RosIntegrationTest(unittest.TestCase):
                 node.destroy_node()
             rclpy.shutdown()
 
+    @patch('g1_sim.sensors.G1Sensors.render')
+    def test_fusion_geometry_and_tf_do_not_expose_world_pose(self, render):
+        render.return_value = (np.zeros((240, 320, 3), dtype=np.uint8),
+                               np.ones((240, 320), dtype=np.float32))
+        rclpy.init()
+        node = client = None
+        executor = SingleThreadedExecutor()
+        try:
+            node = G1SimNode(parameter_overrides=[Parameter('enable_sensors', value=True),
+                Parameter('enable_multi_lidar', value=True), Parameter('sensor_fusion', value=True),
+                Parameter('motion_mode', value='tethered_test')])
+            client = Node('g1_fusion_sensor_test')
+            clouds, transforms, imu, poses = [], [], [], []
+            client.create_subscription(PointCloud2, '/g1/fusion/geometry', clouds.append, 10)
+            client.create_subscription(TFMessage, '/tf', transforms.append, 10)
+            client.create_subscription(Imu, '/g1/imu', imu.append, 10)
+            client.create_subscription(PoseStamped, '/g1/ground_truth/base_pose', poses.append, 10)
+            executor.add_node(node)
+            executor.add_node(client)
+            deadline = time.monotonic() + 20
+            while not all([clouds, transforms, imu, poses]) and time.monotonic() < deadline:
+                executor.spin_once(timeout_sec=0.1)
+            self.assertTrue(all([clouds, transforms, imu, poses]))
+            self.assertGreater(clouds[-1].width, 4800)
+            self.assertEqual(clouds[-1].header.frame_id, 'g1_tracking_link')
+            self.assertEqual(poses[-1].header.frame_id, 'ground_truth_world')
+            self.assertEqual(imu[-1].orientation_covariance[0], -1.0)
+            self.assertGreater(imu[-1].angular_velocity_covariance[0], 0)
+            self.assertGreater(imu[-1].linear_acceleration_covariance[0], 0)
+            all_transforms = [t for msg in transforms for t in msg.transforms]
+            self.assertTrue(any(t.child_frame_id == 'imu_link' and t.header.frame_id == 'g1_tracking_link'
+                                for t in all_transforms))
+            self.assertFalse(any(t.header.frame_id in ('odom', 'ground_truth_world') for t in all_transforms))
+        finally:
+            executor.shutdown()
+            if client is not None:
+                client.destroy_node()
+            if node is not None:
+                node.destroy_node()
+            rclpy.shutdown()
+
+    def test_fusion_rejects_kinematic_imu(self):
+        rclpy.init()
+        try:
+            with self.assertRaisesRegex(ValueError, 'kinematic sweep'):
+                G1SimNode(parameter_overrides=[Parameter('enable_sensors', value=True),
+                    Parameter('enable_multi_lidar', value=True), Parameter('sensor_fusion', value=True),
+                    Parameter('motion_mode', value='kinematic_sweep')])
+        finally:
+            rclpy.shutdown()
+
     def test_optional_viewer_sync_and_close(self):
         rclpy.init()
         node = None

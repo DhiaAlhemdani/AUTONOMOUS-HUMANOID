@@ -16,3 +16,13 @@ class LaunchSourceTest(unittest.TestCase):
         self.assertIn("('scan_cloud', '/g1/lidar/combined')", source)
         self.assertIn("'approx_sync': False", source)
         self.assertIn('rtabmap_lidar_', source)
+
+    def test_fusion_configuration_is_opt_in_and_no_ground_truth_fallback(self):
+        source = (Path(__file__).resolve().parent.parent / 'src/g1_sim/launch/mapping.launch.py').read_text()
+        ast.parse(source)
+        for expected in ("'sensor_fusion', default_value='false'", "package='robot_localization'",
+                         "package='imu_filter_madgwick'", "package='rtabmap_odom'",
+                         "'publish_tf': False", "'base_link_frame': 'g1_tracking_link'",
+                         "'imu0_remove_gravitational_acceleration': True", "'/g1/fusion/geometry'",
+                         "rtabmap_fusion_", "motion not in ('physics', 'tethered_test')"):
+            self.assertIn(expected, source)

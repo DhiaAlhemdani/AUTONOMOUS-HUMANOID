@@ -57,7 +57,15 @@ print(json.dumps(sys.argv[1:]))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('multi_lidar:=true', json.loads(result.stdout))
 
+    def test_fusion_uses_tethered_physics_and_enables_lidars(self):
+        result = self.run_viewer('--mapping', '--sensor-fusion')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = json.loads(result.stdout)
+        self.assertIn('multi_lidar:=true', args)
+        self.assertIn('sensor_fusion:=true', args)
+        self.assertIn('motion_mode:=tethered_test', args)
+
     def test_invalid_combinations_are_rejected(self):
-        for options in [('--map-viewer',), ('--multi-lidar',), ('--mapping', '--mapping-sweep'), ('--invalid',)]:
+        for options in [('--map-viewer',), ('--multi-lidar',), ('--sensor-fusion',), ('--mapping-sweep', '--sensor-fusion'), ('--mapping', '--mapping-sweep'), ('--invalid',)]:
             with self.subTest(options=options):
                 self.assertNotEqual(self.run_viewer(*options).returncode, 0)

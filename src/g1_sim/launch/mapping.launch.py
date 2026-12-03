@@ -1,4 +1,4 @@
-"""RTAB-Map starter with simulation ground-truth odometry (not VIO)."""
+"""Mapping with optional experimental geometric RGB-D/LiDAR/IMU fusion."""
 
 import uuid
 
@@ -16,9 +16,14 @@ from launch_ros.substitutions import FindPackageShare
 def _start_nodes(context):
     motion = LaunchConfiguration('motion_mode').perform(context)
     lidar = LaunchConfiguration('multi_lidar').perform(context).lower() in ('true', '1')
+    fusion = LaunchConfiguration('sensor_fusion').perform(context).lower() in ('true', '1')
+    if fusion and (motion not in ('physics', 'tethered_test') or not lidar):
+        raise ValueError('sensor_fusion requires physics or tethered_test mode and multi_lidar:=true')
     database = LaunchConfiguration('database_path').perform(context)
     if not database:
-        if lidar:
+        if fusion:
+            database = f'/data/rtabmap_fusion_{uuid.uuid4().hex}.db'
+        elif lidar:
             database = f'/data/rtabmap_lidar_{uuid.uuid4().hex}.db'
         elif motion == 'kinematic_sweep':
             # A fresh database makes graph growth measurable and protects earlier maps.
@@ -29,12 +34,14 @@ def _start_nodes(context):
         package='g1_sim', executable='g1_sim', name='g1_sim', output='screen',
         parameters=[{'viewer': ParameterValue(LaunchConfiguration('viewer'), value_type=bool),
                      'enable_sensors': True, 'motion_mode': motion, 'use_sim_time': False,
-                     'enable_multi_lidar': lidar,
+                     'enable_multi_lidar': lidar, 'sensor_fusion': fusion,
                      'publish_robot_visuals': ParameterValue(LaunchConfiguration('robot_visuals'), value_type=bool)}])
     mapper_parameters = {'use_sim_time': True, 'frame_id': 'base_link',
                          'odom_frame_id': 'odom', 'map_frame_id': 'map',
                          'database_path': database, 'subscribe_depth': True,
                          'subscribe_rgb': True, 'approx_sync': False}
+    if fusion:
+        mapper_parameters['frame_id'] = 'g1_tracking_link'
     if lidar:
         # RTAB-Map receives synchronized RGB-D and combined 3D LiDAR hits.
         mapper_parameters['subscribe_scan_cloud'] = True
@@ -59,11 +66,48 @@ def _start_nodes(context):
         parameters=[{'use_sim_time': True}],
         additional_env={'QT_QPA_PLATFORM': 'xcb', 'QT_X11_NO_MITSHM': '1', 'EGL_PLATFORM': 'x11'},
         condition=IfCondition(LaunchConfiguration('map_viewer')))
+    fusion_nodes = []
+    if fusion:
+        imu_filter = Node(
+            package='imu_filter_madgwick', executable='imu_filter_madgwick_node',
+            name='g1_imu_filter', output='screen',
+            parameters=[{'use_sim_time': True, 'use_mag': False, 'world_frame': 'enu',
+                         'publish_tf': False, 'orientation_stddev': 0.1}],
+            remappings=[('imu/data_raw', '/g1/imu'), ('imu/data', '/g1/fusion/imu')])
+        icp = Node(
+            package='rtabmap_odom', executable='icp_odometry', name='g1_geometry_odometry', output='screen',
+            parameters=[{'use_sim_time': True, 'frame_id': 'g1_tracking_link',
+                         'odom_frame_id': 'odom', 'publish_tf': False,
+                         'publish_null_when_lost': False, 'wait_for_transform': 0.2,
+                         'Icp/VoxelSize': ParameterValue('0.08', value_type=str),
+                         'Icp/MaxCorrespondenceDistance': ParameterValue('0.25', value_type=str)}],
+            remappings=[('scan_cloud', '/g1/fusion/geometry'), ('odom', '/g1/fusion/icp_odom')])
+        ekf = Node(
+            package='robot_localization', executable='ekf_node', name='g1_fusion_ekf', output='screen',
+            parameters=[{'use_sim_time': True, 'frequency': 50.0, 'sensor_timeout': 0.3,
+                         'two_d_mode': False, 'publish_tf': True,
+                         'map_frame': 'map', 'odom_frame': 'odom', 'world_frame': 'odom',
+                         'base_link_frame': 'g1_tracking_link',
+                         'odom0': '/g1/fusion/icp_odom',
+                         'odom0_config': [True, True, True, True, True, True,
+                                          False, False, False, False, False, False,
+                                          False, False, False],
+                         'imu0': '/g1/fusion/imu',
+                         'imu0_config': [False, False, False, True, True, False,
+                                         False, False, False, True, True, True,
+                                         True, True, True],
+                         'imu0_remove_gravitational_acceleration': True}],
+            remappings=[('odometry/filtered', '/g1/fusion/odometry')])
+        fusion_nodes = [imu_filter, icp, ekf]
     return [
-        LogInfo(msg=f'RTAB-Map database: {database}; multi-LiDAR: {lidar}'),
+        LogInfo(msg=f'RTAB-Map database: {database}; multi-LiDAR: {lidar}; sensor fusion: {fusion}'),
         simulator,
+        *fusion_nodes,
         mapper,
         map_viewer,
+        *[RegisterEventHandler(OnProcessExit(
+            target_action=node,
+            on_exit=[EmitEvent(event=Shutdown(reason='Fusion component exited'))])) for node in fusion_nodes],
         RegisterEventHandler(OnProcessExit(
             target_action=simulator,
             on_exit=[EmitEvent(event=Shutdown(reason='G1 simulator exited'))])),
@@ -79,11 +123,13 @@ def generate_launch_description():
         DeclareLaunchArgument('map_viewer', default_value='false', description='Show RViz map viewer'),
         DeclareLaunchArgument('robot_visuals', default_value=LaunchConfiguration('map_viewer'),
                               description='Publish G1 visual markers (defaults to map_viewer)'),
+        DeclareLaunchArgument('sensor_fusion', default_value='false', choices=['true', 'false'],
+                              description='Experimental depth/LiDAR ICP plus IMU EKF (physics only)'),
         DeclareLaunchArgument('multi_lidar', default_value='false', choices=['true', 'false'],
                               description='Enable two simulated 3D LiDARs and RGB-D/scan mapping'),
         DeclareLaunchArgument('motion_mode', default_value='physics',
-                              choices=['physics', 'kinematic_sweep'],
-                              description='Use a nonphysical scripted sweep for mapping tests'),
+                              choices=['physics', 'kinematic_sweep', 'tethered_test'],
+                              description='Physics, kinematic sweep, or externally tethered physical test'),
         DeclareLaunchArgument('database_path', default_value='',
                               description='RTAB-Map DB; blank selects a mode-specific path in /data'),
         OpaqueFunction(function=_start_nodes),
