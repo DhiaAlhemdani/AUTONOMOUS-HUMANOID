@@ -11,7 +11,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PIP_NO_CACHE_DIR=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    git libgl1 python3-pip python3-colcon-common-extensions \
+    git libgl1 libgl1-mesa-dri libglx-mesa0 libx11-6 libxcursor1 \
+    libxi6 libxinerama1 libxrandr2 python3-pip python3-colcon-common-extensions \
     ros-jazzy-sensor-msgs ros-jazzy-rosgraph-msgs \
     && rm -rf /var/lib/apt/lists/*
 

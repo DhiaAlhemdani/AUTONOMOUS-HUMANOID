@@ -1,7 +1,7 @@
 # Autonomous Humanoid
 
 A **simulation-only** humanoid project based on the [roadmap](docs/roadmap.md).
-The first milestone runs the 29-actuator Unitree G1 model in headless MuJoCo,
+The first milestone runs the 29-actuator Unitree G1 model in MuJoCo,
 publishes joint states and simulation time to ROS 2 Jazzy, and accepts joint
 position targets. The model comes from the [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie/tree/79a68d43c43bf2a2b281495be4c0fe7759506db2/unitree_g1),
 pinned in the Dockerfile; its BSD-3-Clause license is included with the model
@@ -51,7 +51,41 @@ Ctrl+C in the first terminal. The node advances five MuJoCo steps per timer tick
 publishes simulation-time stamps and `/clock`, but is not guaranteed to run in
 real time. Consumers may enable `use_sim_time`; the simulator itself must use
 wall time to avoid waiting for its own clock. Run only one `/clock` publisher per
-ROS domain. There is no viewer or RGB-D/LiDAR bridge yet.
+ROS domain. There is no RGB-D/LiDAR bridge yet.
+
+
+## View the simulation (Ubuntu desktop)
+
+The viewer is optional. It displays the **same simulation** that publishes the
+ROS topics, not a separate replay. Stop any existing `g1-sim` container first.
+Rebuild the image after updating this repository; if Docker's build DNS cannot
+resolve GitHub but the host can, use the host-network build workaround:
+
+```sh
+docker build --network=host -t autonomous-humanoid:local .
+```
+
+From a terminal in your logged-in Ubuntu desktop session, run:
+
+```sh
+./docker/run-viewer.sh
+```
+
+This needs a local X11 or XWayland display (`DISPLAY`, `/tmp/.X11-unix`) and
+`xauth` installed on the host (`sudo apt install xauth` if missing). The script
+copies the active X11 authorization cookie to a temporary file and passes it and
+the display socket to the container; it doesn't use `xhost` or modify desktop
+access permissions. **X11 access is powerful**: only run trusted container
+images with this script, because an authorized client can interact with your
+desktop. This does not support a pure Wayland session without XWayland or a
+remote display. Software rendering is selected, so no NVIDIA Container Toolkit
+is needed; rendering may be slow.
+
+The G1 opens in MuJoCo's window. As above, open a second terminal and use
+`docker exec -it g1-sim /humanoid-entrypoint.sh bash` to inspect topics or send
+joint commands. Closing the window leaves the simulation running headless;
+stop it with Ctrl+C in the first terminal. To run without a viewer, continue to
+use the Compose command in the preceding section.
 
 To run all simulation and ROS integration tests inside the image:
 

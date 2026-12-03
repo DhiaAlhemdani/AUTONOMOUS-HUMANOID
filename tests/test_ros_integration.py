@@ -1,11 +1,14 @@
 """Exercise the ROS 2 topic interface and command callback in one executor."""
 
 import time
+from contextlib import nullcontext
+from unittest.mock import MagicMock, patch
 import unittest
 
 import rclpy
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
+from rclpy.parameter import Parameter
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import JointState
 
@@ -20,6 +23,7 @@ class RosIntegrationTest(unittest.TestCase):
         executor = SingleThreadedExecutor()
         try:
             sim_node = G1SimNode()
+            self.assertIsNone(sim_node.viewer)
             client = Node('g1_integration_test')
             states, clocks = [], []
             client.create_subscription(JointState, '/joint_states', states.append, 10)
@@ -54,6 +58,34 @@ class RosIntegrationTest(unittest.TestCase):
                 client.destroy_node()
             if sim_node is not None:
                 sim_node.destroy_node()
+            rclpy.shutdown()
+
+    def test_optional_viewer_sync_and_close(self):
+        rclpy.init()
+        node = None
+        viewer = MagicMock()
+        viewer.lock.side_effect = lambda: nullcontext()
+        viewer.is_running.return_value = True
+        try:
+            with patch('mujoco.viewer.launch_passive', return_value=viewer) as launch:
+                node = G1SimNode(parameter_overrides=[Parameter('viewer', value=True)])
+                launch.assert_called_once()
+                node.tick()
+                viewer.sync.assert_called_once()
+                command = JointState()
+                command.name = ['left_elbow_joint']
+                command.position = [0.8]
+                node.on_command(command)
+                actuator = node.sim.actuator_indices['left_elbow_joint']
+                self.assertAlmostEqual(node.sim.data.ctrl[actuator], 0.8)
+                viewer.is_running.return_value = False
+                node.tick()
+                self.assertIsNone(node.viewer)
+                viewer.close.assert_called_once()
+                node.tick()  # Closing the window leaves the simulation running headless.
+        finally:
+            if node is not None:
+                node.destroy_node()
             rclpy.shutdown()
 
 
