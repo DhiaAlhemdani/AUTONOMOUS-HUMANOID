@@ -5,6 +5,7 @@
   <description>Simulation-only MuJoCo G1 joint bridge for ROS 2.</description>
   <maintainer email="maintainers@users.noreply.github.com">Project maintainers</maintainer>
   <license>MIT</license>
+  <license>Apache-2.0</license>
   <buildtool_depend>ament_python</buildtool_depend>
   <exec_depend>rclpy</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>

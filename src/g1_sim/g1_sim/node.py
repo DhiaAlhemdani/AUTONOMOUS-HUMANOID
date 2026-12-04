@@ -9,7 +9,7 @@ import numpy as np
 
 import rclpy
 from rclpy.node import Node
-from geometry_msgs.msg import PoseStamped, TransformStamped
+from geometry_msgs.msg import PoseStamped, TransformStamped, Twist
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import CameraInfo, Image, Imu, JointState, PointCloud2, PointField
 from std_msgs.msg import String
@@ -28,6 +28,8 @@ class G1SimNode(Node):
         path = self.get_parameter('model_path').value
         self.declare_parameter('enable_sensors', False)
         self.declare_parameter('motion_mode', 'physics')
+        self.declare_parameter('locomotion', False)
+        self.declare_parameter('velocity_command_timeout', 1.0)
         self.declare_parameter('physics_backend', os.environ.get('G1_PHYSICS_BACKEND', 'cpu'))
         self.declare_parameter('enable_multi_lidar', False)
         self.declare_parameter('sensor_fusion', False)
@@ -66,11 +68,16 @@ class G1SimNode(Node):
             raise ValueError('Fusion ablation requires sensor_fusion')
         if self.sensor_fusion and (not self.sensors_enabled or not self.lidar_enabled or motion_mode not in ('physics', 'tethered_test')):
             raise ValueError('Sensor fusion requires sensors, multi-LiDAR and a physical mode; the kinematic sweep has no valid IMU')
+        locomotion_enabled = self.get_parameter('locomotion').value
+        from .locomotion import CommandWatchdog
+        self.velocity_watchdog = CommandWatchdog(self.get_parameter('velocity_command_timeout').value)
+        if locomotion_enabled and self.sensor_fusion:
+            raise ValueError('Locomotion with sensor fusion is not yet validated or enabled')
         self.sim = G1Simulation(path, with_sensors=self.sensors_enabled, motion_mode=motion_mode,
                                 with_lidar=self.lidar_enabled, fixture_profile=self.fixture_profile,
                                 slam_landmarks=self.get_parameter('slam_landmarks').value,
                                 slam_start=self.get_parameter('slam_start').value,
-                                physics_backend=self.get_parameter('physics_backend').value)
+                                physics_backend=self.get_parameter('physics_backend').value, locomotion=locomotion_enabled)
         if self.sim.warp_physics is not None:
             gpu = self.sim.warp_physics
             self.get_logger().info(f'GPU_PHYSICS backend=warp_cuda device={gpu.device_name} name={gpu.description}; sensor mirror=cpu')
@@ -158,6 +165,9 @@ class G1SimNode(Node):
         self.clock_pub = self.create_publisher(Clock, '/clock', 10)
         self.create_subscription(
             JointState, '/g1_sim/joint_position_commands', self.on_command, 10)
+        if self.sim.locomotion is not None:
+            self.create_subscription(Twist, '/g1/cmd_vel', self.on_velocity_command, 10)
+            self.get_logger().warn('EXPERIMENTAL locomotion policy active: simulation only; /g1/cmd_vel requires a continuous command stream.')
         self.startup_readiness = None
         self._startup_last_check = self._startup_last_report = 0.0
         if self.experiment_startup_barrier:
@@ -171,7 +181,8 @@ class G1SimNode(Node):
         self.create_timer(period, self.tick)
         self.get_logger().info(
             f'Loaded G1 with {len(self.sim.names)} joints from {path}. '
-            'Simulation only: no balance or safety controller is active.')
+            + ('Simulation only: experimental locomotion policy active; no safety controller.'
+             if self.sim.locomotion is not None else 'Simulation only: no balance or safety controller is active.'))
         if self.sim.motion_mode == 'tethered_test':
             self.get_logger().warn('TETHERED TEST: a moving external fixture drives the pelvis; this is not walking or balance.')
         if self.sim.motion_mode == 'kinematic_sweep':
@@ -185,6 +196,17 @@ class G1SimNode(Node):
                 self.sim.set_positions(msg.name, msg.position)
         except (ValueError, TypeError) as exc:
             self.get_logger().warning(f'Ignoring invalid position command: {exc}')
+
+    def on_velocity_command(self, msg):
+        try:
+            unused = np.array([msg.linear.z, msg.angular.x, msg.angular.y])
+            if not np.isfinite(unused).all() or np.any(unused != 0):
+                raise ValueError('Only linear x/y and angular z are supported')
+            with self.viewer.lock() if self.viewer else nullcontext():
+                self.sim.set_velocity_command(msg.linear.x, msg.linear.y, msg.angular.z)
+                self.velocity_watchdog.accepted(time.monotonic())
+        except (ValueError, TypeError) as exc:
+            self.get_logger().warning(f'Ignoring invalid velocity command: {exc}')
 
     def _publish_startup_status(self):
         self.startup_status_pub.publish(String(data=json.dumps(self.startup_readiness.status())))
@@ -225,6 +247,9 @@ class G1SimNode(Node):
             return
         # The passive viewer runs on another thread; coordinate access to MjData.
         with self.viewer.lock() if self.viewer else nullcontext():
+            if self.sim.locomotion is not None and self.velocity_watchdog.expired(time.monotonic()):
+                self.sim.set_velocity_command(0., 0., 0.)
+                self.get_logger().info('Velocity command timed out; requesting zero velocity.')
             self.sim.step(self.steps_per_tick)
             nanoseconds = int(round(self.sim.data.time * 1_000_000_000))
             positions, velocities = self.sim.state()

@@ -9,6 +9,7 @@ map_viewer=false
 host_ipc=false
 gpu=true
 backend_selected=
+locomotion=false
 multi_lidar=false
 sensor_fusion=false
 evaluate_fusion=false
@@ -53,6 +54,7 @@ while (($#)); do
             fi
             backend_selected="$1"
             if [[ "$1" == --gpu ]]; then gpu=true; else gpu=false; fi ;;
+        --locomotion) locomotion=true ;;
         --multi-lidar) multi_lidar=true ;;
         --sensor-fusion) sensor_fusion=true; multi_lidar=true ;;
         --evaluate-fusion) evaluate_fusion=true ;;
@@ -66,7 +68,7 @@ while (($#)); do
             fi
             imu_noise_seed="$2"; noise_seed_set=true; shift ;;
         *)
-            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--slam-start origin|offset] [--slam-evaluate] [--map-viewer] [--host-ipc] [--gpu|--cpu] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
+            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--slam-start origin|offset] [--slam-evaluate] [--map-viewer] [--host-ipc] [--gpu|--cpu] [--locomotion] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
             exit 1 ;;
     esac
     shift
@@ -78,6 +80,11 @@ fi
 
 if [[ "$gpu" == true && ( "$mode" == --slam || "$mode" == --mapping-sweep || "$sensor_fusion" == true ) ]]; then
     echo 'GPU physics currently supports untethered physics only, not SLAM, sweeps, or tethered sensor fusion. Use --cpu for these modes.' >&2
+    exit 1
+fi
+
+if [[ "$locomotion" == true && "$mode" != standalone ]]; then
+    echo '--locomotion currently supports the standalone simulation only.' >&2
     exit 1
 fi
 
@@ -163,6 +170,9 @@ case "$mode" in
             command+=(mode:=localization "source_map:=$localization_map")
         fi ;;
 esac
+if [[ "$locomotion" == true ]]; then
+    command+=(-p locomotion:=true)
+fi
 if [[ "$multi_lidar" == true ]]; then
     command+=(multi_lidar:=true)
 fi

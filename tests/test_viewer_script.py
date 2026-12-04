@@ -87,6 +87,17 @@ print(json.dumps(sys.argv[1:]))
                         ('--gpu', '--mapping', '--sensor-fusion')]:
             self.assertNotEqual(self.run_viewer(*options).returncode, 0)
 
+    def test_locomotion_is_explicit_gpu_standalone_only(self):
+        result = self.run_viewer('--locomotion')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = json.loads(result.stdout)
+        self.assertIn('autonomous-humanoid:gpu', args)
+        self.assertIn('locomotion:=true', args)
+        self.assertIn('physics_backend:=warp_cuda', args)
+        for options in [('--locomotion', '--mapping'), ('--cpu', '--locomotion', '--slam', '--slam-directory', '/data/run'),
+                        ('--cpu', '--locomotion', '--mapping-sweep')]:
+            self.assertNotEqual(self.run_viewer(*options).returncode, 0)
+
     def test_cpu_fallback_is_explicit_and_conflicting_flags_fail(self):
         result = self.run_viewer('--cpu')
         self.assertEqual(result.returncode, 0, result.stderr)

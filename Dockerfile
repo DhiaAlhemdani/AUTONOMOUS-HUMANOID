@@ -4,7 +4,7 @@ FROM ros:jazzy-ros-base
 LABEL org.opencontainers.image.title="Autonomous Humanoid" \
       org.opencontainers.image.description="ROS 2 Jazzy and MuJoCo G1 simulation foundation" \
       org.opencontainers.image.source="https://github.com/DhiaAlhemdani/AUTONOMOUS-HUMANOID" \
-      org.opencontainers.image.licenses="MIT AND BSD-3-Clause"
+      org.opencontainers.image.licenses="MIT AND BSD-3-Clause AND Apache-2.0"
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \

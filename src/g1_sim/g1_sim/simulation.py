@@ -15,12 +15,15 @@ class G1Simulation:
     SWEEP_DISTANCE = 1.2  # metres in world +X
 
     def __init__(self, model_path, *, with_sensors=False, motion_mode='physics', with_lidar=False,
-                 fixture_profile='straight', slam_landmarks=False, slam_start='origin', physics_backend='cpu'):
+                 fixture_profile='straight', slam_landmarks=False, slam_start='origin', physics_backend='cpu',
+                 locomotion=False):
         if physics_backend not in ('cpu', 'warp_cuda'):
             raise ValueError('Unknown physics backend')
         if physics_backend == 'warp_cuda' and motion_mode != 'physics':
             raise ValueError('GPU physics currently supports physics mode only')
         self.physics_backend = physics_backend
+        if locomotion and motion_mode != 'physics':
+            raise ValueError('Locomotion requires untethered physics mode')
         if motion_mode not in ('physics', 'kinematic_sweep', 'tethered_test'):
             raise ValueError(f'Unknown simulation motion_mode: {motion_mode}')
         if fixture_profile not in ('straight', 'varied', 'loop'):
@@ -115,6 +118,12 @@ class G1Simulation:
             for actuator, qpos in zip(range(self.model.nu), self.qpos_indices):
                 self.data.ctrl[actuator] = self.data.qpos[qpos]
 
+        self.locomotion = None
+        if locomotion:
+            from .locomotion import VelocityPolicy
+            self.locomotion = VelocityPolicy(self.model, self.data, self.names,
+                                             self.qpos_indices, self.dof_indices)
+
         self.warp_physics = None
         if self.physics_backend == 'warp_cuda':
             from .warp_physics import WarpPhysics
@@ -126,6 +135,8 @@ class G1Simulation:
         Reject invalid messages instead of partially applying or silently clipping them.
         Model control ranges are applied; this is not a safety controller.
         """
+        if self.locomotion is not None:
+            raise ValueError('Joint commands are disabled while the locomotion policy is active')
         if self.motion_mode == 'kinematic_sweep':
             raise ValueError('Joint commands are disabled during the kinematic mapping sweep')
         if not names or len(names) != len(positions):
@@ -148,7 +159,27 @@ class G1Simulation:
         for actuator, value in pending:
             self.data.ctrl[actuator] = value
 
+    def set_velocity_command(self, vx, vy, yaw_rate):
+        if self.locomotion is None:
+            raise ValueError('Locomotion policy is not active')
+        self.locomotion.set_command((vx, vy, yaw_rate))
+
     def step(self, steps=1):
+        if self.locomotion is None:
+            self._step_physics(steps)
+            return
+        if not isinstance(steps, int) or steps < 1:
+            raise ValueError('steps must be a positive integer')
+        while steps:
+            controller = self.locomotion
+            if controller.steps_since_update == 0:
+                controller.update()
+            count = min(steps, controller.period_steps - controller.steps_since_update)
+            self._step_physics(count)
+            controller.steps_since_update = (controller.steps_since_update + count) % controller.period_steps
+            steps -= count
+
+    def _step_physics(self, steps):
         if self.warp_physics is not None:
             self.warp_physics.step(steps)
             return

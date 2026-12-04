@@ -9,8 +9,9 @@ first-return scans. The model comes from the [MuJoCo Menagerie](https://github.c
 pinned in the Dockerfile; its BSD-3-Clause license is included with the model
 inside the image at `/opt/humanoid/models/unitree_g1/LICENSE`.
 
-**Not a robot controller:** there is no balance controller, walking policy,
-safety supervisor, Isaac Lab training, or hardware interface yet. The mapping
+**Simulation only:** an experimental opt-in walking policy is available, but
+there is no validated balance/safety controller, autonomous navigation,
+Isaac Lab training pipeline, or hardware interface. The mapping
 modes below are experimental simulation pipelines, not validated autonomous
 localization. The G1
 may fall even from its supplied standing pose. Position targets are basic MuJoCo
@@ -162,8 +163,8 @@ DOCKER_CONTEXT=default ./docker/run-viewer.sh
 ```
 
 Look for `GPU_PHYSICS backend=warp_cuda device=cuda:0` in its output. You can
-also inspect `nvidia-smi` on the host. The robot still has no balance or walking
-controller and may fall. The GPU mode currently supports untethered `physics`
+also inspect `nvidia-smi` on the host. The default viewer does not enable the
+experimental walking policy, and the robot may fall. The GPU mode currently supports untethered `physics`
 only: scripted tethered SLAM, fusion ablations and the kinematic sweep stay on
 the CPU and require `--cpu`. `--mapping` with GPU is an experimental sensor-scene option with
 **ground-truth odometry**, not the validated sensor-driven SLAM fixture. Don't
@@ -175,13 +176,81 @@ are not synchronized back to it. Collision/constraint capacity
 checks stop the run if a fixed buffer fills, but are not a safety guarantee.
 
 
+## Experimental untethered locomotion (simulation only)
+
+The optional `--locomotion` mode runs Unitree RL Lab's pretrained 29-DoF
+velocity policy at 50 Hz. Physics runs on CUDA by default; ONNX inference and
+the MuJoCo state mirror run on the CPU. The policy receives simulated pelvis
+orientation, angular velocity and joint state directly from MuJoCo; these are
+**ground-truth simulator state**, not a validated onboard state estimator. The
+controller changes the model's initial joint pose and PD gains to match the
+policy's published deployment contract. The original Menagerie model and Warp
+backend still differ from the training environment. Source, pinned revision,
+policy hash, deployment contract and Apache-2.0 license are included alongside
+the policy in `src/g1_sim/g1_sim/assets/unitree_velocity_v0/`.
+
+A CPU reference run completed the sequence below, but GPU locomotion, long runs,
+contact fidelity and velocity tracking have **not** been validated. No hardware
+interface or safety supervisor is provided. The policy is flat-ground only;
+falls and drift are possible, especially on obstacles or after disturbances.
+Do not use this code on a real robot.
+
+After pulling the current code, **rebuild both images** using the GPU build
+commands above (the policy is included in the base image). Run this headless
+GPU evaluation before trying interactive commands:
+
+```sh
+docker --context default run --rm --gpus all \
+  -v g1-warp-cache:/var/cache/g1-warp -v g1-rtabmap:/data \
+  -e NVIDIA_DRIVER_CAPABILITIES=compute,utility autonomous-humanoid:gpu \
+  python3 /workspace/scripts/evaluate_locomotion.py --output /data/locomotion-gpu-01.json
+```
+
+The script prints a JSON report, refuses to overwrite an existing output file,
+and exits nonzero on a failed threshold or error. It uses simulation ground truth
+**only to evaluate** standing, forward travel, a moving turn and stopping over
+18 simulated seconds. Checks include height/uprightness, forward distance, yaw
+change, last-second standing/stopping path length, and stopped yaw drift. A passing report is a
+single nominal trial, not evidence of robustness. The turn command includes
+forward velocity because the policy's in-place turn response was weak in the CPU
+reference. Simulation can run slower than wall time; the first run may compile
+additional kernels.
+
+Once that test passes, start the interactive viewer:
+
+```sh
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --locomotion
+```
+
+The policy begins with zero velocity requested. From a **second terminal**, send
+a continuous body-frame command (m/s, m/s, rad/s):
+
+```sh
+docker --context default exec -it g1-sim /humanoid-entrypoint.sh bash
+ros2 topic pub -r 5 /g1/cmd_vel geometry_msgs/msg/Twist \
+  '{linear: {x: 0.4, y: 0.0, z: 0.0}, angular: {x: 0.0, y: 0.0, z: 0.0}}'
+```
+
+Use Ctrl+C to stop publishing; after one wall-clock second without a valid message
+the controller requests zero velocity (not an emergency stop). For a moving
+left turn, publish `linear.x: 0.3` with `angular.z: 0.2` instead. The policy
+accepts x in [-0.5, 1.0], y in [-0.3, 0.3] and yaw in [-0.2, 0.2]; out-of-range,
+non-finite or non-planar commands are rejected. Joint-position commands are
+rejected while this policy controls the joints. There is no real-time scheduling
+guarantee, collision avoidance, fall recovery or safety system.
+
+Locomotion is currently standalone: it is **not yet connected to sensor-driven
+SLAM**, autonomous waypoints, or mapping. The scripted tethered SLAM/fusion and
+sweep modes remain separate CPU-only fixtures and require `--cpu`.
+
+
 ## RGB-D, IMU and initial mapping
 
 The optional mapping mode enables a torso-mounted simulated camera and IMU,
 three simple landmarks, and RTAB-Map. **It uses perfect MuJoCo ground-truth
 poses as odometry**, not visual odometry, sensor fusion, or a learned policy.
 IMU orientation is marked unavailable; gyro and acceleration are published, but
-the RTAB-Map configuration does not fuse the IMU. With no locomotion controller,
+the RTAB-Map configuration does not fuse the IMU. With no locomotion controller enabled in mapping mode,
 the stationary robot sees only a limited part of the environment. This is a
 wiring milestone, not a complete SLAM benchmark or navigation stack.
 
