@@ -23,7 +23,7 @@ def generate_launch_description():
         DeclareLaunchArgument('control_panel', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('viewer_max_fps', default_value='30.0', description='Maximum MuJoCo viewer refreshes per wall second; 0 is uncapped'),
         DeclareLaunchArgument('performance_logging', default_value='true', choices=['true', 'false']),
-        DeclareLaunchArgument('icp_motion_guess', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('icp_motion_guess', default_value='true', choices=['true']),
         DeclareLaunchArgument('physics_profiling', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('rviz_software', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('visual_floor_z', default_value='-0.834',

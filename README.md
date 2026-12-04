@@ -411,15 +411,13 @@ reset or inject simulator truth into SLAM. The mapper uses TF, not that null
 odometry topic, so the null message does not itself repair tracking, force a
 new submap, or guarantee safe map continuity.
 
-For an **experimental comparison**, `--icp-no-motion-guess` disables RTAB-Map's
-constant-velocity guess in walking SLAM. In one observed loss the guess grew to
-hundreds of metres over a long interval; disabling it avoids that particular
-prediction. This is not a relocalizer: if the robot has moved too far from its
-last tracked scan, ICP may still fail, and disabling prediction can make normal
-walking registration worse. The default remains unchanged. For direct ROS
-launch use `icp_motion_guess:=false`. Compare fresh runs with the same commands
-and check `/odom_info_lite` and `G1_SLAM_STATUS`, not just whether a mesh appears.
-Never treat either run as an accuracy evaluation without ground-truth analysis.
+The former `--icp-no-motion-guess` comparison is disabled: with RTAB-Map
+0.23.14, ICP registered initially but then repeatedly failed with a null guess.
+A null guess is not an identity (zero-motion) guess. Use the default motion
+prediction; it can itself grow unreasonably after tracking loss, so this is
+not a fix for loss or a guarantee of recovery. The original tracking-loss
+cause remains under investigation. For a fresh test, use a new SLAM directory;
+do not continue mapping while tracking is lost.
 
 The walking-SLAM RViz configuration displays the G1 meshes in
 `g1_tracking_link`, positioned using the latest estimated SLAM/ICP TF. Mesh

@@ -144,6 +144,8 @@ class AblationLaunchLogicTest(unittest.TestCase):
         self.assertEqual(args['performance_logging'].args[0], 'performance_logging')
         self.assertEqual(args['physics_profiling'].args[0], 'physics_profiling')
         self.assertEqual(args['icp_motion_guess'].args[0], 'icp_motion_guess')
+        guess_arg = next(a for a in description.args[0] if a.args and a.args[0] == 'icp_motion_guess')
+        self.assertEqual(guess_arg.kwargs['choices'], ['true'])
         profile_arg = next(a for a in description.args[0] if a.args and a.args[0] == 'physics_profiling')
         self.assertEqual(profile_arg.kwargs['default_value'], 'false')
         fps_arg = next(a for a in description.args[0] if a.args and a.args[0] == 'viewer_max_fps')

@@ -299,7 +299,7 @@ def generate_launch_description():
         DeclareLaunchArgument('viewer_max_fps', default_value='0.0', description='MuJoCo viewer refresh cap; 0 is uncapped'),
         DeclareLaunchArgument('performance_logging', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('physics_profiling', default_value='false', choices=['true', 'false']),
-        DeclareLaunchArgument('icp_motion_guess', default_value='true', choices=['true', 'false'],
+        DeclareLaunchArgument('icp_motion_guess', default_value='true', choices=['true'],
                               description='Use ICP constant-velocity motion guess'),
         DeclareLaunchArgument('rviz_config', default_value='mapping.rviz', choices=['mapping.rviz', 'walking_slam.rviz']),
         DeclareLaunchArgument('rviz_software', default_value='false', choices=['true', 'false'],
