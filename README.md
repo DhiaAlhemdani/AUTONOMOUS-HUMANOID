@@ -323,6 +323,24 @@ reduces container isolation. Watch the viewer and the `G1_SLAM_STATUS`
 logs; wait until info/graph samples arrive before commanding motion. Nonzero
 counts or an RViz map show data flow, **not** SLAM accuracy or loop closure.
 
+Walking SLAM caps MuJoCo viewer refreshes at 30 per wall-clock second rather
+than syncing on every physics tick. This affects the window refresh only: the
+physics timestep, policy cadence, and RGB-D/LiDAR publication schedule are
+unchanged. Direct ROS launch users can set `viewer_max_fps:=0.0` for uncapped
+refresh. Warp capacity counters are combined into one device read after each
+step; the simulation still stops before the next step if a limit is reached.
+
+The simulator logs `G1_PERFORMANCE` approximately every 10 wall seconds. Its
+`real_time_factor` compares simulated seconds to wall seconds (1.0 is real
+time). `stage_ms_per_tick` reports average cost per simulation tick for physics
+and policy, sensor samples, RGB-D, LiDAR, viewer sync, marker and ROS publication
+work; infrequent operations are averaged over all ticks. It does not measure
+CPU/GPU utilization or the separate ICP, RTAB-Map, and RViz processes. Allow the
+first GPU kernel compilation to finish before comparing later reports. This is
+instrumentation, not a guarantee that the system will run in real time or that
+mapping accuracy will improve. Direct launch users can disable the reports with
+`performance_logging:=false`.
+
 The walking-SLAM RViz configuration displays the G1 meshes in
 `g1_tracking_link`, positioned using the latest estimated SLAM/ICP TF. Mesh
 articulation is exact simulator kinematics; the latest TF and joint samples may

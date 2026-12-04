@@ -146,6 +146,11 @@ class G1SimNode(Node):
             self.depth_pub = self.create_publisher(Image, '/g1/camera/depth/image_raw', 10)
             self.info_pub = self.create_publisher(CameraInfo, '/g1/camera/camera_info', 10)
         self.declare_parameter('viewer', False)
+        self.declare_parameter('viewer_max_fps', 0.0)
+        self.declare_parameter('performance_logging', False)
+        from .performance import ViewerRate, PerformanceMeter
+        self.viewer_rate = ViewerRate(self.get_parameter('viewer_max_fps').value)
+        self.performance = PerformanceMeter(self.get_parameter('performance_logging').value, self.sim.data.time)
         self.viewer = None
         if self.get_parameter('viewer').value:
             # Only import the windowing backend when requested; headless stays default.
@@ -243,54 +248,68 @@ class G1SimNode(Node):
     def tick(self):
         if not self._startup_ready():
             return
+        tick_started = time.perf_counter()
         # The passive viewer runs on another thread; coordinate access to MjData.
         with self.viewer.lock() if self.viewer else nullcontext():
             if self.sim.locomotion is not None and self.velocity_watchdog.expired(time.monotonic()):
                 self.sim.set_velocity_command(0., 0., 0.)
                 self.get_logger().info('Velocity command timed out; requesting zero velocity.')
-            self.sim.step(self.steps_per_tick)
-            nanoseconds = int(round(self.sim.data.time * 1_000_000_000))
-            positions, velocities = self.sim.state()
-            samples = self.sensors.samples() if self.sensors else None
+            with self.performance.measure('physics_and_policy'):
+                self.sim.step(self.steps_per_tick)
+            with self.performance.measure('state_and_sensors'):
+                nanoseconds = int(round(self.sim.data.time * 1_000_000_000))
+                positions, velocities = self.sim.state()
+                # WarpPhysics.step has already refreshed the host mirror.
+                samples = (self.sensors.samples(refresh=self.sim.warp_physics is None)
+                           if self.sensors else None)
             self.tick_count += 1
             images = None
             lidar_sample = None
-            visuals = (self.robot_visuals.snapshot()
-                       if self.robot_visuals and self.tick_count % 20 == 0 else None)
+            with self.performance.measure('visual_markers'):
+                visuals = (self.robot_visuals.snapshot()
+                           if self.robot_visuals and self.tick_count % 20 == 0 else None)
             if self.sensors and self.tick_count % 10 == 0:
                 try:
-                    images = self.sensors.render()
+                    with self.performance.measure('rgbd_render'):
+                        images = self.sensors.render()
                 except Exception as exc:
                     self.get_logger().error(
                         f'RGB-D rendering failed: {exc}. Check EGL/Mesa support.')
                     raise
                 if self.lidars:
-                    lidar_sample = self.lidars.sample()
+                    with self.performance.measure('lidar_raycast'):
+                        lidar_sample = self.lidars.sample()
         if (self.sim.motion_mode == 'kinematic_sweep' and not self.sweep_finished
                 and self.sim.data.time >= self.sim.SWEEP_DURATION):
             self.sweep_finished = True
             self.get_logger().info('Kinematic mapping sweep completed; holding final pose.')
         if self.viewer:
             if self.viewer.is_running():
-                self.viewer.sync()
+                if self.viewer_rate.due(time.monotonic()):
+                    with self.performance.measure('viewer_sync'):
+                        self.viewer.sync()
             else:
                 self.viewer.close()
                 self.viewer = None
                 self.get_logger().info('Viewer closed; simulation continues headless.')
-        # Derive timestamps from the simulation, not from the host wall clock.
-        clock = Clock()
-        clock.clock.sec, clock.clock.nanosec = divmod(nanoseconds, 1_000_000_000)
-        self.clock_pub.publish(clock)
-        joints = JointState()
-        joints.header.stamp = clock.clock
-        joints.name = self.sim.names
-        joints.position = positions.tolist()
-        joints.velocity = velocities.tolist()
-        self.joints_pub.publish(joints)
-        if samples is not None:
-            self.publish_sensors(clock.clock, samples, images, lidar_sample)
-        if visuals is not None:
-            self.publish_visuals(clock.clock, visuals, samples['torso'] if samples else None)
+        with self.performance.measure('ros_publication'):
+            # Derive timestamps from the simulation, not from the host wall clock.
+            clock = Clock()
+            clock.clock.sec, clock.clock.nanosec = divmod(nanoseconds, 1_000_000_000)
+            self.clock_pub.publish(clock)
+            joints = JointState()
+            joints.header.stamp = clock.clock
+            joints.name = self.sim.names
+            joints.position = positions.tolist()
+            joints.velocity = velocities.tolist()
+            self.joints_pub.publish(joints)
+            if samples is not None:
+                self.publish_sensors(clock.clock, samples, images, lidar_sample)
+            if visuals is not None:
+                self.publish_visuals(clock.clock, visuals, samples['torso'] if samples else None)
+        report = self.performance.finish_tick(tick_started, self.sim.data.time)
+        if report is not None:
+            self.get_logger().info('G1_PERFORMANCE ' + json.dumps(report, allow_nan=False))
 
     def publish_visuals(self, stamp, visuals, torso_pose=None):
         markers = MarkerArray()

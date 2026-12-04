@@ -1,5 +1,6 @@
 import os
 import unittest
+from unittest.mock import patch
 
 import mujoco
 import numpy as np
@@ -18,6 +19,21 @@ class G1SensorTest(unittest.TestCase):
 
     def tearDown(self):
         self.sensors.close()
+
+    def test_already_refreshed_mirror_matches_normal_samples(self):
+        self.sim.step(5)
+        mujoco.mj_forward(self.sim.model, self.sim.data)
+        with patch('g1_sim.sensors.mujoco.mj_forward', wraps=mujoco.mj_forward) as forward:
+            cached = self.sensors.samples(refresh=False)
+            forward.assert_not_called()
+            normal = self.sensors.samples()
+            forward.assert_called_once()
+        for key in cached:
+            if isinstance(cached[key], tuple):
+                for actual, expected in zip(cached[key], normal[key]):
+                    np.testing.assert_allclose(actual, expected, atol=1e-12)
+            else:
+                np.testing.assert_allclose(cached[key], normal[key], atol=1e-12)
 
     def test_imu_and_frames(self):
         self.assertEqual(len(self.sim.names), 29)

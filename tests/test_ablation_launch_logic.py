@@ -140,6 +140,12 @@ class AblationLaunchLogicTest(unittest.TestCase):
         include = description.args[0][-1]
         args = dict(include.kwargs['launch_arguments'])
         self.assertEqual(args['robot_visuals'].args[0], 'map_viewer')
+        self.assertEqual(args['viewer_max_fps'].args[0], 'viewer_max_fps')
+        self.assertEqual(args['performance_logging'].args[0], 'performance_logging')
+        fps_arg = next(a for a in description.args[0] if a.args and a.args[0] == 'viewer_max_fps')
+        self.assertEqual(fps_arg.kwargs['default_value'], '30.0')
+        perf_arg = next(a for a in description.args[0] if a.args and a.args[0] == 'performance_logging')
+        self.assertEqual(perf_arg.kwargs['default_value'], 'true')
         panel = next(a for a in description.args[0] if a.kwargs.get('executable') == 'g1_control_panel')
         self.assertEqual(panel.kwargs['condition'].args[0].args[0], 'control_panel')
         display_node = next(a for a in description.args[0] if a.kwargs.get('executable') == 'g1_grid_visualization')

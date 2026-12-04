@@ -636,6 +636,27 @@ class RosIntegrationTest(unittest.TestCase):
                 node.destroy_node()
             rclpy.shutdown()
 
+    def test_optional_viewer_respects_refresh_gate(self):
+        rclpy.init()
+        node = None
+        viewer = MagicMock()
+        viewer.lock.side_effect = lambda: nullcontext()
+        viewer.is_running.return_value = True
+        try:
+            with patch('mujoco.viewer.launch_passive', return_value=viewer):
+                node = G1SimNode(parameter_overrides=[Parameter('viewer', value=True),
+                                                       Parameter('viewer_max_fps', value=30.)])
+                node.viewer_rate.due = MagicMock(side_effect=[True, False, True])
+                node.tick()
+                node.tick()
+                node.tick()
+                self.assertEqual(viewer.sync.call_count, 2)
+                self.assertEqual(node.viewer_rate.due.call_count, 3)
+        finally:
+            if node is not None:
+                node.destroy_node()
+            rclpy.shutdown()
+
     def test_optional_viewer_sync_and_close(self):
         rclpy.init()
         node = None

@@ -40,9 +40,11 @@ class G1Sensors:
         mujoco.mju_mat2Quat(result, np.ascontiguousarray(matrix).reshape(9))
         return result  # MuJoCo order w, x, y, z
 
-    def samples(self):
-        # Refresh post-integration kinematics and sensor values at the published time.
-        mujoco.mj_forward(self.model, self.data)
+    def samples(self, *, refresh=True):
+        # Standalone callers and CPU integration must refresh post-step derived
+        # values. The Warp host mirror has already run mj_forward this tick.
+        if refresh:
+            mujoco.mj_forward(self.model, self.data)
         camera_rotation = self.data.cam_xmat[self.camera_id].reshape(3, 3)
         # MuJoCo camera: x right, y up, -z forward. ROS optical: x right, y down, z forward.
         optical_rotation = camera_rotation @ np.diag([1., -1., -1.])

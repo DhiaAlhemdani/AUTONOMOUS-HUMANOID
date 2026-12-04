@@ -20,6 +20,8 @@ def generate_launch_description():
         DeclareLaunchArgument('viewer', default_value='false'),
         DeclareLaunchArgument('map_viewer', default_value='false'),
         DeclareLaunchArgument('control_panel', default_value='false', choices=['true', 'false']),
+        DeclareLaunchArgument('viewer_max_fps', default_value='30.0', description='Maximum MuJoCo viewer refreshes per wall second; 0 is uncapped'),
+        DeclareLaunchArgument('performance_logging', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('rviz_software', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('visual_floor_z', default_value='-0.834',
                               description='Assumed map-frame floor offset for RViz only, in metres'),
@@ -39,6 +41,8 @@ def generate_launch_description():
                               'evaluate_slam': 'false',
                               'slam_directory': LaunchConfiguration('run_directory'),
                               'viewer': LaunchConfiguration('viewer'),
+                              'viewer_max_fps': LaunchConfiguration('viewer_max_fps'),
+                              'performance_logging': LaunchConfiguration('performance_logging'),
                               # Body meshes are relative to the tracking link; TF supplies SLAM pose.
                               'robot_visuals': LaunchConfiguration('map_viewer'),
                               'rviz_config': 'walking_slam.rviz',

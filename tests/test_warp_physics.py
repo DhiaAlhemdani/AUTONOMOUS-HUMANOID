@@ -33,6 +33,9 @@ def fake_backend():
     b.model, b.device, b.gpu_model = object(), 'fake', object()
     b.gpu_data = SimpleNamespace(ctrl=Array([[0.]]), time=Array([0.]), qpos=Array([[0., 0.]]),
                                  qvel=Array([[0., 0.]]), ncollision=Array([0]), nacon=Array([0]), nefc=Array([0]))
+    b.capacity_probe = SimpleNamespace(reached=lambda d: (
+        d.ncollision.values[0] >= b.CONTACT_CAPACITY or d.nacon.values[0] >= b.CONTACT_CAPACITY
+        or d.nefc.values[0] >= b.CONSTRAINT_CAPACITY))
     return b
 
 
@@ -63,6 +66,17 @@ class WarpBackendLogicTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             b.step(0)
 
+    def test_capacity_is_checked_after_every_step_and_aborts_before_another(self):
+        from unittest.mock import MagicMock
+        b = fake_backend()
+        b.capacity_probe.reached = MagicMock(side_effect=[False, True])
+        with patch('g1_sim.warp_physics.mujoco.mj_forward') as forward:
+            with self.assertRaisesRegex(RuntimeError, 'capacity'):
+                b.step(5)
+        self.assertEqual(b.capacity_probe.reached.call_count, 2)
+        self.assertAlmostEqual(b.gpu_data.time.values[0], .004)
+        forward.assert_not_called()
+
     def test_requested_gpu_never_falls_back_to_cpu(self):
         import sys
         from types import ModuleType
@@ -74,6 +88,25 @@ class WarpBackendLogicTest(unittest.TestCase):
         with patch.dict(sys.modules, {'warp': warp, 'mujoco.mjx.third_party': third_party}):
             with self.assertRaisesRegex(RuntimeError, 'no CUDA device'):
                 WarpPhysics(object(), object())
+
+
+@unittest.skipUnless(__import__('importlib').util.find_spec('warp'), 'Warp dependency required')
+class CapacityKernelTest(unittest.TestCase):
+    def test_cpu_warp_checks_each_counter_at_exact_limit(self):
+        import warp as wp
+        from g1_sim.warp_capacity import CapacityProbe
+        wp.init()
+        device = wp.get_device('cpu')
+        def data(collision, contacts, constraints):
+            return SimpleNamespace(**{name: wp.array([value], dtype=wp.int32, device=device)
+                                      for name, value in [('ncollision', collision), ('nacon', contacts),
+                                                          ('nefc', constraints)]})
+        probe = CapacityProbe(wp, device, 1024, 2048)
+        for values, expected in [((0, 0, 0), False), ((1023, 1023, 2047), False),
+                                 ((1024, 0, 0), True), ((0, 1024, 0), True),
+                                 ((0, 0, 2048), True), ((0, 0, 0), False)]:
+            with self.subTest(values=values):
+                self.assertEqual(probe.reached(data(*values)), expected)
 
 
 @unittest.skipUnless(os.environ.get('G1_TEST_GPU') == '1', 'Requires CUDA and the NVIDIA container runtime')

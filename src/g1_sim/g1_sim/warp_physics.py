@@ -20,7 +20,7 @@ class WarpPhysics:
             import warp as wp
             from mujoco.mjx.third_party import mujoco_warp as mjw
         except (ImportError, RuntimeError) as exc:
-            raise RuntimeError('GPU physics requires the optional GPU image (MuJoCo MJX and Warp).') from exc
+            raise RuntimeError('GPU physics requires MuJoCo MJX and Warp in the simulation image.') from exc
         self.wp, self.mjw, self.model, self.host = wp, mjw, model, data
         wp.init()
         if _test_device is None:
@@ -37,6 +37,8 @@ class WarpPhysics:
             self.gpu_model = mjw.put_model(model)
             self.gpu_data = mjw.put_data(model, data, njmax=self.CONSTRAINT_CAPACITY,
                                          naconmax=self.CONTACT_CAPACITY)
+        from .warp_capacity import CapacityProbe
+        self.capacity_probe = CapacityProbe(wp, self.device, self.CONTACT_CAPACITY, self.CONSTRAINT_CAPACITY)
         self.device_name = str(self.device)
         self.description = str(self.device.name)
 
@@ -49,9 +51,7 @@ class WarpPhysics:
                 self.mjw.step(self.gpu_model, self.gpu_data)
                 # Read after each step: each count can exceed its capacity even
                 # if the array writes are guarded by the backend.
-                if (int(self.gpu_data.ncollision.numpy()[0]) >= self.CONTACT_CAPACITY
-                        or int(self.gpu_data.nacon.numpy()[0]) >= self.CONTACT_CAPACITY
-                        or int(self.gpu_data.nefc.numpy()[0]) >= self.CONSTRAINT_CAPACITY):
+                if self.capacity_probe.reached(self.gpu_data):
                     raise RuntimeError('GPU collision/constraint buffer capacity reached; simulation stopped.')
             self.host.qpos[:] = self.gpu_data.qpos.numpy()[0]
             self.host.qvel[:] = self.gpu_data.qvel.numpy()[0]
