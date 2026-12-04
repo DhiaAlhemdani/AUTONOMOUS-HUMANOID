@@ -3,7 +3,7 @@
 import uuid
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, EmitEvent, LogInfo, OpaqueFunction, RegisterEventHandler
+from launch.actions import DeclareLaunchArgument, EmitEvent, ExecuteProcess, LogInfo, OpaqueFunction, RegisterEventHandler
 from launch.event_handlers import OnProcessExit
 from launch.conditions import IfCondition
 from launch.events import Shutdown
@@ -19,6 +19,9 @@ def _start_nodes(context):
     fusion = LaunchConfiguration('sensor_fusion').perform(context).lower() in ('true', '1')
     if fusion and (motion not in ('physics', 'tethered_test') or not lidar):
         raise ValueError('sensor_fusion requires physics or tethered_test mode and multi_lidar:=true')
+    evaluation = LaunchConfiguration('evaluate_fusion').perform(context).lower() in ('true', '1')
+    if evaluation and not fusion:
+        raise ValueError('evaluate_fusion requires sensor_fusion:=true')
     database = LaunchConfiguration('database_path').perform(context)
     if not database:
         if fusion:
@@ -99,8 +102,11 @@ def _start_nodes(context):
                          'imu0_remove_gravitational_acceleration': True}],
             remappings=[('odometry/filtered', '/g1/fusion/odometry')])
         fusion_nodes = [imu_filter, icp, ekf]
+    evaluator = ([ExecuteProcess(cmd=['ros2', 'run', 'g1_sim', 'g1_evaluate_fusion'],
+                                 name='g1_fusion_evaluation', output='screen')] if evaluation else [])
     return [
         LogInfo(msg=f'RTAB-Map database: {database}; multi-LiDAR: {lidar}; sensor fusion: {fusion}'),
+        *evaluator,
         simulator,
         *fusion_nodes,
         mapper,
@@ -123,6 +129,8 @@ def generate_launch_description():
         DeclareLaunchArgument('map_viewer', default_value='false', description='Show RViz map viewer'),
         DeclareLaunchArgument('robot_visuals', default_value=LaunchConfiguration('map_viewer'),
                               description='Publish G1 visual markers (defaults to map_viewer)'),
+        DeclareLaunchArgument('evaluate_fusion', default_value='false', choices=['true', 'false'],
+                              description='Record a time-aligned fusion comparison at startup'),
         DeclareLaunchArgument('sensor_fusion', default_value='false', choices=['true', 'false'],
                               description='Experimental depth/LiDAR ICP plus IMU EKF (physics only)'),
         DeclareLaunchArgument('multi_lidar', default_value='false', choices=['true', 'false'],

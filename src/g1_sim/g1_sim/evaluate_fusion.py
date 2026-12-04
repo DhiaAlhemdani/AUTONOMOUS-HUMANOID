@@ -1,0 +1,92 @@
+"""Record and compare live fusion and ICP against simulator torso ground truth."""
+import argparse
+import json
+import math
+import sys
+import time
+
+from .trajectory_analysis import analyze
+
+
+def _pose_sample(msg, pose):
+    t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+    p, q = pose.position, pose.orientation
+    return (t, (p.x, p.y, p.z), (q.w, q.x, q.y, q.z))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--duration', type=float, default=27.0, help='Simulated seconds to record (default: 27)')
+    parser.add_argument('--timeout', type=float, default=240.0, help='Maximum wall-clock seconds (default: 240)')
+    parser.add_argument('--max-truth-gap', type=float, default=0.05, help='Maximum interpolation bracket in seconds')
+    args = parser.parse_args()
+    if not all(math.isfinite(v) and v > 0 for v in (args.duration, args.timeout, args.max_truth_gap)):
+        parser.error('duration, timeout and max-truth-gap must be finite and positive')
+
+    import rclpy
+    from rclpy.node import Node
+    from geometry_msgs.msg import PoseStamped
+    from nav_msgs.msg import Odometry
+    from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
+    from std_msgs.msg import String
+
+    rclpy.init(args=[])
+    node = Node('g1_fusion_evaluation')
+    samples = {'truth': [], 'fused': [], 'icp': []}
+    frame_errors = {'truth': 0, 'fused': 0, 'icp': 0}
+    source = []
+
+    def truth_callback(msg):
+        if msg.header.frame_id != 'ground_truth_world':
+            frame_errors['truth'] += 1
+            return
+        samples['truth'].append(_pose_sample(msg, msg.pose))
+
+    def odom_callback(msg, key):
+        if msg.header.frame_id != 'odom' or msg.child_frame_id != 'g1_tracking_link':
+            frame_errors[key] += 1
+            return
+        samples[key].append(_pose_sample(msg, msg.pose.pose))
+
+    node.create_subscription(PoseStamped, '/g1/ground_truth/tracking_pose', truth_callback, 100)
+    node.create_subscription(Odometry, '/g1/fusion/odometry', lambda m: odom_callback(m, 'fused'), 100)
+    node.create_subscription(Odometry, '/g1/fusion/icp_odom', lambda m: odom_callback(m, 'icp'), 100)
+    qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    node.create_subscription(String, '/g1/odometry_source', lambda msg: source.__setitem__(slice(None), [msg.data]), qos)
+    print(f'Recording up to {args.duration:g} simulation seconds (wall timeout {args.timeout:g} s)...', file=sys.stderr, flush=True)
+    start = time.monotonic()
+    try:
+        completed = False
+        while rclpy.ok() and time.monotonic() - start < args.timeout:
+            rclpy.spin_once(node, timeout_sec=0.2)
+            if source and source[-1] != 'sensor_fusion':
+                raise ValueError('Current simulator is not in sensor fusion mode')
+            if samples['truth'] and samples['truth'][-1][0] - samples['truth'][0][0] >= args.duration:
+                completed = True
+                break
+        if not source:
+            raise ValueError('No odometry-source announcement; start a current fusion run')
+        result = {'complete_duration': completed, 'requested_duration_s': args.duration,
+                  'wall_elapsed_s': time.monotonic() - start, 'source': source[-1],
+                  'received_samples': {key: len(value) for key, value in samples.items()},
+                  'frame_rejections': frame_errors, 'max_truth_interpolation_gap_s': args.max_truth_gap,
+                  'alignment': 'Each estimate independently aligned to truth at its first matched pose; no trajectory fitting.',
+                  'limitations': 'Ground-truth simulation diagnostic, not sensor ablation or loop-closure validation.'}
+        for key in ('fused', 'icp'):
+            try:
+                result[key] = analyze(samples['truth'], samples[key], max_truth_gap=args.max_truth_gap)
+            except ValueError as exc:
+                result[key] = {'error': str(exc)}
+        print(json.dumps(result, indent=2, allow_nan=False), flush=True)
+        if not completed or any('error' in result[k] for k in ('fused', 'icp')):
+            raise SystemExit(1)
+    except (ValueError, RuntimeError) as exc:
+        print(f'Fusion evaluation failed: {exc}', file=sys.stderr)
+        raise SystemExit(1) from exc
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()

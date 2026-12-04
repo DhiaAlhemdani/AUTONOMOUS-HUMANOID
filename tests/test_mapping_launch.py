@@ -24,5 +24,6 @@ class LaunchSourceTest(unittest.TestCase):
                          "package='imu_filter_madgwick'", "package='rtabmap_odom'",
                          "'publish_tf': False", "'base_link_frame': 'g1_tracking_link'",
                          "'imu0_remove_gravitational_acceleration': True", "'/g1/fusion/geometry'",
-                         "rtabmap_fusion_", "motion not in ('physics', 'tethered_test')"):
+                         "rtabmap_fusion_", "motion not in ('physics', 'tethered_test')", "g1_evaluate_fusion",
+                         "evaluate_fusion requires sensor_fusion:=true"):
             self.assertIn(expected, source)

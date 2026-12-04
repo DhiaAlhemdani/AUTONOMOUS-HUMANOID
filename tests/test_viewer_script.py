@@ -65,7 +65,12 @@ print(json.dumps(sys.argv[1:]))
         self.assertIn('sensor_fusion:=true', args)
         self.assertIn('motion_mode:=tethered_test', args)
 
+    def test_evaluation_flag_forwarded_only_with_fusion(self):
+        result = self.run_viewer('--mapping', '--sensor-fusion', '--evaluate-fusion')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('evaluate_fusion:=true', json.loads(result.stdout))
+
     def test_invalid_combinations_are_rejected(self):
-        for options in [('--map-viewer',), ('--multi-lidar',), ('--sensor-fusion',), ('--mapping-sweep', '--sensor-fusion'), ('--mapping', '--mapping-sweep'), ('--invalid',)]:
+        for options in [('--map-viewer',), ('--multi-lidar',), ('--evaluate-fusion',), ('--sensor-fusion',), ('--mapping-sweep', '--sensor-fusion'), ('--mapping', '--mapping-sweep'), ('--invalid',)]:
             with self.subTest(options=options):
                 self.assertNotEqual(self.run_viewer(*options).returncode, 0)

@@ -256,6 +256,59 @@ class RosIntegrationTest(unittest.TestCase):
         finally:
             rclpy.shutdown()
 
+    def test_fusion_evaluator_ros_topics(self):
+        import json
+        import subprocess
+        from nav_msgs.msg import Odometry
+        rclpy.init()
+        node = Node('fusion_evaluator_input_test')
+        process = None
+        try:
+            truth = node.create_publisher(PoseStamped, '/g1/ground_truth/tracking_pose', 100)
+            fused = node.create_publisher(Odometry, '/g1/fusion/odometry', 100)
+            icp = node.create_publisher(Odometry, '/g1/fusion/icp_odom', 100)
+            qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                             reliability=ReliabilityPolicy.RELIABLE)
+            source = node.create_publisher(String, '/g1/odometry_source', qos)
+            source.publish(String(data='sensor_fusion'))
+            process = subprocess.Popen(['ros2', 'run', 'g1_sim', 'g1_evaluate_fusion',
+                                        '--duration', '2', '--timeout', '30'],
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            deadline = time.monotonic() + 25
+            while time.monotonic() < deadline and any(pub.get_subscription_count() < 1 for pub in (truth, fused, icp)):
+                rclpy.spin_once(node, timeout_sec=0.05)
+            self.assertTrue(all(pub.get_subscription_count() >= 1 for pub in (truth, fused, icp)))
+            for i in range(260):
+                if process.poll() is not None:
+                    break
+                stamp = rclpy.time.Time(nanoseconds=i * 10_000_000).to_msg()
+                gt = PoseStamped()
+                gt.header.stamp, gt.header.frame_id = stamp, 'ground_truth_world'
+                gt.pose.position.x = i * 0.001
+                gt.pose.orientation.w = 1.0
+                odom = Odometry()
+                odom.header.stamp, odom.header.frame_id = stamp, 'odom'
+                odom.child_frame_id = 'g1_tracking_link'
+                odom.pose.pose.position.x = i * 0.001
+                odom.pose.pose.orientation.w = 1.0
+                truth.publish(gt)
+                fused.publish(odom)
+                icp.publish(odom)
+                rclpy.spin_once(node, timeout_sec=0.01)
+            stdout, stderr = process.communicate(timeout=20)
+            self.assertEqual(process.returncode, 0, stderr + stdout)
+            report = json.loads(stdout)
+            self.assertTrue(report['complete_duration'])
+            self.assertGreater(report['fused']['matched_samples'], 2)
+            self.assertGreater(report['icp']['matched_samples'], 2)
+            self.assertLess(report['fused']['translation_error_m']['max'], 0.01)
+        finally:
+            if process is not None and process.poll() is None:
+                process.kill()
+                process.communicate()
+            node.destroy_node()
+            rclpy.shutdown()
+
     def test_optional_viewer_sync_and_close(self):
         rclpy.init()
         node = None

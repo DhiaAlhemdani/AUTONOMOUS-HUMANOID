@@ -9,6 +9,7 @@ map_viewer=false
 host_ipc=false
 multi_lidar=false
 sensor_fusion=false
+evaluate_fusion=false
 while (($#)); do
     case "$1" in
         --mapping|--mapping-sweep)
@@ -21,8 +22,9 @@ while (($#)); do
         --host-ipc) host_ipc=true ;;
         --multi-lidar) multi_lidar=true ;;
         --sensor-fusion) sensor_fusion=true; multi_lidar=true ;;
+        --evaluate-fusion) evaluate_fusion=true ;;
         *)
-            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep] [--map-viewer] [--host-ipc] [--multi-lidar] [--sensor-fusion]' >&2
+            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep] [--map-viewer] [--host-ipc] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion]' >&2
             exit 1 ;;
     esac
     shift
@@ -32,6 +34,10 @@ if [[ "$mode" == standalone && "$map_viewer" == true ]]; then
     exit 1
 fi
 
+if [[ "$evaluate_fusion" == true && "$sensor_fusion" != true ]]; then
+    echo '--evaluate-fusion requires --sensor-fusion.' >&2
+    exit 1
+fi
 if [[ "$sensor_fusion" == true && "$mode" != --mapping ]]; then
     echo '--sensor-fusion requires --mapping (tethered physical test); the kinematic sweep has no valid IMU.' >&2
     exit 1
@@ -79,6 +85,9 @@ if [[ "$multi_lidar" == true ]]; then
 fi
 if [[ "$sensor_fusion" == true ]]; then
     command+=(sensor_fusion:=true motion_mode:=tethered_test)
+fi
+if [[ "$evaluate_fusion" == true ]]; then
+    command+=(evaluate_fusion:=true)
 fi
 if [[ "$map_viewer" == true ]]; then
     command+=(map_viewer:=true)

@@ -369,6 +369,52 @@ Do not use this pipeline for navigation or claim full SLAM until time-aligned
 ground-truth comparisons, sensor ablations, tracking-loss handling and loop
 closure are tested.
 
+### Compare fusion against simulation ground truth
+
+For a complete movement recording, start a **new** fusion run with the recorder
+started alongside the simulator (the earlier run may already be stationary).
+After updating the checkout, rebuild the image and run:
+
+```sh
+docker --context default build --network=host -t autonomous-humanoid:local .
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --mapping --map-viewer --sensor-fusion --evaluate-fusion --host-ipc
+```
+
+After 27 simulation seconds, the `g1_fusion_evaluation` process prints a JSON
+report in the launch terminal. This may take several minutes of wall time; it
+stops recording after 240 wall-clock seconds and reports partial results if
+possible. The simulation continues running after the report. To retrieve its
+lines from a second terminal without truncation:
+
+```sh
+docker --context default logs g1-sim 2>&1 | grep 'g1_fusion_evaluation'
+```
+
+The report compares `/g1/fusion/odometry` and `/g1/fusion/icp_odom` separately
+with `/g1/ground_truth/tracking_pose`. It interpolates ground-truth position and
+orientation to each estimate timestamp (no extrapolation, maximum 0.05 s truth
+bracket). Each estimate is aligned to ground truth using **only its first
+matched pose**, because their coordinate origins differ; no later trajectory
+fitting is performed. Rotation error is the 3D orientation angle. Translation
+error includes median, RMSE, p90, maximum and final error in metres. The moving
+subset uses truth speed of at least 0.01 m/s between consecutive matched poses,
+excluding intervals longer than 0.5 s. It is a simple motion indicator, not a
+walking classifier. Look at start/end stamps, displacement, unmatched samples,
+matched truth path length, and leading/trailing and internal gaps: a late start,
+very small displacement or large gaps can make an apparently good error misleading. ICP and EKF may have
+different timestamps and first poses, so their aggregate scores are not a
+controlled ablation comparison. GT is used only by this diagnostic, never as an
+estimator input. Reported covariance is not proof of calibrated uncertainty.
+
+Alternatively, in a running fusion container use
+`ros2 run g1_sim g1_evaluate_fusion --duration 27 --timeout 240`. Starting late
+may record only the stationary end of the test. `--max-truth-gap` adjusts the
+maximum interpolation bracket; nonpositive or nonfinite options are rejected.
+The report's `complete_duration` is false on timeout, and the evaluator exits
+with failure if it could not complete or cannot match either estimate. It does
+not verify sensor contribution, loop closure, or complete SLAM; those require
+separate controlled tests.
+
 ### Compare the live map with the known scene
 
 While the same sweep container is **still running**, wait for the completion
