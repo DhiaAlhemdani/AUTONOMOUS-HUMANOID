@@ -18,16 +18,18 @@ actuator setpoints—not safe commands for a physical robot.
 
 ## Run the G1 simulation
 
-On Ubuntu with Docker and the Compose plugin installed, from this repository:
+On Ubuntu with Docker and the Compose plugin installed, build the CPU base and
+GPU image as described in the GPU section, then run from this repository:
 
 ```sh
-docker compose build
 docker compose run --rm --name g1-sim humanoid ros2 run g1_sim g1_sim
 ```
 
-This runs headless on the CPU and requires neither NVIDIA Container Toolkit nor
-Isaac Sim. Keep the terminal open. In a **second terminal**, enter the same
-container (important: separate containers do not necessarily discover each other):
+This runs headless with CUDA physics and requires NVIDIA Container Toolkit. The
+GPU service does not silently fall back to CPU. For an explicit CPU-only run,
+use `docker compose run --rm --name g1-sim humanoid-cpu ros2 run g1_sim g1_sim`
+after `docker compose build humanoid-cpu`. Keep the terminal open. In a **second
+terminal**, enter the same container (important: separate containers do not necessarily discover each other):
 
 ```sh
 docker exec -it g1-sim /humanoid-entrypoint.sh bash
@@ -62,12 +64,8 @@ ROS domain. This basic mode does not start the simulated sensors.
 
 The viewer is optional. It displays the **same simulation** that publishes the
 ROS topics, not a separate replay. Stop any existing `g1-sim` container first.
-Rebuild the image after updating this repository; if Docker's build DNS cannot
-resolve GitHub but the host can, use the host-network build workaround:
-
-```sh
-docker build --network=host -t autonomous-humanoid:local .
-```
+Rebuild both the CPU base image and GPU image after updating the repository,
+using the commands in the GPU section below.
 
 From a terminal in your logged-in Ubuntu desktop session, run:
 
@@ -82,8 +80,9 @@ the display socket to the container; it doesn't use `xhost` or modify desktop
 access permissions. **X11 access is powerful**: only run trusted container
 images with this script, because an authorized client can interact with your
 desktop. This does not support a pure Wayland session without XWayland or a
-remote display. Software rendering is selected, so no NVIDIA Container Toolkit
-is needed; rendering may be slow.
+remote display. The default requests GPU physics and hardware rendering (the
+actual renderer depends on your graphics setup). Use `./docker/run-viewer.sh --cpu`
+for the CPU image and software rendering without NVIDIA Container Toolkit.
 
 The G1 opens in MuJoCo's window. As above, open a second terminal and use
 `docker exec -it g1-sim /humanoid-entrypoint.sh bash` to inspect topics or send
@@ -94,14 +93,15 @@ use the Compose command in the preceding section.
 
 ## Experimental NVIDIA GPU physics
 
-An opt-in CUDA backend now steps the original G1 model using MuJoCo Warp. It is
-**experimental and has not been validated on an NVIDIA GPU in the development
-environment**. The ordinary CPU image and all existing SLAM runs remain unchanged.
+The default viewer and Compose simulation use CUDA to step the original G1
+model with MuJoCo Warp. A short smoke test and viewer run succeeded on an RTX
+2060; this remains experimental and is not a validation of long trajectories or
+locomotion. The CPU image remains available for explicit CPU runs.
 It uses the GPU for physics integration; it copies state back to a CPU MuJoCo
 mirror for kinematics, sensor reconstruction, LiDAR raycasts and the existing
 viewer. CPU `mj_forward` recomputes sensor quantities, so this is not an
-all-GPU pipeline or a validated GPU IMU. Rendering requests hardware OpenGL when
-using `--gpu`, but the actual renderer depends on host graphics setup; CUDA
+all-GPU pipeline or a validated GPU IMU. Rendering requests hardware OpenGL
+by default, but the actual renderer depends on host graphics setup; CUDA
 physics does not prove GPU rendering. Performance may be slower than CPU for a
 single robot due to kernel launches and readbacks. The first run compiles CUDA
 kernels and may take minutes. The GPU commands keep compiled kernels in the
@@ -133,6 +133,13 @@ never disable integrity checks. Downloaded wheels in `gpu-wheelhouse/` are
 ignored by Git and are not added as image layers. This does not make the whole build
 necessarily offline: the CPU base image and any other dependencies are separate.
 
+The GPU image sets `G1_PHYSICS_BACKEND=warp_cuda`, the default for the ROS
+node and mapping launch. Explicit ROS parameter/launch arguments can select
+`cpu`; the Python `G1Simulation` API and CPU image retain their CPU defaults.
+`docker/run-viewer.sh` defaults to GPU, accepts `--gpu` explicitly, and uses
+`--cpu` for CPU-only or unsupported fixture modes. There is no automatic CPU
+fallback if CUDA is unavailable.
+
 The second image installs pinned MuJoCo MJX 3.3.7 and Warp 1.9.1. MJX's
 bundled MuJoCo Warp uses CUDA for physics; CPU JAX is installed as a package
 import dependency, not as the physics device. The GPU backend refuses to fall
@@ -151,14 +158,14 @@ of GPU memory, retain the output; do not assume it used the GPU. Once it passes,
 try the viewer:
 
 ```sh
-DOCKER_CONTEXT=default ./docker/run-viewer.sh --gpu
+DOCKER_CONTEXT=default ./docker/run-viewer.sh
 ```
 
 Look for `GPU_PHYSICS backend=warp_cuda device=cuda:0` in its output. You can
 also inspect `nvidia-smi` on the host. The robot still has no balance or walking
 controller and may fall. The GPU mode currently supports untethered `physics`
 only: scripted tethered SLAM, fusion ablations and the kinematic sweep stay on
-the CPU. `--gpu --mapping` is an experimental sensor-scene option with
+the CPU and require `--cpu`. `--mapping` with GPU is an experimental sensor-scene option with
 **ground-truth odometry**, not the validated sensor-driven SLAM fixture. Don't
 compare its performance or map quality to the earlier tethered tests without
 separate validation. The CPU mirror and GPU state use different numeric
@@ -183,7 +190,7 @@ For the Ubuntu Docker Engine setup described above:
 
 ```sh
 docker --context default build --network=host -t autonomous-humanoid:local .
-DOCKER_CONTEXT=default ./docker/run-viewer.sh --mapping
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --cpu --mapping
 ```
 
 The last command starts both the MuJoCo viewer and RTAB-Map. As before, a second
@@ -248,7 +255,7 @@ each time; the parent `/data` already exists):
 
 ```sh
 docker --context default build --network=host -t autonomous-humanoid:local .
-DOCKER_CONTEXT=default ./docker/run-viewer.sh --slam --slam-directory /data/slam-map-01 --map-viewer --host-ipc
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --cpu --slam --slam-directory /data/slam-map-01 --map-viewer --host-ipc
 ```
 
 `--host-ipc` is optional and reduces container isolation. The database is
@@ -273,7 +280,7 @@ process to exit normally before using the database (do not use a live map as a
 source). Run the same scene for localization, with a different new directory:
 
 ```sh
-DOCKER_CONTEXT=default ./docker/run-viewer.sh --slam --slam-directory /data/slam-loc-01 \
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --cpu --slam --slam-directory /data/slam-loc-01 \
   --localize-map /data/slam-map-01/map.db --map-viewer --host-ipc
 ```
 
@@ -320,7 +327,7 @@ are not proof of localization accuracy or continuing confidence.
 
 ```sh
 docker --context default build --network=host -t autonomous-humanoid:local .
-DOCKER_CONTEXT=default ./docker/run-viewer.sh --slam \
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --cpu --slam \
   --slam-directory /data/slam-eval-map-01 --slam-evaluate --map-viewer --host-ipc
 ```
 
@@ -346,7 +353,7 @@ change the map afterward.
 3. Start localization with a new run directory and the offset start:
 
 ```sh
-DOCKER_CONTEXT=default ./docker/run-viewer.sh --slam \
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --cpu --slam \
   --slam-directory /data/slam-eval-loc-01 --localize-map /data/slam-eval-map-01/map.db \
   --slam-start offset --slam-evaluate --map-viewer --host-ipc
 ```
@@ -399,7 +406,7 @@ perfect simulation ground-truth poses—not visual odometry or sensor fusion.
 Stop the previous container, then run:
 
 ```sh
-DOCKER_CONTEXT=default ./docker/run-viewer.sh --mapping-sweep
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --cpu --mapping-sweep
 ```
 
 Each sweep defaults to a **new** uniquely named `/data/rtabmap_sweep_*.db` in
@@ -431,7 +438,7 @@ With Docker context `default`, use the same host-network workaround if necessary
 
 ```sh
 docker --context default build --network=host -t autonomous-humanoid:local .
-DOCKER_CONTEXT=default ./docker/run-viewer.sh --mapping-sweep --map-viewer
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --cpu --mapping-sweep --map-viewer
 ```
 
 This opens both MuJoCo and RViz in the same container. In RViz the fixed frame is
@@ -451,7 +458,7 @@ If MuJoCo exits with an X11 `MIT-SHM` / `X_ShmPutImage` error, you can try
 sharing the host IPC namespace for this one container:
 
 ```sh
-DOCKER_CONTEXT=default ./docker/run-viewer.sh --mapping-sweep --map-viewer --host-ipc
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --cpu --mapping-sweep --map-viewer --host-ipc
 ```
 
 `--host-ipc` is an **opt-in troubleshooting workaround**, not the default. It
@@ -482,7 +489,7 @@ Rebuild after pulling the changes and stop any previous `g1-sim` container:
 
 ```sh
 docker --context default build --network=host -t autonomous-humanoid:local .
-DOCKER_CONTEXT=default ./docker/run-viewer.sh --mapping-sweep --map-viewer --multi-lidar --host-ipc
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --cpu --mapping-sweep --map-viewer --multi-lidar --host-ipc
 ```
 
 Omit `--host-ipc` if your desktop works without it; sharing IPC reduces container
@@ -554,7 +561,7 @@ are required), then run:
 
 ```sh
 docker --context default build --network=host -t autonomous-humanoid:local .
-DOCKER_CONTEXT=default ./docker/run-viewer.sh --mapping --map-viewer --sensor-fusion --host-ipc
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --cpu --mapping --map-viewer --sensor-fusion --host-ipc
 ```
 
 Omit `--host-ipc` if it isn't needed. The flag automatically enables both
@@ -618,7 +625,7 @@ After updating the checkout, rebuild the image and run:
 
 ```sh
 docker --context default build --network=host -t autonomous-humanoid:local .
-DOCKER_CONTEXT=default ./docker/run-viewer.sh --mapping --map-viewer --sensor-fusion --evaluate-fusion --host-ipc
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --cpu --mapping --map-viewer --sensor-fusion --evaluate-fusion --host-ipc
 ```
 
 After 27 simulation seconds, the `g1_fusion_evaluation` process prints a JSON
@@ -664,7 +671,7 @@ the previous container, update and rebuild, then run:
 
 ```sh
 docker --context default build --network=host -t autonomous-humanoid:local .
-DOCKER_CONTEXT=default ./docker/run-viewer.sh --mapping --sensor-fusion --evaluate-fusion --fusion-ablation --host-ipc
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --cpu --mapping --sensor-fusion --evaluate-fusion --fusion-ablation --host-ipc
 ```
 
 `--map-viewer` is optional; leaving it off reduces load. The MuJoCo viewer still
@@ -721,7 +728,7 @@ First run the clean-IMU control:
 
 ```sh
 docker --context default build --network=host -t autonomous-humanoid:local .
-DOCKER_CONTEXT=default ./docker/run-viewer.sh --mapping --sensor-fusion --evaluate-fusion --fusion-ablation --varied-motion --host-ipc
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --cpu --mapping --sensor-fusion --evaluate-fusion --fusion-ablation --varied-motion --host-ipc
 ```
 
 Wait until `g1_fusion_evaluation` finishes its report. **Before stopping the
@@ -734,7 +741,7 @@ docker --context default logs g1-sim 2>&1 | grep 'g1_fusion_evaluation' > fusion
 Stop the first run with Ctrl+C. Then run the same trajectory with additive noise:
 
 ```sh
-DOCKER_CONTEXT=default ./docker/run-viewer.sh --mapping --sensor-fusion --evaluate-fusion --fusion-ablation --varied-motion --imu-noise --imu-seed 17 --host-ipc
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --cpu --mapping --sensor-fusion --evaluate-fusion --fusion-ablation --varied-motion --imu-noise --imu-seed 17 --host-ipc
 ```
 
 Wait for its report and save it **before** stopping the container:

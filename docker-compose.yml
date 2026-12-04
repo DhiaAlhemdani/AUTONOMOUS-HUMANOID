@@ -1,7 +1,28 @@
 services:
   humanoid:
+    # Build the CPU base and GPU image first; see README.
+    image: autonomous-humanoid:gpu
+    stdin_open: true
+    tty: true
+    volumes:
+      - g1-warp-cache:/var/cache/g1-warp
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  humanoid-cpu:
     build:
       context: .
     image: autonomous-humanoid:local
     stdin_open: true
     tty: true
+
+volumes:
+  g1-warp-cache:
+    name: g1-warp-cache

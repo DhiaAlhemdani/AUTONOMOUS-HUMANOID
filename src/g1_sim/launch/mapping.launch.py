@@ -1,5 +1,6 @@
 """Mapping with optional experimental geometric RGB-D/LiDAR/IMU fusion."""
 
+import os
 import uuid
 from pathlib import Path
 
@@ -272,7 +273,8 @@ def _start_nodes(context):
 
 def generate_launch_description():
     return LaunchDescription([
-        DeclareLaunchArgument('physics_backend', default_value='cpu', choices=['cpu', 'warp_cuda']),
+        DeclareLaunchArgument('physics_backend', default_value=os.environ.get('G1_PHYSICS_BACKEND', 'cpu'),
+                              choices=['cpu', 'warp_cuda']),
         DeclareLaunchArgument('viewer', default_value='false', description='Show MuJoCo viewer'),
         DeclareLaunchArgument('map_viewer', default_value='false', description='Show RViz map viewer'),
         DeclareLaunchArgument('robot_visuals', default_value=LaunchConfiguration('map_viewer'),

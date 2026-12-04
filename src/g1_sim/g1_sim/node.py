@@ -28,7 +28,7 @@ class G1SimNode(Node):
         path = self.get_parameter('model_path').value
         self.declare_parameter('enable_sensors', False)
         self.declare_parameter('motion_mode', 'physics')
-        self.declare_parameter('physics_backend', 'cpu')
+        self.declare_parameter('physics_backend', os.environ.get('G1_PHYSICS_BACKEND', 'cpu'))
         self.declare_parameter('enable_multi_lidar', False)
         self.declare_parameter('sensor_fusion', False)
         self.declare_parameter('fusion_odometry', 'fused')

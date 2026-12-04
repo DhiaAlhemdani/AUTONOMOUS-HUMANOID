@@ -36,7 +36,7 @@ print(json.dumps(sys.argv[1:]))
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
     def test_default_keeps_isolated_ipc(self):
-        result = self.run_viewer('--mapping-sweep', '--map-viewer')
+        result = self.run_viewer('--cpu', '--mapping-sweep', '--map-viewer')
         self.assertEqual(result.returncode, 0, result.stderr)
         args = json.loads(result.stdout)
         self.assertNotIn('--ipc=host', args)
@@ -44,35 +44,35 @@ print(json.dumps(sys.argv[1:]))
         self.assertIn('map_viewer:=true', args)
 
     def test_slam_flags_and_isolated_run_directory(self):
-        result = self.run_viewer('--slam', '--slam-directory', '/data/run1', '--map-viewer')
+        result = self.run_viewer('--cpu', '--slam', '--slam-directory', '/data/run1', '--map-viewer')
         self.assertEqual(result.returncode, 0, result.stderr)
         args = json.loads(result.stdout)
         self.assertIn('slam.launch.py', args)
         self.assertIn('run_directory:=/data/run1', args)
         self.assertIn('odometry:=icp', args)
         self.assertIn('g1-rtabmap:/data', args)
-        result = self.run_viewer('--slam', '--slam-directory', '/data/run2', '--localize-map',
+        result = self.run_viewer('--cpu', '--slam', '--slam-directory', '/data/run2', '--localize-map',
                                  '/data/run1/map.db', '--slam-odometry', 'fused')
         self.assertEqual(result.returncode, 0, result.stderr)
         args = json.loads(result.stdout)
         self.assertIn('mode:=localization', args)
         self.assertIn('source_map:=/data/run1/map.db', args)
         self.assertIn('odometry:=fused', args)
-        result = self.run_viewer('--slam', '--slam-directory', '/data/run3', '--localize-map',
+        result = self.run_viewer('--cpu', '--slam', '--slam-directory', '/data/run3', '--localize-map',
                                  '/data/run1/map.db', '--slam-start', 'offset', '--slam-evaluate')
         self.assertEqual(result.returncode, 0, result.stderr)
         args = json.loads(result.stdout)
         self.assertIn('start:=offset', args)
         self.assertIn('evaluate:=true', args)
-        self.assertNotEqual(self.run_viewer('--slam', '--slam-directory', '/data/run4', '--slam-start', 'offset').returncode, 0)
+        self.assertNotEqual(self.run_viewer('--cpu', '--slam', '--slam-directory', '/data/run4', '--slam-start', 'offset').returncode, 0)
         for opts in [('--slam',), ('--slam', '--slam-directory', 'relative'),
                      ('--slam', '--slam-directory', '/data/a', '--sensor-fusion'),
                      ('--mapping', '--localize-map', '/data/a'),
                      ('--slam', '--slam-directory', '/data/a', '--slam-odometry', 'bad')]:
             self.assertNotEqual(self.run_viewer(*opts).returncode, 0)
 
-    def test_gpu_physics_is_explicit_and_never_used_for_tethered_modes(self):
-        result = self.run_viewer('--gpu')
+    def test_gpu_physics_is_default_and_never_used_for_tethered_modes(self):
+        result = self.run_viewer()
         self.assertEqual(result.returncode, 0, result.stderr)
         args = json.loads(result.stdout)
         self.assertIn('--gpus', args)
@@ -87,8 +87,22 @@ print(json.dumps(sys.argv[1:]))
                         ('--gpu', '--mapping', '--sensor-fusion')]:
             self.assertNotEqual(self.run_viewer(*options).returncode, 0)
 
+    def test_cpu_fallback_is_explicit_and_conflicting_flags_fail(self):
+        result = self.run_viewer('--cpu')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = json.loads(result.stdout)
+        self.assertIn('autonomous-humanoid:local', args)
+        self.assertNotIn('--gpus', args)
+        self.assertNotIn('physics_backend:=warp_cuda', args)
+        self.assertIn('LIBGL_ALWAYS_SOFTWARE=1', args)
+        for options in [('--cpu', '--gpu'), ('--gpu', '--cpu'), ('--mapping-sweep',),
+                        ('--slam', '--slam-directory', '/data/run'), ('--mapping', '--sensor-fusion')]:
+            result = self.run_viewer(*options)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('--cpu', result.stderr)
+
     def test_host_ipc_is_opt_in(self):
-        result = self.run_viewer('--host-ipc', '--mapping-sweep', '--map-viewer')
+        result = self.run_viewer('--cpu', '--host-ipc', '--mapping-sweep', '--map-viewer')
         self.assertEqual(result.returncode, 0, result.stderr)
         args = json.loads(result.stdout)
         self.assertEqual(args.count('--ipc=host'), 1)
@@ -97,12 +111,12 @@ print(json.dumps(sys.argv[1:]))
         self.assertIn('reduces container isolation', result.stderr)
 
     def test_multi_lidar_is_forwarded(self):
-        result = self.run_viewer('--mapping-sweep', '--multi-lidar')
+        result = self.run_viewer('--cpu', '--mapping-sweep', '--multi-lidar')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('multi_lidar:=true', json.loads(result.stdout))
 
     def test_fusion_uses_tethered_physics_and_enables_lidars(self):
-        result = self.run_viewer('--mapping', '--sensor-fusion')
+        result = self.run_viewer('--cpu', '--mapping', '--sensor-fusion')
         self.assertEqual(result.returncode, 0, result.stderr)
         args = json.loads(result.stdout)
         self.assertIn('multi_lidar:=true', args)
@@ -110,17 +124,17 @@ print(json.dumps(sys.argv[1:]))
         self.assertIn('motion_mode:=tethered_test', args)
 
     def test_evaluation_flag_forwarded_only_with_fusion(self):
-        result = self.run_viewer('--mapping', '--sensor-fusion', '--evaluate-fusion')
+        result = self.run_viewer('--cpu', '--mapping', '--sensor-fusion', '--evaluate-fusion')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('evaluate_fusion:=true', json.loads(result.stdout))
 
     def test_ablation_requires_fusion_and_recorder(self):
-        result = self.run_viewer('--mapping', '--sensor-fusion', '--evaluate-fusion', '--fusion-ablation')
+        result = self.run_viewer('--cpu', '--mapping', '--sensor-fusion', '--evaluate-fusion', '--fusion-ablation')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('fusion_ablation:=true', json.loads(result.stdout))
 
     def test_seeded_noise_and_varied_motion_forwarded(self):
-        result = self.run_viewer('--mapping', '--sensor-fusion', '--evaluate-fusion', '--fusion-ablation',
+        result = self.run_viewer('--cpu', '--mapping', '--sensor-fusion', '--evaluate-fusion', '--fusion-ablation',
                                  '--varied-motion', '--imu-noise', '--imu-seed', '37')
         self.assertEqual(result.returncode, 0, result.stderr)
         args = json.loads(result.stdout)

@@ -1,5 +1,6 @@
 """Execute launch construction with lightweight stubs; ROS not required."""
 import importlib.util
+import os
 from pathlib import Path
 import sys
 import types
@@ -97,6 +98,13 @@ class AblationLaunchLogicTest(unittest.TestCase):
         self.assertIn('/data/test.sqlite', recorder.kwargs['cmd'])
         with self.assertRaisesRegex(ValueError, 'fusion_recording_path'):
             self.launch._start_nodes({**context, 'fusion_ablation': 'false'})
+
+    def test_mapping_default_follows_image_environment(self):
+        for environment, expected in [({}, 'cpu'), ({'G1_PHYSICS_BACKEND': 'warp_cuda'}, 'warp_cuda')]:
+            with patch.dict(os.environ, environment, clear=True):
+                description = self.launch.generate_launch_description()
+            declaration = next(a for a in description.args[0] if a.args and a.args[0] == 'physics_backend')
+            self.assertEqual(declaration.kwargs['default_value'], expected)
 
     def test_gpu_backend_is_not_used_for_tethered_or_sweep_modes(self):
         with self.assertRaisesRegex(ValueError, 'GPU physics requires physics'):

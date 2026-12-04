@@ -7,7 +7,8 @@ set -euo pipefail
 mode=standalone
 map_viewer=false
 host_ipc=false
-gpu=false
+gpu=true
+backend_selected=
 multi_lidar=false
 sensor_fusion=false
 evaluate_fusion=false
@@ -45,7 +46,13 @@ while (($#)); do
         --slam-evaluate) slam_evaluate=true; slam_option_set=true ;;
         --map-viewer) map_viewer=true ;;
         --host-ipc) host_ipc=true ;;
-        --gpu) gpu=true ;;
+        --gpu|--cpu)
+            if [[ -n "$backend_selected" && "$backend_selected" != "$1" ]]; then
+                echo 'Choose either --gpu or --cpu, not both.' >&2
+                exit 1
+            fi
+            backend_selected="$1"
+            if [[ "$1" == --gpu ]]; then gpu=true; else gpu=false; fi ;;
         --multi-lidar) multi_lidar=true ;;
         --sensor-fusion) sensor_fusion=true; multi_lidar=true ;;
         --evaluate-fusion) evaluate_fusion=true ;;
@@ -59,7 +66,7 @@ while (($#)); do
             fi
             imu_noise_seed="$2"; noise_seed_set=true; shift ;;
         *)
-            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--slam-start origin|offset] [--slam-evaluate] [--map-viewer] [--host-ipc] [--gpu] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
+            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--slam-start origin|offset] [--slam-evaluate] [--map-viewer] [--host-ipc] [--gpu|--cpu] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
             exit 1 ;;
     esac
     shift
@@ -70,7 +77,7 @@ if [[ "$mode" == standalone && "$map_viewer" == true ]]; then
 fi
 
 if [[ "$gpu" == true && ( "$mode" == --slam || "$mode" == --mapping-sweep || "$sensor_fusion" == true ) ]]; then
-    echo '--gpu currently supports untethered physics only, not SLAM, sweeps, or tethered sensor fusion.' >&2
+    echo 'GPU physics currently supports untethered physics only, not SLAM, sweeps, or tethered sensor fusion. Use --cpu for these modes.' >&2
     exit 1
 fi
 
@@ -142,7 +149,7 @@ if [[ -z "$(xauth -f "$auth_file" list)" ]]; then
     exit 1
 fi
 
-# Software rendering avoids requiring NVIDIA Container Toolkit for this first viewer.
+# Choose the requested scenario; backend selection follows below.
 case "$mode" in
     standalone)
         command=(ros2 run g1_sim g1_sim --ros-args -p viewer:=true) ;;

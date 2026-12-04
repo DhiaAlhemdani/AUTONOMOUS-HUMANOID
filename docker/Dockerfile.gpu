@@ -2,7 +2,8 @@
 # Optional CUDA physics image; build autonomous-humanoid:local first.
 FROM autonomous-humanoid:local
 
-ENV WARP_CACHE_PATH=/var/cache/g1-warp/1.9.1
+ENV WARP_CACHE_PATH=/var/cache/g1-warp/1.9.1 \
+    G1_PHYSICS_BACKEND=warp_cuda
 
 # MJX 3.3.7 bundles the MuJoCo Warp implementation. The CPU JAX wheel is an
 # import dependency; Warp itself runs the physics kernels on the CUDA device.
