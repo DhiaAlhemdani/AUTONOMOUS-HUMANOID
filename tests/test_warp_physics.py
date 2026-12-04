@@ -1,0 +1,112 @@
+"""Backend policy tests; optional real CUDA smoke requires GPU image."""
+import os
+from contextlib import nullcontext
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+from g1_sim.warp_physics import WarpPhysics
+
+
+class Array:
+    def __init__(self, values):
+        self.values = np.asarray(values)
+    def assign(self, values):
+        self.values = np.asarray(values).copy()
+    def numpy(self):
+        return self.values
+
+
+class FakeStepper:
+    def step(self, model, data):
+        data.time.values[0] += .002
+        data.qpos.values[0, 0] += .1
+
+
+def fake_backend():
+    b = WarpPhysics.__new__(WarpPhysics)
+    b.host = SimpleNamespace(ctrl=np.array([.75]), qpos=np.zeros(2), qvel=np.zeros(2), time=0.)
+    b.wp = SimpleNamespace(ScopedDevice=lambda device: nullcontext())
+    b.mjw = FakeStepper()
+    b.model, b.device, b.gpu_model = object(), 'fake', object()
+    b.gpu_data = SimpleNamespace(ctrl=Array([[0.]]), time=Array([0.]), qpos=Array([[0., 0.]]),
+                                 qvel=Array([[0., 0.]]), ncollision=Array([0]), nacon=Array([0]), nefc=Array([0]))
+    return b
+
+
+class WarpBackendLogicTest(unittest.TestCase):
+    def test_step_mirrors_state_and_control(self):
+        b = fake_backend()
+        with patch('g1_sim.warp_physics.mujoco.mj_forward') as forward:
+            b.step(5)
+        self.assertAlmostEqual(b.host.time, .01)
+        self.assertAlmostEqual(b.host.qpos[0], .5)
+        self.assertEqual(b.gpu_data.ctrl.values.tolist(), [[.75]])
+        forward.assert_called_once_with(b.model, b.host)
+
+    def test_buffers_and_nonfinite_state_fail_closed(self):
+        for name, maximum in [('ncollision', WarpPhysics.CONTACT_CAPACITY),
+                              ('nacon', WarpPhysics.CONTACT_CAPACITY),
+                              ('nefc', WarpPhysics.CONSTRAINT_CAPACITY)]:
+            b = fake_backend()
+            getattr(b.gpu_data, name).values[0] = maximum
+            with patch('g1_sim.warp_physics.mujoco.mj_forward') as forward:
+                with self.assertRaisesRegex(RuntimeError, 'capacity'):
+                    b.step(1)
+                forward.assert_not_called()
+        b = fake_backend()
+        b.gpu_data.qvel.values[0, 1] = np.nan
+        with self.assertRaisesRegex(RuntimeError, 'non-finite'):
+            b.step(1)
+        with self.assertRaises(ValueError):
+            b.step(0)
+
+    def test_requested_gpu_never_falls_back_to_cpu(self):
+        import sys
+        from types import ModuleType
+        warp = ModuleType('warp')
+        warp.init = lambda: None
+        warp.get_cuda_devices = lambda: []
+        third_party = ModuleType('mujoco.mjx.third_party')
+        third_party.mujoco_warp = object()
+        with patch.dict(sys.modules, {'warp': warp, 'mujoco.mjx.third_party': third_party}):
+            with self.assertRaisesRegex(RuntimeError, 'no CUDA device'):
+                WarpPhysics(object(), object())
+
+
+@unittest.skipUnless(os.environ.get('G1_TEST_GPU') == '1', 'Requires CUDA and optional GPU image')
+class WarpCudaIntegrationTest(unittest.TestCase):
+    def test_real_cuda_step_and_command(self):
+        from g1_sim.simulation import G1Simulation
+        path = os.environ.get('G1_MODEL_PATH', '/opt/humanoid/models/unitree_g1/scene.xml')
+        sim = G1Simulation(path, physics_backend='warp_cuda')
+        self.assertTrue(sim.warp_physics.device.is_cuda)
+        before = sim.data.qpos.copy()
+        sim.set_positions(['left_elbow_joint'], [.8])
+        sim.step(5)
+        self.assertAlmostEqual(sim.data.time, .01, places=6)
+        self.assertTrue(np.isfinite(sim.data.qpos).all())
+        self.assertTrue(np.isfinite(sim.data.qvel).all())
+        self.assertGreater(np.linalg.norm(sim.data.qpos - before), 0.)
+        self.assertAlmostEqual(float(sim.warp_physics.gpu_data.ctrl.numpy()[0, sim.actuator_indices['left_elbow_joint']]), .8, places=5)
+        print('GPU PHYSICS VERIFIED DEVICE:', sim.warp_physics.device_name, sim.warp_physics.description, flush=True)
+
+
+@unittest.skipUnless(os.environ.get('G1_TEST_WARP_CPU') == '1', 'Optional Warp CPU compatibility probe')
+class WarpCpuCompatibilityTest(unittest.TestCase):
+    def test_original_g1_short_step_against_native_mujoco(self):
+        from g1_sim.simulation import G1Simulation
+        path = os.environ.get('G1_MODEL_PATH', '/opt/humanoid/models/unitree_g1/scene.xml')
+        native, mirror = G1Simulation(path), G1Simulation(path)
+        # The test-only internal hook uses Warp CPU solely for compatibility
+        # checking; the public warp_cuda backend never falls back to CPU.
+        mirror.warp_physics = WarpPhysics(mirror.model, mirror.data, _test_device='cpu')
+        native.set_positions(['left_elbow_joint'], [.8])
+        mirror.set_positions(['left_elbow_joint'], [.8])
+        native.step(5)
+        mirror.step(5)
+        np.testing.assert_allclose(mirror.data.qpos, native.data.qpos, atol=1e-3, rtol=1e-3)
+        self.assertTrue(np.isfinite(mirror.data.qvel).all())
+        self.assertAlmostEqual(mirror.data.time, native.data.time, places=6)

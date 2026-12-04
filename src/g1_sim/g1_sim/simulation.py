@@ -15,7 +15,12 @@ class G1Simulation:
     SWEEP_DISTANCE = 1.2  # metres in world +X
 
     def __init__(self, model_path, *, with_sensors=False, motion_mode='physics', with_lidar=False,
-                 fixture_profile='straight', slam_landmarks=False, slam_start='origin'):
+                 fixture_profile='straight', slam_landmarks=False, slam_start='origin', physics_backend='cpu'):
+        if physics_backend not in ('cpu', 'warp_cuda'):
+            raise ValueError('Unknown physics backend')
+        if physics_backend == 'warp_cuda' and motion_mode != 'physics':
+            raise ValueError('GPU physics currently supports physics mode only')
+        self.physics_backend = physics_backend
         if motion_mode not in ('physics', 'kinematic_sweep', 'tethered_test'):
             raise ValueError(f'Unknown simulation motion_mode: {motion_mode}')
         if fixture_profile not in ('straight', 'varied', 'loop'):
@@ -110,6 +115,11 @@ class G1Simulation:
             for actuator, qpos in zip(range(self.model.nu), self.qpos_indices):
                 self.data.ctrl[actuator] = self.data.qpos[qpos]
 
+        self.warp_physics = None
+        if self.physics_backend == 'warp_cuda':
+            from .warp_physics import WarpPhysics
+            self.warp_physics = WarpPhysics(self.model, self.data)
+
     def set_positions(self, names, positions):
         """Atomically update a nonempty subset of position targets in radians.
 
@@ -139,6 +149,9 @@ class G1Simulation:
             self.data.ctrl[actuator] = value
 
     def step(self, steps=1):
+        if self.warp_physics is not None:
+            self.warp_physics.step(steps)
+            return
         if self.motion_mode in ('physics', 'tethered_test'):
             for _ in range(steps):
                 if self.motion_mode == 'tethered_test':

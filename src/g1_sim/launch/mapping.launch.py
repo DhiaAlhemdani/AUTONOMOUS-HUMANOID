@@ -16,6 +16,9 @@ from launch_ros.substitutions import FindPackageShare
 
 def _start_nodes(context):
     motion = LaunchConfiguration('motion_mode').perform(context)
+    physics_backend = LaunchConfiguration('physics_backend').perform(context)
+    if physics_backend not in ('cpu', 'warp_cuda') or (physics_backend == 'warp_cuda' and motion != 'physics'):
+        raise ValueError('GPU physics requires physics motion mode')
     lidar = LaunchConfiguration('multi_lidar').perform(context).lower() in ('true', '1')
     fusion = LaunchConfiguration('sensor_fusion').perform(context).lower() in ('true', '1')
     fusion_odometry = LaunchConfiguration('fusion_odometry').perform(context)
@@ -87,7 +90,7 @@ def _start_nodes(context):
     simulator = Node(
         package='g1_sim', executable='g1_sim', name='g1_sim', output='screen',
         parameters=[{'viewer': ParameterValue(LaunchConfiguration('viewer'), value_type=bool),
-                     'enable_sensors': True, 'motion_mode': motion, 'use_sim_time': False,
+                     'enable_sensors': True, 'motion_mode': motion, 'physics_backend': physics_backend, 'use_sim_time': False,
                      'enable_multi_lidar': lidar, 'sensor_fusion': fusion, 'fusion_ablation': ablation,
                      'fusion_odometry': fusion_odometry, 'slam_landmarks': slam_mode != 'off', 'slam_start': slam_start,
                      'experiment_startup_barrier': ablation, 'experiment_recording': bool(recording_path),
@@ -269,6 +272,7 @@ def _start_nodes(context):
 
 def generate_launch_description():
     return LaunchDescription([
+        DeclareLaunchArgument('physics_backend', default_value='cpu', choices=['cpu', 'warp_cuda']),
         DeclareLaunchArgument('viewer', default_value='false', description='Show MuJoCo viewer'),
         DeclareLaunchArgument('map_viewer', default_value='false', description='Show RViz map viewer'),
         DeclareLaunchArgument('robot_visuals', default_value=LaunchConfiguration('map_viewer'),

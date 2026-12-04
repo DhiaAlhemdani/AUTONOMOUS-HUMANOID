@@ -42,7 +42,7 @@ class AblationLaunchLogicTest(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('test_mapping_launch_module', path)
         self.launch = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.launch)
-        self.context = {'motion_mode': 'tethered_test', 'multi_lidar': 'true',
+        self.context = {'motion_mode': 'tethered_test', 'physics_backend': 'cpu', 'multi_lidar': 'true',
                         'sensor_fusion': 'true', 'evaluate_fusion': 'true',
                         'fusion_ablation': 'true', 'fixture_profile': 'straight',
                         'imu_noise_profile': 'none', 'imu_noise_seed': '17', 'database_path': '',
@@ -97,6 +97,16 @@ class AblationLaunchLogicTest(unittest.TestCase):
         self.assertIn('/data/test.sqlite', recorder.kwargs['cmd'])
         with self.assertRaisesRegex(ValueError, 'fusion_recording_path'):
             self.launch._start_nodes({**context, 'fusion_ablation': 'false'})
+
+    def test_gpu_backend_is_not_used_for_tethered_or_sweep_modes(self):
+        with self.assertRaisesRegex(ValueError, 'GPU physics requires physics'):
+            self.launch._start_nodes({**self.context, 'physics_backend': 'warp_cuda'})
+        context = {**self.context, 'motion_mode': 'physics', 'fusion_ablation': 'false',
+                   'evaluate_fusion': 'false', 'sensor_fusion': 'false', 'multi_lidar': 'false',
+                   'physics_backend': 'warp_cuda'}
+        actions = self.launch._start_nodes(context)
+        sim = next(a for a in actions if a.kwargs.get('name') == 'g1_sim')
+        self.assertEqual(sim.kwargs['parameters'][0]['physics_backend'], 'warp_cuda')
 
     def test_slam_wrapper_disables_truth_based_robot_markers(self):
         path = Path(__file__).resolve().parent.parent / 'src/g1_sim/launch/slam.launch.py'

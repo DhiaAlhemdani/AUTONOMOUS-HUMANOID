@@ -92,6 +92,67 @@ stop it with Ctrl+C in the first terminal. To run without a viewer, continue to
 use the Compose command in the preceding section.
 
 
+## Experimental NVIDIA GPU physics
+
+An opt-in CUDA backend now steps the original G1 model using MuJoCo Warp. It is
+**experimental and has not been validated on an NVIDIA GPU in the development
+environment**. The ordinary CPU image and all existing SLAM runs remain unchanged.
+It uses the GPU for physics integration; it copies state back to a CPU MuJoCo
+mirror for kinematics, sensor reconstruction, LiDAR raycasts and the existing
+viewer. CPU `mj_forward` recomputes sensor quantities, so this is not an
+all-GPU pipeline or a validated GPU IMU. Rendering requests hardware OpenGL when
+using `--gpu`, but the actual renderer depends on host graphics setup; CUDA
+physics does not prove GPU rendering. Performance may be slower than CPU for a
+single robot due to kernel launches and readbacks. The first run compiles CUDA
+kernels and may take minutes. The GPU commands keep compiled kernels in the
+`g1-warp-cache` Docker volume, separate from maps. The GPU backend has not been validated for walking,
+long trajectories, contact equivalence, or real-time use.
+
+Prerequisites are an NVIDIA driver, a CUDA-capable GPU and NVIDIA Container
+Toolkit configured for Docker `--gpus`. The toolkit/runtime must actually pass
+through the GPU; a listed runtime alone doesn't prove it works. Build the
+normal image first, then a **separate** GPU image:
+
+```sh
+docker --context default build --network=host -t autonomous-humanoid:local .
+docker --context default build --network=host -f docker/Dockerfile.gpu -t autonomous-humanoid:gpu .
+```
+
+The second image installs pinned MuJoCo MJX 3.3.7 and Warp 1.9.1. MJX's
+bundled MuJoCo Warp uses CUDA for physics; CPU JAX is installed as a package
+import dependency, not as the physics device. The GPU backend refuses to fall
+back to CPU when CUDA is unavailable. Run this headless smoke test first:
+
+```sh
+docker --context default run --rm --gpus all -v g1-warp-cache:/var/cache/g1-warp \
+  -e NVIDIA_DRIVER_CAPABILITIES=compute,utility -e G1_TEST_GPU=1 \
+  autonomous-humanoid:gpu python3 -m unittest discover -s /workspace/tests -p test_warp_physics.py -v
+```
+
+The test checks a CUDA device, G1 stepping and a joint command; a passing result
+is not proof of walking stability or long-term physical equivalence. It prints
+`GPU PHYSICS VERIFIED DEVICE: cuda:0` and the GPU name. If it fails or runs out
+of GPU memory, retain the output; do not assume it used the GPU. Once it passes,
+try the viewer:
+
+```sh
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --gpu
+```
+
+Look for `GPU_PHYSICS backend=warp_cuda device=cuda:0` in its output. You can
+also inspect `nvidia-smi` on the host. The robot still has no balance or walking
+controller and may fall. The GPU mode currently supports untethered `physics`
+only: scripted tethered SLAM, fusion ablations and the kinematic sweep stay on
+the CPU. `--gpu --mapping` is an experimental sensor-scene option with
+**ground-truth odometry**, not the validated sensor-driven SLAM fixture. Don't
+compare its performance or map quality to the earlier tethered tests without
+separate validation. The CPU mirror and GPU state use different numeric
+precision; results need not be bitwise identical. Joint position targets are sent
+to the GPU, but viewer-applied perturbation forces and edits to the CPU mirror
+are not synchronized back to it. Collision/constraint capacity
+checks stop the run if a fixed buffer fills, but are not a safety guarantee.
+
+
 ## RGB-D, IMU and initial mapping
 
 The optional mapping mode enables a torso-mounted simulated camera and IMU,

@@ -33,6 +33,13 @@ class G1SimulationTest(unittest.TestCase):
         before[idx] = 0.8
         np.testing.assert_array_equal(self.sim.data.ctrl, before)
 
+    def test_gpu_backend_rejects_incompatible_modes_before_initializing_cuda(self):
+        for mode in ('kinematic_sweep', 'tethered_test'):
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, 'GPU physics'):
+                G1Simulation(MODEL_PATH, motion_mode=mode, physics_backend='warp_cuda')
+        with self.assertRaisesRegex(ValueError, 'Unknown physics backend'):
+            G1Simulation(MODEL_PATH, physics_backend='unknown')
+
     def test_bad_messages_are_atomic(self):
         original = self.sim.data.ctrl.copy()
         for names, values in [

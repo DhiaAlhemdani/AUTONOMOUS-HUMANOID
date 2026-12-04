@@ -71,6 +71,22 @@ print(json.dumps(sys.argv[1:]))
                      ('--slam', '--slam-directory', '/data/a', '--slam-odometry', 'bad')]:
             self.assertNotEqual(self.run_viewer(*opts).returncode, 0)
 
+    def test_gpu_physics_is_explicit_and_never_used_for_tethered_modes(self):
+        result = self.run_viewer('--gpu')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = json.loads(result.stdout)
+        self.assertIn('--gpus', args)
+        self.assertIn('autonomous-humanoid:gpu', args)
+        self.assertIn('g1-warp-cache:/var/cache/g1-warp', args)
+        self.assertIn('physics_backend:=warp_cuda', args)
+        self.assertIn('LIBGL_ALWAYS_SOFTWARE=0', args)
+        result = self.run_viewer('--gpu', '--mapping')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('physics_backend:=warp_cuda', json.loads(result.stdout))
+        for options in [('--gpu', '--mapping-sweep'), ('--gpu', '--slam', '--slam-directory', '/data/run'),
+                        ('--gpu', '--mapping', '--sensor-fusion')]:
+            self.assertNotEqual(self.run_viewer(*options).returncode, 0)
+
     def test_host_ipc_is_opt_in(self):
         result = self.run_viewer('--host-ipc', '--mapping-sweep', '--map-viewer')
         self.assertEqual(result.returncode, 0, result.stderr)

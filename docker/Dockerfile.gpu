@@ -1,0 +1,11 @@
+# Optional CUDA physics image; build autonomous-humanoid:local first.
+FROM autonomous-humanoid:local
+
+ENV WARP_CACHE_PATH=/var/cache/g1-warp/1.9.1
+
+# MJX 3.3.7 bundles the MuJoCo Warp implementation. The CPU JAX wheel is an
+# import dependency; Warp itself runs the physics kernels on the CUDA device.
+# Keep this separate from the working CPU image and existing requirements.
+RUN python3 -m pip install --break-system-packages \
+    'numpy>=1.26,<2' 'jax==0.5.3' 'jaxlib==0.5.3' \
+    'mujoco-mjx==3.3.7' 'warp-lang==1.9.1'

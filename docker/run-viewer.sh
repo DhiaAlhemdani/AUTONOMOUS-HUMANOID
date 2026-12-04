@@ -7,6 +7,7 @@ set -euo pipefail
 mode=standalone
 map_viewer=false
 host_ipc=false
+gpu=false
 multi_lidar=false
 sensor_fusion=false
 evaluate_fusion=false
@@ -44,6 +45,7 @@ while (($#)); do
         --slam-evaluate) slam_evaluate=true; slam_option_set=true ;;
         --map-viewer) map_viewer=true ;;
         --host-ipc) host_ipc=true ;;
+        --gpu) gpu=true ;;
         --multi-lidar) multi_lidar=true ;;
         --sensor-fusion) sensor_fusion=true; multi_lidar=true ;;
         --evaluate-fusion) evaluate_fusion=true ;;
@@ -57,13 +59,18 @@ while (($#)); do
             fi
             imu_noise_seed="$2"; noise_seed_set=true; shift ;;
         *)
-            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--slam-start origin|offset] [--slam-evaluate] [--map-viewer] [--host-ipc] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
+            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--slam-start origin|offset] [--slam-evaluate] [--map-viewer] [--host-ipc] [--gpu] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
             exit 1 ;;
     esac
     shift
 done
 if [[ "$mode" == standalone && "$map_viewer" == true ]]; then
     echo '--map-viewer requires --mapping, --mapping-sweep or --slam.' >&2
+    exit 1
+fi
+
+if [[ "$gpu" == true && ( "$mode" == --slam || "$mode" == --mapping-sweep || "$sensor_fusion" == true ) ]]; then
+    echo '--gpu currently supports untethered physics only, not SLAM, sweeps, or tethered sensor fusion.' >&2
     exit 1
 fi
 
@@ -164,15 +171,29 @@ fi
 if [[ "$map_viewer" == true ]]; then
     command+=(map_viewer:=true)
 fi
+image=autonomous-humanoid:local
+gpu_options=()
+render_software=1
+if [[ "$gpu" == true ]]; then
+    image=autonomous-humanoid:gpu
+    gpu_options+=(--gpus all -e NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics,display
+                  -v g1-warp-cache:/var/cache/g1-warp)
+    render_software=0
+    if [[ "$mode" == standalone ]]; then
+        command+=(-p physics_backend:=warp_cuda)
+    else
+        command+=(physics_backend:=warp_cuda)
+    fi
+fi
 ipc_options=()
 if [[ "$host_ipc" == true ]]; then
     echo 'Warning: sharing the host IPC namespace reduces container isolation.' >&2
     ipc_options+=(--ipc=host)
 fi
 
-docker run --rm -it --name g1-sim "${ipc_options[@]}" \
-    -e DISPLAY -e XAUTHORITY=/tmp/.g1-Xauthority -e LIBGL_ALWAYS_SOFTWARE=1 \
+docker run --rm -it --name g1-sim "${ipc_options[@]}" "${gpu_options[@]}" \
+    -e DISPLAY -e XAUTHORITY=/tmp/.g1-Xauthority -e LIBGL_ALWAYS_SOFTWARE="$render_software" \
     -v /tmp/.X11-unix:/tmp/.X11-unix:ro \
     -v "$auth_file:/tmp/.g1-Xauthority:ro" \
     -v g1-rtabmap:/data \
-    autonomous-humanoid:local "${command[@]}"
+    "$image" "${command[@]}"

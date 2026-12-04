@@ -28,6 +28,7 @@ class G1SimNode(Node):
         path = self.get_parameter('model_path').value
         self.declare_parameter('enable_sensors', False)
         self.declare_parameter('motion_mode', 'physics')
+        self.declare_parameter('physics_backend', 'cpu')
         self.declare_parameter('enable_multi_lidar', False)
         self.declare_parameter('sensor_fusion', False)
         self.declare_parameter('fusion_odometry', 'fused')
@@ -68,7 +69,13 @@ class G1SimNode(Node):
         self.sim = G1Simulation(path, with_sensors=self.sensors_enabled, motion_mode=motion_mode,
                                 with_lidar=self.lidar_enabled, fixture_profile=self.fixture_profile,
                                 slam_landmarks=self.get_parameter('slam_landmarks').value,
-                                slam_start=self.get_parameter('slam_start').value)
+                                slam_start=self.get_parameter('slam_start').value,
+                                physics_backend=self.get_parameter('physics_backend').value)
+        if self.sim.warp_physics is not None:
+            gpu = self.sim.warp_physics
+            self.get_logger().info(f'GPU_PHYSICS backend=warp_cuda device={gpu.device_name} name={gpu.description}; sensor mirror=cpu')
+        else:
+            self.get_logger().info('PHYSICS backend=cpu')
         self.lidars = None
         if self.lidar_enabled:
             from .lidar import MultiLidar
@@ -119,6 +126,7 @@ class G1SimNode(Node):
                 config = {'motion_mode': motion_mode, 'fixture_profile': self.fixture_profile,
                           'slam_landmarks': self.get_parameter('slam_landmarks').value,
                           'slam_start': self.get_parameter('slam_start').value,
+                          'physics_backend': self.sim.physics_backend,
                           'imu_noise_profile': self.imu_noise.profile, 'imu_noise_seed': self.imu_noise.seed,
                           'gyro_noise_std_rad_s': self.imu_noise.gyro_sigma,
                           'accel_noise_std_m_s2': self.imu_noise.accel_sigma,
