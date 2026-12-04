@@ -9,3 +9,5 @@ install
 log
 # Only completed wheels are useful to the builder; partials may be large.
 wheelhouse/*.part
+
+gpu-wheelhouse/*.part

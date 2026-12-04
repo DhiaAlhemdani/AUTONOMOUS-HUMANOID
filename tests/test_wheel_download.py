@@ -4,6 +4,8 @@ import contextlib
 import hashlib
 import http.client
 import io
+import os
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -108,9 +110,67 @@ class FetchWheelTest(unittest.TestCase):
             self.assertEqual(fetch_wheels.main(), 0)
         self.assertEqual(download.call_count, 2)
 
+    def test_gpu_group_fetches_each_gpu_wheel_only_once(self):
+        with patch.object(sys, 'argv', ['fetch_wheels.py', 'gpu', 'jaxlib']), patch('fetch_wheels.fetch') as download:
+            self.assertEqual(fetch_wheels.main(), 0)
+        self.assertEqual(download.call_count, len(fetch_wheels.GPU_WHEELS))
+        self.assertTrue(all(call.args[1].parent == fetch_wheels.GPU_WHEELHOUSE for call in download.call_args_list))
+
+    def test_individual_gpu_wheel_leaves_cpu_defaults_alone(self):
+        with patch.object(sys, 'argv', ['fetch_wheels.py', 'warp-lang']), patch('fetch_wheels.fetch') as download:
+            self.assertEqual(fetch_wheels.main(), 0)
+        self.assertEqual(download.call_count, 1)
+        self.assertEqual(download.call_args.args[1].name, fetch_wheels.GPU_WHEELS['warp-lang'][0])
+
+    def test_gpu_manifest_contains_exact_wheel_names(self):
+        manifest = fetch_wheels.read_manifest(fetch_wheels.GPU_WHEELHOUSE / 'SHA256SUMS')
+        self.assertEqual(set(manifest), {item[0] for item in fetch_wheels.GPU_WHEELS.values()})
+        self.assertTrue(set(manifest).isdisjoint(fetch_wheels.read_manifest(fetch_wheels.WHEELHOUSE / 'SHA256SUMS')))
+
     def test_manifest_contains_exact_wheel_names(self):
         manifest = fetch_wheels.read_manifest(fetch_wheels.WHEELHOUSE / 'SHA256SUMS')
         self.assertEqual(set(manifest), {item[0] for item in fetch_wheels.WHEELS.values()})
+
+
+class GpuDockerWheelTest(unittest.TestCase):
+    """Exercise the actual Docker RUN shell, replacing pip with a recorder."""
+
+    def run_install(self, bad=False):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            wheelhouse = root / 'wheelhouse'
+            wheelhouse.mkdir()
+            wheel = wheelhouse / 'recognized.whl'
+            wheel.write_bytes(b'bad' if bad else b'good')
+            (wheelhouse / 'unrecognized.whl').write_bytes(b'not verified')
+            digest = hashlib.sha256(b'good').hexdigest()
+            (wheelhouse / 'SHA256SUMS').write_text(
+                f'{digest}  recognized.whl\n{digest}  missing.whl\n')
+            pip = root / 'python3'
+            pip.write_text("#!/bin/sh\necho \"$*\" >> \"$PIP_LOG\"\n")
+            pip.chmod(0o755)
+            dockerfile = (fetch_wheels.ROOT / 'docker/Dockerfile.gpu').read_text()
+            command = dockerfile.split('RUN --mount=', 1)[1].split('\n', 1)[1]
+            command = command.replace('/tmp/gpu-wheelhouse', str(wheelhouse))
+            env = dict(os.environ, PATH=f'{root}:' + os.environ['PATH'], PIP_LOG=str(root / 'pip.log'))
+            result = subprocess.run(['/bin/sh', '-c', command], env=env, capture_output=True, text=True)
+            log = (root / 'pip.log').read_text() if (root / 'pip.log').exists() else ''
+            return result, log
+
+    def test_valid_recognized_wheel_is_installed_and_unlisted_is_ignored(self):
+        result, log = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('--no-deps', log)
+        self.assertIn('recognized.whl', log)
+        self.assertNotIn('unrecognized.whl', log)
+        self.assertNotIn('missing.whl', log)
+        self.assertIn('jaxlib==0.5.3', log)
+        self.assertIn('warp-lang==1.9.1', log)
+
+    def test_corrupt_recognized_wheel_aborts_before_pip(self):
+        result, log = self.run_install(bad=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(log, '')
 
 
 if __name__ == '__main__':

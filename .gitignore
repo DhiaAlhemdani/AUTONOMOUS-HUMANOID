@@ -10,3 +10,7 @@ __pycache__/
 # Optional verified local package downloads (never commit wheels or partials)
 /wheelhouse/*.whl
 /wheelhouse/*.part
+
+# Optional GPU wheel downloads
+/gpu-wheelhouse/*.whl
+/gpu-wheelhouse/*.part

@@ -118,6 +118,21 @@ docker --context default build --network=host -t autonomous-humanoid:local .
 docker --context default build --network=host -f docker/Dockerfile.gpu -t autonomous-humanoid:gpu .
 ```
 
+If large downloads are interrupted during the GPU build, prefetch the pinned
+Python 3.12/x86-64 GPU wheels on the host, then rerun only the GPU build:
+
+```sh
+python3 scripts/fetch_wheels.py gpu
+docker --context default build --network=host -f docker/Dockerfile.gpu -t autonomous-humanoid:gpu .
+```
+
+If the helper exhausts its retries, run it again: it resumes `.part` files and
+reuses complete wheels. It checks byte counts and SHA-256 before promoting a
+wheel; the GPU build checks the SHA-256 again. A mismatch stops the process;
+never disable integrity checks. Downloaded wheels in `gpu-wheelhouse/` are
+ignored by Git and are not added as image layers. This does not make the whole build
+necessarily offline: the CPU base image and any other dependencies are separate.
+
 The second image installs pinned MuJoCo MJX 3.3.7 and Warp 1.9.1. MJX's
 bundled MuJoCo Warp uses CUDA for physics; CPU JAX is installed as a package
 import dependency, not as the physics device. The GPU backend refuses to fall
@@ -969,6 +984,9 @@ host networking, or GPU access by default.
 
 
 ## Troubleshooting interrupted package downloads
+
+For the optional GPU image, use `python3 scripts/fetch_wheels.py gpu` as
+described in the GPU section above.
 
 If your network drops large downloads during `docker build`, you can prefetch the
 pinned x86-64 / Python 3.12 ONNX Runtime and MuJoCo wheels on the host:

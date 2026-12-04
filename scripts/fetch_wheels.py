@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Resume and verify pinned x86-64 Python 3.12 wheels for Docker builds.
 
-Uses only the Python standard library. The wheelhouse is optional; Docker still
-fetches other dependencies normally and verifies them using pip's checks.
+Uses only the Python standard library. CPU and GPU wheelhouses are optional;
+Docker verifies available files before use and can fetch missing dependencies.
 """
 
 import argparse
@@ -17,6 +17,7 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent.parent
 WHEELHOUSE = ROOT / 'wheelhouse'
+GPU_WHEELHOUSE = ROOT / 'gpu-wheelhouse'
 WHEELS = {
     'onnxruntime': (
         'onnxruntime-1.20.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl',
@@ -34,6 +35,25 @@ WHEELS = {
     ),
 }
 
+
+GPU_WHEELS = {
+    'jax': ('jax-0.5.3-py3-none-any.whl',
+        'https://files.pythonhosted.org/packages/86/bb/fdc6513a9aada13fd21e9860e2adee5f6eea2b4f0a145b219288875acb26/jax-0.5.3-py3-none-any.whl', 2406371),
+    'jaxlib': ('jaxlib-0.5.3-cp312-cp312-manylinux2014_x86_64.whl',
+        'https://files.pythonhosted.org/packages/3e/03/bace4acec295febca9329b3d2dd927b8ac74841e620e0d675f76109b805b/jaxlib-0.5.3-cp312-cp312-manylinux2014_x86_64.whl', 105132789),
+    'mujoco-mjx': ('mujoco_mjx-3.3.7-py3-none-any.whl',
+        'https://files.pythonhosted.org/packages/e0/32/2aad9e9107fcc6dd6cc503e74ad78e2a6ed74a55cbc2498b3a5eac9104f0/mujoco_mjx-3.3.7-py3-none-any.whl', 6959457),
+    'warp-lang': ('warp_lang-1.9.1-py3-none-manylinux_2_28_x86_64.whl',
+        'https://files.pythonhosted.org/packages/a8/35/bde91ead2c8e6f9f3a1c0faaac85724b6d6411ce2c6743ffe2b94e94b6bc/warp_lang-1.9.1-py3-none-manylinux_2_28_x86_64.whl', 132023480),
+    'scipy': ('scipy-1.17.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl',
+        'https://files.pythonhosted.org/packages/01/8e/1e35281b8ab6d5d72ebe9911edcdffa3f36b04ed9d51dec6dd140396e220/scipy-1.17.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl', 35235890),
+    'ml-dtypes': ('ml_dtypes-0.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl',
+        'https://files.pythonhosted.org/packages/3a/cb/28ce52eb94390dda42599c98ea0204d74799e4d8047a0eb559b6fd648056/ml_dtypes-0.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl', 5009002),
+    'trimesh': ('trimesh-5.2.2-py3-none-any.whl',
+        'https://files.pythonhosted.org/packages/65/6a/b762dba087a749a45db73b0dde30c00661f9181dbe3ca4cba1cab28fcdae/trimesh-5.2.2-py3-none-any.whl', 755355),
+    'opt-einsum': ('opt_einsum-3.4.0-py3-none-any.whl',
+        'https://files.pythonhosted.org/packages/23/cd/066e86230ae37ed0be70aae89aabf03ca8d9f39c8aea0dec8029455b5540/opt_einsum-3.4.0-py3-none-any.whl', 71932),
+}
 
 def read_manifest(path):
     hashes = {}
@@ -123,16 +143,23 @@ def fetch(url, destination, expected_size, expected_hash, *, attempts=8):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('packages', nargs='*', metavar='PACKAGE',
-                        help='Packages to fetch: onnxruntime, mujoco (default: both)')
+                        help='Packages: onnxruntime, mujoco, gpu (all GPU wheels), or individual GPU package names; default: the two CPU wheels')
     args = parser.parse_args()
-    invalid = [name for name in args.packages if name not in WHEELS]
+    invalid = [name for name in args.packages if name not in WHEELS and name not in GPU_WHEELS and name != 'gpu']
     if invalid:
         parser.error('unknown package(s): ' + ', '.join(invalid))
     try:
-        hashes = read_manifest(WHEELHOUSE / 'SHA256SUMS')
-        for name in args.packages or list(WHEELS):
-            filename, url, size = WHEELS[name]
-            fetch(url, WHEELHOUSE / filename, size, hashes[filename])
+        requested = args.packages or list(WHEELS)
+        names = []
+        for name in requested:
+            names.extend(GPU_WHEELS if name == 'gpu' else [name])
+        # De-duplicate while preserving the order requested by the caller.
+        for name in dict.fromkeys(names):
+            is_gpu = name in GPU_WHEELS
+            directory = GPU_WHEELHOUSE if is_gpu else WHEELHOUSE
+            filename, url, size = (GPU_WHEELS if is_gpu else WHEELS)[name]
+            hashes = read_manifest(directory / 'SHA256SUMS')
+            fetch(url, directory / filename, size, hashes[filename])
     except (KeyError, ValueError, RuntimeError) as exc:
         print(f'Error: {exc}', file=sys.stderr)
         return 1

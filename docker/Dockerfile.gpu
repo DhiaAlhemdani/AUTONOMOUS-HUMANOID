@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # Optional CUDA physics image; build autonomous-humanoid:local first.
 FROM autonomous-humanoid:local
 
@@ -5,7 +6,17 @@ ENV WARP_CACHE_PATH=/var/cache/g1-warp/1.9.1
 
 # MJX 3.3.7 bundles the MuJoCo Warp implementation. The CPU JAX wheel is an
 # import dependency; Warp itself runs the physics kernels on the CUDA device.
-# Keep this separate from the working CPU image and existing requirements.
-RUN python3 -m pip install --break-system-packages \
-    'numpy>=1.26,<2' 'jax==0.5.3' 'jaxlib==0.5.3' \
-    'mujoco-mjx==3.3.7' 'warp-lang==1.9.1'
+# The bind mount avoids putting the host wheelhouse in an image layer. Optional
+# host-prefetched wheels are verified before use; missing packages can be fetched
+# from PyPI. Pin transitive large packages too, to match the wheel manifest.
+RUN --mount=type=bind,source=gpu-wheelhouse,target=/tmp/gpu-wheelhouse,ro \
+    while read -r hash filename; do \
+        if [ -f "/tmp/gpu-wheelhouse/$filename" ]; then \
+            printf '%s  %s\n' "$hash" "/tmp/gpu-wheelhouse/$filename" | sha256sum -c - \
+              && python3 -m pip install --break-system-packages --no-deps "/tmp/gpu-wheelhouse/$filename" || exit 1; \
+        fi; \
+    done < /tmp/gpu-wheelhouse/SHA256SUMS \
+    && python3 -m pip install --break-system-packages \
+        'numpy>=1.26.4,<2' 'jax==0.5.3' 'jaxlib==0.5.3' \
+        'mujoco-mjx==3.3.7' 'warp-lang==1.9.1' 'scipy==1.17.1' \
+        'ml-dtypes==0.5.4' 'opt-einsum==3.4.0' 'trimesh==5.2.2'
