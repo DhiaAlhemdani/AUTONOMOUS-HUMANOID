@@ -83,3 +83,31 @@ class FusionRecordingTest(unittest.TestCase):
         b.add(2, b'too late')
         self.assertEqual(b.status()['out_of_order'], 1)
         self.assertNotEqual(a.status(), b.status())
+
+
+class ReplayReadinessTest(unittest.TestCase):
+    def test_uses_resolved_qos_from_graph_and_requires_real_matches(self):
+        from types import SimpleNamespace
+        from g1_sim.replay_support import input_readiness
+        topic = '/g1/replay/baseline/imu'
+        # Configured publisher profile is deliberately not comparable to resolved
+        # graph profiles (as with DDS default/infinite deadline representations).
+        publisher = SimpleNamespace(qos_profile='unresolved', get_subscription_count=lambda: 2)
+        def ep(name, profile='resolved', namespace='/'):
+            return SimpleNamespace(node_name=name, node_namespace=namespace, qos_profile=profile)
+        pubs = [ep('g1_fusion_replay')]
+        subs = [ep('g1_fusion_replay'), ep('g1_replay_baseline')]
+        lookup = lambda name: (pubs, subs)
+        compatible = lambda p, s: (p.qos_profile == s.qos_profile, 'deadline mismatch')
+        self.assertEqual(input_readiness({topic: publisher}, lookup, compatible), [])
+        subs[1].qos_profile = 'different'
+        self.assertIn('incompatible QoS (deadline mismatch)', ' '.join(input_readiness({topic: publisher}, lookup, compatible)))
+        subs[1].qos_profile = 'resolved'
+        subs[1].node_namespace = '/other'
+        self.assertIn('subscriber g1_replay_baseline not discovered', ' '.join(input_readiness({topic: publisher}, lookup, compatible)))
+        subs[1].node_namespace = '/'
+        pubs.clear()
+        self.assertIn('publisher g1_fusion_replay not discovered', ' '.join(input_readiness({topic: publisher}, lookup, compatible)))
+        pubs.append(ep('g1_fusion_replay'))
+        publisher.get_subscription_count = lambda: 1
+        self.assertIn('only 1 matched subscribers', ' '.join(input_readiness({topic: publisher}, lookup, compatible)))

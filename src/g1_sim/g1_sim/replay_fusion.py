@@ -10,7 +10,7 @@ import time
 
 from .attitude_gate import AttitudeGate
 from .fusion_recording import load_recording
-from .replay_support import StreamAudit
+from .replay_support import StreamAudit, input_readiness
 from .trajectory_analysis import analyze, compare_common
 from .evaluate_fusion import _pose_sample
 
@@ -94,16 +94,14 @@ def main():
             rclpy.spin_once(node, timeout_sec=min(.01, max(0.0, deadline - time.monotonic())))
 
     def ready():
-        missing = []
-        for topic, publisher in pubs.items():
-            mode = topic.split('/')[3]
-            subscribers = node.get_subscriptions_info_by_topic(topic)
-            names = {'g1_replay_' + mode, 'g1_fusion_replay'}
-            for name in names:
-                matching = [x for x in subscribers if x.node_name == name and x.node_namespace == '/']
-                if not matching or not any(qos_check_compatible(publisher.qos_profile, x.qos_profile)[0] != QoSCompatibility.ERROR
-                                           for x in matching):
-                    missing.append(topic + ':' + name)
+        def lookup(topic):
+            return node.get_publishers_info_by_topic(topic), node.get_subscriptions_info_by_topic(topic)
+
+        def compatible(pub, sub):
+            result, reason = qos_check_compatible(pub.qos_profile, sub.qos_profile)
+            return result != QoSCompatibility.ERROR, reason
+
+        missing = input_readiness(pubs, lookup, compatible)
         for mode in MODES:
             topic = f'/g1/replay/{mode}/odometry'
             if not any(x.node_name == 'g1_replay_' + mode and x.node_namespace == '/'
@@ -124,6 +122,7 @@ def main():
     try:
         ready_since = None
         missing = []
+        last_wait_log = started
         while rclpy.ok() and time.monotonic() - started < args.startup_timeout:
             advance_clock(1)
             spin_for(.25)
@@ -135,6 +134,9 @@ def main():
             missing = ready()
             if missing:
                 ready_since = None
+                if time.monotonic() - last_wait_log >= 15:
+                    print('Replay waiting for endpoints: ' + '; '.join(missing), file=sys.stderr, flush=True)
+                    last_wait_log = time.monotonic()
             elif ready_since is None:
                 ready_since = time.monotonic()
             elif time.monotonic() - ready_since >= 1.0:

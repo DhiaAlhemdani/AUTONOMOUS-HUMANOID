@@ -399,6 +399,42 @@ class RosIntegrationTest(unittest.TestCase):
             node.destroy_node()
             rclpy.shutdown()
 
+    def test_replay_readiness_uses_actual_graph_qos_for_both_subscribers(self):
+        from g1_sim.replay_support import input_readiness
+        from rclpy.qos import qos_check_compatible, QoSCompatibility
+        rclpy.init()
+        player = ekf = None
+        executor = SingleThreadedExecutor()
+        try:
+            player, ekf = Node('g1_fusion_replay'), Node('g1_replay_baseline')
+            topic = '/g1/replay/baseline/imu'
+            publisher = player.create_publisher(Imu, topic, 1000)
+            player.create_subscription(Imu, topic, lambda msg: None, 1000)
+            ekf.create_subscription(Imu, topic, lambda msg: None, 10)
+            executor.add_node(player)
+            executor.add_node(ekf)
+            def lookup(name):
+                return player.get_publishers_info_by_topic(name), player.get_subscriptions_info_by_topic(name)
+            def compatible(pub, sub):
+                result, reason = qos_check_compatible(pub.qos_profile, sub.qos_profile)
+                return result != QoSCompatibility.ERROR, reason
+            deadline = time.monotonic() + 15
+            missing = ['not checked']
+            while time.monotonic() < deadline:
+                executor.spin_once(timeout_sec=0.05)
+                missing = input_readiness({topic: publisher}, lookup, compatible)
+                if not missing:
+                    break
+            self.assertEqual(missing, [])
+            self.assertGreaterEqual(publisher.get_subscription_count(), 2)
+        finally:
+            executor.shutdown()
+            if ekf is not None:
+                ekf.destroy_node()
+            if player is not None:
+                player.destroy_node()
+            rclpy.shutdown()
+
     def test_fusion_recorder_captures_complete_cdr_streams(self):
         import subprocess
         import tempfile
