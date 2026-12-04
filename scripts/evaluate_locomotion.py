@@ -78,15 +78,23 @@ def main():
     parser.add_argument('--backend', choices=['warp_cuda', 'cpu'], default=os.environ.get('G1_PHYSICS_BACKEND', 'warp_cuda'))
     parser.add_argument('--output', help='Optional new JSON file; existing files are never overwritten')
     args = parser.parse_args()
+    path = Path(args.output) if args.output else None
+    if path is not None and os.path.lexists(path):
+        parser.error(f'Output already exists: {path}. Choose a new path; no simulation was run.')
     sim = G1Simulation(args.model, physics_backend=args.backend, locomotion=True)
     report = evaluate(sim)
     text = json.dumps(report, indent=2, allow_nan=False)
-    if args.output:
-        path = Path(args.output)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open('x', encoding='utf-8') as f:
-            f.write(text + '\n')
+    # Always expose the completed evaluation, including if saving fails.
     print(text, flush=True)
+    if path is not None:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            # The preflight check cannot prevent a race; exclusive creation can.
+            with path.open('x', encoding='utf-8') as f:
+                f.write(text + '\n')
+        except OSError as exc:
+            print(f'Could not save report to {path}: {exc}. The report was printed above.', file=sys.stderr)
+            return 2
     return 0 if report['passed'] else 1
 
 
