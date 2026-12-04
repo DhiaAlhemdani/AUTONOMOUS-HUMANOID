@@ -59,3 +59,40 @@ class TrajectoryAnalysisTest(unittest.TestCase):
         est = [sample(.5, (0, 0, 0)), sample(1, (0, 0, 0))]
         stats = analyze(truth, est, max_truth_gap=2)
         self.assertAlmostEqual(stats['rotation_error_deg']['max'], 0)
+
+
+class CommonComparisonTest(unittest.TestCase):
+    def test_compares_at_same_times_without_extrapolation(self):
+        from g1_sim.trajectory_analysis import compare_common
+        truth = [sample(i * .1, (i * .1, 0, 0)) for i in range(21)]
+        reference = [sample(i * .2, (i * .2, 0, 0)) for i in range(11)]
+        delayed = [sample(i * .2 + .1, (i * .2 + .1, 0, 0)) for i in range(9)]
+        report = compare_common(truth, {'icp': reference, 'delayed': delayed}, max_truth_gap=.11)
+        self.assertEqual(report['common_samples'], 8)
+        self.assertEqual(report['reference_samples_excluded'], 3)
+        for result in report['streams'].values():
+            self.assertEqual(result['matched_samples'], 8)
+            self.assertLess(result['translation_error_m']['max'], 1e-8)
+
+    def test_control_gap_excluded_and_missing_control_fails(self):
+        from g1_sim.trajectory_analysis import compare_common
+        truth = [sample(i * .1, (i * .1, 0, 0)) for i in range(11)]
+        control = [truth[0], truth[1], truth[9], truth[10]]
+        report = compare_common(truth, {'icp': truth, 'control': control}, max_estimate_gap=.3)
+        self.assertEqual(report['common_samples'], 4)
+        self.assertEqual(report['reference_samples_excluded'], 7)
+        self.assertEqual(report['streams']['icp']['gaps_over_0_5s'], 1)
+        with self.assertRaises(ValueError):
+            compare_common(truth, {'icp': truth, 'missing': []})
+
+    def test_phase_and_signed_pitch_error(self):
+        truth = [sample(t, (0, 0, 0)) for t in (0., 1., 6., 26.)]
+        angle = math.radians(2)
+        q = (math.cos(angle/2), 0, math.sin(angle/2), 0)
+        est = [sample(0., (0, 0, 0)), sample(1., (0, 0, 0), q),
+               sample(6., (0, 0, 0), q), sample(26., (0, 0, 0), q)]
+        result = analyze(truth, est)
+        phases = result['rotation_components_by_fixture_phase_deg']
+        self.assertAlmostEqual(phases['motion_5_25s']['pitch']['mean_signed'], 2)
+        self.assertAlmostEqual(phases['post_motion_25s_plus']['roll']['rmse'], 0)
+        self.assertEqual(phases['settling_0_5s']['samples'], 2)

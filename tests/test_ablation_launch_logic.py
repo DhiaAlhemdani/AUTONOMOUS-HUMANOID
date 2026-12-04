@@ -1,0 +1,81 @@
+"""Execute launch construction with lightweight stubs; ROS not required."""
+import importlib.util
+from pathlib import Path
+import sys
+import types
+import unittest
+from unittest.mock import patch
+
+
+class Stub:
+    def __init__(self, *args, **kwargs):
+        self.args, self.kwargs = args, kwargs
+
+
+class Configuration(Stub):
+    def perform(self, context):
+        return context[self.args[0]]
+
+
+def module(**members):
+    return types.SimpleNamespace(**members)
+
+
+class AblationLaunchLogicTest(unittest.TestCase):
+    def setUp(self):
+        self.modules = {
+            'launch': module(LaunchDescription=Stub),
+            'launch.actions': module(**{name: Stub for name in ('DeclareLaunchArgument', 'EmitEvent',
+                                  'ExecuteProcess', 'LogInfo', 'OpaqueFunction', 'RegisterEventHandler')}),
+            'launch.event_handlers': module(OnProcessExit=Stub),
+            'launch.conditions': module(IfCondition=Stub),
+            'launch.events': module(Shutdown=Stub),
+            'launch.substitutions': module(LaunchConfiguration=Configuration, PathJoinSubstitution=Stub),
+            'launch_ros.actions': module(Node=Stub),
+            'launch_ros.parameter_descriptions': module(ParameterValue=Stub),
+            'launch_ros.substitutions': module(FindPackageShare=Stub),
+        }
+        self.patch = patch.dict(sys.modules, self.modules)
+        self.patch.start()
+        path = Path(__file__).resolve().parent.parent / 'src/g1_sim/launch/mapping.launch.py'
+        spec = importlib.util.spec_from_file_location('test_mapping_launch_module', path)
+        self.launch = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.launch)
+        self.context = {'motion_mode': 'tethered_test', 'multi_lidar': 'true',
+                        'sensor_fusion': 'true', 'evaluate_fusion': 'true',
+                        'fusion_ablation': 'true', 'database_path': ''}
+
+    def tearDown(self):
+        self.patch.stop()
+
+    def test_independent_inputs_and_single_tf_authority(self):
+        actions = self.launch._start_nodes(self.context)
+        nodes = {a.kwargs['name']: a for a in actions if 'package' in a.kwargs}
+        self.assertEqual(nodes['g1_sim'].kwargs['parameters'][0]['fusion_ablation'], True)
+        for mode in ('depth_only', 'lidar_only'):
+            n = nodes[f'g1_{mode}_icp'].kwargs
+            self.assertFalse(n['parameters'][0]['publish_tf'])
+            self.assertIn(('scan_cloud', f'/g1/ablation/{mode}/geometry'), n['remappings'])
+            self.assertIn(('odom', f'/g1/ablation/{mode}/odometry'), n['remappings'])
+        no_imu = nodes['g1_no_imu_ekf'].kwargs['parameters'][0]
+        no_attitude = nodes['g1_no_imu_attitude_ekf'].kwargs['parameters'][0]
+        primary = nodes['g1_fusion_ekf'].kwargs['parameters'][0]
+        self.assertTrue(primary['publish_tf'])
+        self.assertFalse(no_imu['publish_tf'])
+        self.assertFalse(no_attitude['publish_tf'])
+        self.assertNotIn('imu0', no_imu)
+        self.assertEqual(no_imu['odom0'], primary['odom0'])
+        self.assertEqual(no_attitude['odom0'], primary['odom0'])
+        self.assertEqual(no_attitude['imu0_config'][3:6], [False, False, False])
+        self.assertEqual(no_attitude['imu0_config'][9:15], [True] * 6)
+        self.assertTrue(no_attitude['imu0_remove_gravitational_acceleration'])
+        evaluator = next(a for a in actions if a.kwargs.get('name') == 'g1_fusion_evaluation')
+        self.assertIn('--ablation', evaluator.kwargs['cmd'])
+
+    def test_ablation_rejects_non_comparable_configuration(self):
+        for name, value in [('evaluate_fusion', 'false'), ('sensor_fusion', 'false'),
+                            ('motion_mode', 'physics')]:
+            with self.subTest(name=name):
+                context = {**self.context, name: value}
+                with self.assertRaisesRegex(ValueError, 'fusion_ablation'):
+                    self.launch._start_nodes(context)

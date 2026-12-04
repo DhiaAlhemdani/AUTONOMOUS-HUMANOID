@@ -5,7 +5,7 @@ import math
 import sys
 import time
 
-from .trajectory_analysis import analyze
+from .trajectory_analysis import analyze, compare_common
 
 
 def _pose_sample(msg, pose):
@@ -16,6 +16,7 @@ def _pose_sample(msg, pose):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--ablation', action='store_true', help='Collect parallel sensor and IMU controls')
     parser.add_argument('--duration', type=float, default=27.0, help='Simulated seconds to record (default: 27)')
     parser.add_argument('--timeout', type=float, default=240.0, help='Maximum wall-clock seconds (default: 240)')
     parser.add_argument('--max-truth-gap', type=float, default=0.05, help='Maximum interpolation bracket in seconds')
@@ -33,7 +34,13 @@ def main():
     rclpy.init(args=[])
     node = Node('g1_fusion_evaluation')
     samples = {'truth': [], 'fused': [], 'icp': []}
-    frame_errors = {'truth': 0, 'fused': 0, 'icp': 0}
+    control_topics = {'depth_only': '/g1/ablation/depth_only/odometry',
+                      'lidar_only': '/g1/ablation/lidar_only/odometry',
+                      'no_imu': '/g1/ablation/no_imu/odometry',
+                      'no_imu_attitude': '/g1/ablation/no_imu_attitude/odometry'}
+    if args.ablation:
+        samples.update({key: [] for key in control_topics})
+    frame_errors = {key: 0 for key in samples}
     source = []
 
     def truth_callback(msg):
@@ -51,6 +58,9 @@ def main():
     node.create_subscription(PoseStamped, '/g1/ground_truth/tracking_pose', truth_callback, 100)
     node.create_subscription(Odometry, '/g1/fusion/odometry', lambda m: odom_callback(m, 'fused'), 100)
     node.create_subscription(Odometry, '/g1/fusion/icp_odom', lambda m: odom_callback(m, 'icp'), 100)
+    if args.ablation:
+        for key, topic in control_topics.items():
+            node.create_subscription(Odometry, topic, lambda m, key=key: odom_callback(m, key), 100)
     qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
     node.create_subscription(String, '/g1/odometry_source', lambda msg: source.__setitem__(slice(None), [msg.data]), qos)
     print(f'Recording up to {args.duration:g} simulation seconds (wall timeout {args.timeout:g} s)...', file=sys.stderr, flush=True)
@@ -71,14 +81,33 @@ def main():
                   'received_samples': {key: len(value) for key, value in samples.items()},
                   'frame_rejections': frame_errors, 'max_truth_interpolation_gap_s': args.max_truth_gap,
                   'alignment': 'Each estimate independently aligned to truth at its first matched pose; no trajectory fitting.',
-                  'limitations': 'Ground-truth simulation diagnostic, not sensor ablation or loop-closure validation.'}
+                  'limitations': ('Single-run ground-truth diagnostic; not loop-closure or general SLAM validation.' if args.ablation
+                                  else 'Ground-truth simulation diagnostic, not sensor ablation or loop-closure validation.')}
         for key in ('fused', 'icp'):
             try:
                 result[key] = analyze(samples['truth'], samples[key], max_truth_gap=args.max_truth_gap)
             except ValueError as exc:
                 result[key] = {'error': str(exc)}
+        if args.ablation:
+            groups = {'geometry': ('icp', 'depth_only', 'lidar_only'),
+                      'imu': ('icp', 'fused', 'no_imu', 'no_imu_attitude')}
+            result['common_time_ablation'] = {}
+            for group, keys in groups.items():
+                try:
+                    result['common_time_ablation'][group] = compare_common(
+                        samples['truth'], {key: samples[key] for key in keys}, max_truth_gap=args.max_truth_gap)
+                except ValueError as exc:
+                    result['common_time_ablation'][group] = {'error': str(exc)}
+            # Keep individual loss/coverage visible, even if a common comparison fails.
+            result['ablation_individual'] = {}
+            for key in control_topics:
+                try:
+                    result['ablation_individual'][key] = analyze(samples['truth'], samples[key], max_truth_gap=args.max_truth_gap)
+                except ValueError as exc:
+                    result['ablation_individual'][key] = {'error': str(exc)}
         print(json.dumps(result, indent=2, allow_nan=False), flush=True)
-        if not completed or any('error' in result[k] for k in ('fused', 'icp')):
+        if (not completed or any('error' in result[k] for k in ('fused', 'icp')) or
+                (args.ablation and any('error' in item for item in result['common_time_ablation'].values()))):
             raise SystemExit(1)
     except (ValueError, RuntimeError) as exc:
         print(f'Fusion evaluation failed: {exc}', file=sys.stderr)

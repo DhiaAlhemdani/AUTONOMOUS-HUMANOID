@@ -415,6 +415,63 @@ with failure if it could not complete or cannot match either estimate. It does
 not verify sensor contribution, loop closure, or complete SLAM; those require
 separate controlled tests.
 
+### Same-run sensor and IMU ablation
+
+This optional diagnostic runs independent control estimators **alongside** the
+normal fusion pipeline, using the same simulated motion and sensor frames. Stop
+the previous container, update and rebuild, then run:
+
+```sh
+docker --context default build --network=host -t autonomous-humanoid:local .
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --mapping --sensor-fusion --evaluate-fusion --fusion-ablation --host-ipc
+```
+
+`--map-viewer` is optional; leaving it off reduces load. The MuJoCo viewer still
+opens. These extra estimators increase CPU use; 27 simulated seconds may take
+several minutes. The evaluation has a 600-second wall-clock timeout. It prints a
+JSON report tagged `g1_fusion_evaluation`; retrieve all of it with:
+
+```sh
+docker --context default logs g1-sim 2>&1 | grep 'g1_fusion_evaluation'
+```
+
+The **geometry** comparison uses three independent ICP odometries: the normal
+combined depth + both LiDAR cloud (`icp`), `depth_only`, and `lidar_only` (both
+LiDARs). The latter two receive exactly their respective points from the same
+sensor snapshots and use the same ICP settings; each has its own registration
+history. RGB imagery remains enabled for the mapper and is not part of any of
+these odometries. `depth_only` can include robot self-points; LiDAR self-hits are
+excluded. This is a comparison of the current geometry pipelines, not an
+ablation of each LiDAR separately.
+
+The **IMU** comparison holds the normal combined-cloud ICP input constant:
+`fused` is the normal EKF, `no_imu` is a separate EKF with no IMU input, and
+`no_imu_attitude` omits IMU orientation as an EKF state measurement but retains
+gyro and acceleration. The latter still uses the filtered IMU orientation to
+remove gravity from acceleration: it is **not** a gyro-only test. Raw `icp` is
+also shown for context. Only the normal EKF publishes the odometry TF and feeds
+mapping; none of the controls feeds the normal estimator or mapper.
+
+Within each group, `common_time_ablation` uses the same ICP timestamp grid for
+all group members. Other estimates are interpolated only across intervals up to
+0.3 s, without extrapolation. Each trajectory is independently aligned at the
+same first common ground-truth pose; this removes initial coordinate offsets and
+means the initial relative error is zero by construction. Check the number of
+excluded reference samples and gaps—lost or delayed controls can make a group
+fail or bias the remaining sample set. `ablation_individual` provides each
+control's own coverage; a live EKF can continue predicting while ICP is lost.
+
+The report also splits orientation error into signed roll, pitch and yaw
+components, computed from `truth rotation⁻¹ × aligned estimate rotation` using a
+ZYX decomposition. They are diagnostic local-axis components, not independent
+absolute compass errors. For the scripted fixture, phase summaries cover
+0–5 s settling, 5–25 s commanded motion, and 25 s onward. These labels refer to
+absolute simulation time; they do not prove the robot is stationary or moving.
+They help locate initialization transients but cannot by themselves identify a
+cause. If a control is missing, the evaluator reports an error rather than
+silently treating it as zero. A successful single idealized run is not proof of
+accuracy under noise, diverse motion or full SLAM.
+
 ### Compare the live map with the known scene
 
 While the same sweep container is **still running**, wait for the completion

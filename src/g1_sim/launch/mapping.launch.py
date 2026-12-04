@@ -20,6 +20,9 @@ def _start_nodes(context):
     if fusion and (motion not in ('physics', 'tethered_test') or not lidar):
         raise ValueError('sensor_fusion requires physics or tethered_test mode and multi_lidar:=true')
     evaluation = LaunchConfiguration('evaluate_fusion').perform(context).lower() in ('true', '1')
+    ablation = LaunchConfiguration('fusion_ablation').perform(context).lower() in ('true', '1')
+    if ablation and not (fusion and evaluation and motion == 'tethered_test'):
+        raise ValueError('fusion_ablation requires sensor_fusion, evaluate_fusion and tethered_test')
     if evaluation and not fusion:
         raise ValueError('evaluate_fusion requires sensor_fusion:=true')
     database = LaunchConfiguration('database_path').perform(context)
@@ -37,7 +40,7 @@ def _start_nodes(context):
         package='g1_sim', executable='g1_sim', name='g1_sim', output='screen',
         parameters=[{'viewer': ParameterValue(LaunchConfiguration('viewer'), value_type=bool),
                      'enable_sensors': True, 'motion_mode': motion, 'use_sim_time': False,
-                     'enable_multi_lidar': lidar, 'sensor_fusion': fusion,
+                     'enable_multi_lidar': lidar, 'sensor_fusion': fusion, 'fusion_ablation': ablation,
                      'publish_robot_visuals': ParameterValue(LaunchConfiguration('robot_visuals'), value_type=bool)}])
     mapper_parameters = {'use_sim_time': True, 'frame_id': 'base_link',
                          'odom_frame_id': 'odom', 'map_frame_id': 'map',
@@ -102,7 +105,41 @@ def _start_nodes(context):
                          'imu0_remove_gravitational_acceleration': True}],
             remappings=[('odometry/filtered', '/g1/fusion/odometry')])
         fusion_nodes = [imu_filter, icp, ekf]
-    evaluator = ([ExecuteProcess(cmd=['ros2', 'run', 'g1_sim', 'g1_evaluate_fusion'],
+        if ablation:
+            # Independent controls; none publishes TF or feeds the primary EKF/mapper.
+            for mode in ('depth_only', 'lidar_only'):
+                control = Node(
+                    package='rtabmap_odom', executable='icp_odometry', name=f'g1_{mode}_icp', output='screen',
+                    parameters=[{'use_sim_time': True, 'frame_id': 'g1_tracking_link',
+                                 'odom_frame_id': 'odom', 'publish_tf': False,
+                                 'publish_null_when_lost': False, 'wait_for_transform': 0.2,
+                                 'Icp/VoxelSize': ParameterValue('0.08', value_type=str),
+                                 'Icp/MaxCorrespondenceDistance': ParameterValue('0.25', value_type=str)}],
+                    remappings=[('scan_cloud', f'/g1/ablation/{mode}/geometry'),
+                                ('odom', f'/g1/ablation/{mode}/odometry')])
+                fusion_nodes.append(control)
+            for mode in ('no_imu', 'no_imu_attitude'):
+                params = {'use_sim_time': True, 'frequency': 50.0, 'sensor_timeout': 0.3,
+                          'two_d_mode': False, 'publish_tf': False,
+                          'map_frame': 'map', 'odom_frame': 'odom', 'world_frame': 'odom',
+                          'base_link_frame': 'g1_tracking_link', 'odom0': '/g1/fusion/icp_odom',
+                          'odom0_config': [True, True, True, True, True, True,
+                                           False, False, False, False, False, False,
+                                           False, False, False]}
+                if mode == 'no_imu_attitude':
+                    # Attitude updates disabled; acceleration gravity removal still uses IMU orientation.
+                    params.update({'imu0': '/g1/fusion/imu',
+                                   'imu0_config': [False, False, False, False, False, False,
+                                                   False, False, False, True, True, True,
+                                                   True, True, True],
+                                   'imu0_remove_gravitational_acceleration': True})
+                fusion_nodes.append(Node(package='robot_localization', executable='ekf_node',
+                    name=f'g1_{mode}_ekf', output='screen', parameters=[params],
+                    remappings=[('odometry/filtered', f'/g1/ablation/{mode}/odometry')]))
+    eval_command = ['ros2', 'run', 'g1_sim', 'g1_evaluate_fusion']
+    if ablation:
+        eval_command += ['--ablation', '--timeout', '600']
+    evaluator = ([ExecuteProcess(cmd=eval_command,
                                  name='g1_fusion_evaluation', output='screen')] if evaluation else [])
     return [
         LogInfo(msg=f'RTAB-Map database: {database}; multi-LiDAR: {lidar}; sensor fusion: {fusion}'),
@@ -129,6 +166,8 @@ def generate_launch_description():
         DeclareLaunchArgument('map_viewer', default_value='false', description='Show RViz map viewer'),
         DeclareLaunchArgument('robot_visuals', default_value=LaunchConfiguration('map_viewer'),
                               description='Publish G1 visual markers (defaults to map_viewer)'),
+        DeclareLaunchArgument('fusion_ablation', default_value='false', choices=['true', 'false'],
+                              description='Run parallel sensor and IMU controls during tethered evaluation'),
         DeclareLaunchArgument('evaluate_fusion', default_value='false', choices=['true', 'false'],
                               description='Record a time-aligned fusion comparison at startup'),
         DeclareLaunchArgument('sensor_fusion', default_value='false', choices=['true', 'false'],

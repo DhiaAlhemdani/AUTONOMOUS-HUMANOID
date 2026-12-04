@@ -29,10 +29,14 @@ class G1SimNode(Node):
         self.declare_parameter('motion_mode', 'physics')
         self.declare_parameter('enable_multi_lidar', False)
         self.declare_parameter('sensor_fusion', False)
+        self.declare_parameter('fusion_ablation', False)
         self.sensors_enabled = self.get_parameter('enable_sensors').value
         motion_mode = self.get_parameter('motion_mode').value
         self.lidar_enabled = self.get_parameter('enable_multi_lidar').value
         self.sensor_fusion = self.get_parameter('sensor_fusion').value
+        self.fusion_ablation = self.get_parameter('fusion_ablation').value
+        if self.fusion_ablation and not self.sensor_fusion:
+            raise ValueError('Fusion ablation requires sensor_fusion')
         if self.sensor_fusion and (not self.sensors_enabled or not self.lidar_enabled or motion_mode not in ('physics', 'tethered_test')):
             raise ValueError('Sensor fusion requires sensors, multi-LiDAR and a physical mode; the kinematic sweep has no valid IMU')
         self.sim = G1Simulation(path, with_sensors=self.sensors_enabled, motion_mode=motion_mode,
@@ -46,6 +50,9 @@ class G1SimNode(Node):
             self.lidar_combined_pub = self.create_publisher(PointCloud2, '/g1/lidar/combined', 10)
             if self.sensor_fusion:
                 self.fusion_cloud_pub = self.create_publisher(PointCloud2, '/g1/fusion/geometry', 10)
+                if self.fusion_ablation:
+                    self.ablation_cloud_pubs = {name: self.create_publisher(PointCloud2, f'/g1/ablation/{name}/geometry', 10)
+                                                for name in ('depth_only', 'lidar_only')}
             qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                              durability=DurabilityPolicy.TRANSIENT_LOCAL)
             self.lidar_coverage_pub = self.create_publisher(String, '/g1/lidar/wall_coverage', qos)
@@ -272,9 +279,13 @@ class G1SimNode(Node):
                 self.lidar_pubs[side].publish(cloud)
             self.lidar_combined_pub.publish(self.make_cloud(stamp, 'base_link', lidar_sample['combined']))
             if self.sensor_fusion:
-                from .fusion_geometry import tracking_cloud
-                cloud = tracking_cloud(depth, (fx, fy, cx, cy), samples['torso'], samples['camera'], lidar_sample)
+                from .fusion_geometry import tracking_cloud_parts
+                camera, lidar = tracking_cloud_parts(depth, (fx, fy, cx, cy), samples['torso'], samples['camera'], lidar_sample)
+                cloud = np.concatenate((camera, lidar), axis=0)
                 self.fusion_cloud_pub.publish(self.make_cloud(stamp, 'g1_tracking_link', cloud))
+                if self.fusion_ablation:
+                    for name, points in (('depth_only', camera), ('lidar_only', lidar)):
+                        self.ablation_cloud_pubs[name].publish(self.make_cloud(stamp, 'g1_tracking_link', points))
             coverage = dict(lidar_sample['coverage'], sim_time_s=stamp.sec + stamp.nanosec / 1e9)
             self.lidar_coverage_pub.publish(String(data=json.dumps(coverage)))
         self.info_pub.publish(info)

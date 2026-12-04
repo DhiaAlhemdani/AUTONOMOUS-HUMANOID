@@ -27,3 +27,11 @@ class LaunchSourceTest(unittest.TestCase):
                          "rtabmap_fusion_", "motion not in ('physics', 'tethered_test')", "g1_evaluate_fusion",
                          "evaluate_fusion requires sensor_fusion:=true"):
             self.assertIn(expected, source)
+
+    def test_ablation_controls_do_not_publish_tf(self):
+        source = (Path(__file__).resolve().parent.parent / 'src/g1_sim/launch/mapping.launch.py').read_text()
+        ast.parse(source)
+        for phrase in ("'fusion_ablation', default_value='false'", "('depth_only', 'lidar_only')",
+                       "('no_imu', 'no_imu_attitude')", "'publish_tf': False",
+                       "eval_command += ['--ablation', '--timeout', '600']"):
+            self.assertIn(phrase, source)

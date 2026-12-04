@@ -215,19 +215,28 @@ class RosIntegrationTest(unittest.TestCase):
         try:
             node = G1SimNode(parameter_overrides=[Parameter('enable_sensors', value=True),
                 Parameter('enable_multi_lidar', value=True), Parameter('sensor_fusion', value=True),
-                Parameter('motion_mode', value='tethered_test')])
+                Parameter('motion_mode', value='tethered_test'), Parameter('fusion_ablation', value=True)])
             client = Node('g1_fusion_sensor_test')
-            clouds, transforms, imu, poses = [], [], [], []
+            clouds, transforms, imu, poses, depth_clouds, lidar_clouds = [], [], [], [], [], []
             client.create_subscription(PointCloud2, '/g1/fusion/geometry', clouds.append, 10)
+            client.create_subscription(PointCloud2, '/g1/ablation/depth_only/geometry', depth_clouds.append, 10)
+            client.create_subscription(PointCloud2, '/g1/ablation/lidar_only/geometry', lidar_clouds.append, 10)
             client.create_subscription(TFMessage, '/tf', transforms.append, 10)
             client.create_subscription(Imu, '/g1/imu', imu.append, 10)
             client.create_subscription(PoseStamped, '/g1/ground_truth/base_pose', poses.append, 10)
             executor.add_node(node)
             executor.add_node(client)
             deadline = time.monotonic() + 20
-            while not all([clouds, transforms, imu, poses]) and time.monotonic() < deadline:
+            while not all([clouds, transforms, imu, poses, depth_clouds, lidar_clouds]) and time.monotonic() < deadline:
                 executor.spin_once(timeout_sec=0.1)
-            self.assertTrue(all([clouds, transforms, imu, poses]))
+            self.assertTrue(all([clouds, transforms, imu, poses, depth_clouds, lidar_clouds]))
+            matching = [(a, b, c) for a in clouds for b in depth_clouds for c in lidar_clouds
+                        if a.header.stamp == b.header.stamp == c.header.stamp]
+            self.assertTrue(matching, 'No synchronized baseline and control clouds')
+            full, depth_cloud, lidar_cloud = matching[0]
+            self.assertEqual(full.width, depth_cloud.width + lidar_cloud.width)
+            self.assertEqual(full.header.frame_id, 'g1_tracking_link')
+            self.assertEqual(bytes(full.data), bytes(depth_cloud.data) + bytes(lidar_cloud.data))
             self.assertGreater(clouds[-1].width, 4800)
             self.assertEqual(clouds[-1].header.frame_id, 'g1_tracking_link')
             self.assertEqual(poses[-1].header.frame_id, 'ground_truth_world')
@@ -267,21 +276,24 @@ class RosIntegrationTest(unittest.TestCase):
             truth = node.create_publisher(PoseStamped, '/g1/ground_truth/tracking_pose', 100)
             fused = node.create_publisher(Odometry, '/g1/fusion/odometry', 100)
             icp = node.create_publisher(Odometry, '/g1/fusion/icp_odom', 100)
+            controls = [node.create_publisher(Odometry, f'/g1/ablation/{name}/odometry', 100)
+                        for name in ('depth_only', 'lidar_only', 'no_imu', 'no_imu_attitude')]
             qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                              reliability=ReliabilityPolicy.RELIABLE)
             source = node.create_publisher(String, '/g1/odometry_source', qos)
             source.publish(String(data='sensor_fusion'))
             process = subprocess.Popen(['ros2', 'run', 'g1_sim', 'g1_evaluate_fusion',
-                                        '--duration', '2', '--timeout', '30'],
+                                        '--ablation', '--duration', '2', '--timeout', '30'],
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             deadline = time.monotonic() + 25
-            while time.monotonic() < deadline and any(pub.get_subscription_count() < 1 for pub in (truth, fused, icp)):
+            publishers = [truth, fused, icp, *controls]
+            while time.monotonic() < deadline and any(pub.get_subscription_count() < 1 for pub in publishers):
                 rclpy.spin_once(node, timeout_sec=0.05)
-            self.assertTrue(all(pub.get_subscription_count() >= 1 for pub in (truth, fused, icp)))
-            for i in range(260):
+            self.assertTrue(all(pub.get_subscription_count() >= 1 for pub in publishers))
+            for i in range(60):
                 if process.poll() is not None:
                     break
-                stamp = rclpy.time.Time(nanoseconds=i * 10_000_000).to_msg()
+                stamp = rclpy.time.Time(nanoseconds=i * 50_000_000).to_msg()
                 gt = PoseStamped()
                 gt.header.stamp, gt.header.frame_id = stamp, 'ground_truth_world'
                 gt.pose.position.x = i * 0.001
@@ -294,7 +306,9 @@ class RosIntegrationTest(unittest.TestCase):
                 truth.publish(gt)
                 fused.publish(odom)
                 icp.publish(odom)
-                rclpy.spin_once(node, timeout_sec=0.01)
+                for publisher in controls:
+                    publisher.publish(odom)
+                rclpy.spin_once(node, timeout_sec=0.05)
             stdout, stderr = process.communicate(timeout=20)
             self.assertEqual(process.returncode, 0, stderr + stdout)
             report = json.loads(stdout)
@@ -302,6 +316,8 @@ class RosIntegrationTest(unittest.TestCase):
             self.assertGreater(report['fused']['matched_samples'], 2)
             self.assertGreater(report['icp']['matched_samples'], 2)
             self.assertLess(report['fused']['translation_error_m']['max'], 0.01)
+            self.assertGreater(report['common_time_ablation']['imu']['common_samples'], 2)
+            self.assertGreater(report['common_time_ablation']['geometry']['common_samples'], 2)
         finally:
             if process is not None and process.poll() is None:
                 process.kill()

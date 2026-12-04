@@ -5,7 +5,7 @@ import unittest
 
 import numpy as np
 
-from g1_sim.fusion_geometry import depth_points, relative_pose, rotation, tracking_cloud, transform_points
+from g1_sim.fusion_geometry import depth_points, relative_pose, rotation, tracking_cloud, tracking_cloud_parts, transform_points
 from g1_sim.simulation import G1Simulation
 from g1_sim.sensors import G1Sensors
 from g1_sim.lidar import MultiLidar
@@ -44,6 +44,10 @@ class FusionGeometryTest(unittest.TestCase):
         self.assertEqual(len(result), 60 * 80 + len(scans['left']['points']) + len(scans['right']['points']))
         self.assertTrue(np.isfinite(result).all())
         self.assertGreater(np.ptp(result[:, 2]), 1)
+        camera, lidar = tracking_cloud_parts(depth, sensors.camera_intrinsics(), sample['torso'], sample['camera'], scans)
+        np.testing.assert_allclose(np.concatenate((camera, lidar)), result)
+        self.assertEqual(len(camera), 60 * 80)
+        self.assertEqual(len(lidar), len(scans['left']['points']) + len(scans['right']['points']))
 
     def test_tethered_fixture_uses_dynamics_and_real_imu(self):
         sim = G1Simulation(MODEL_PATH, with_sensors=True, motion_mode='tethered_test')
