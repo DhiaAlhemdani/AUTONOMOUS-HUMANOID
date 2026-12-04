@@ -1,7 +1,7 @@
 """Tests for wall-time viewer throttling and simulated-time progress reports."""
 import unittest
 
-from g1_sim.performance import PerformanceMeter, ViewerRate
+from g1_sim.performance import PerformanceMeter, PhysicsProfiler, ViewerRate
 
 
 class Clock:
@@ -44,6 +44,38 @@ class PerformanceTest(unittest.TestCase):
         report = meter.finish_tick(2.4, .6)
         self.assertEqual(report['ticks'], 1)
         self.assertEqual(report['stage_ms_per_tick'], {})
+
+    def test_physics_profile_events_and_reset(self):
+        clock = Clock()
+        class FakeWarp:
+            def __init__(self):
+                self.records = []
+                self.calls = []
+            def Event(self, device, enable_timing=False):
+                self.calls.append(('create', device, enable_timing))
+                return object()
+            def record_event(self, event):
+                self.records.append(event)
+            def get_event_elapsed_time(self, start, end, synchronize=True):
+                self.calls.append(('elapsed', start, end, synchronize))
+                return 2.5
+        wp = FakeWarp()
+        profiler = PhysicsProfiler(wp=wp, device='cuda:0', metadata={'solver_graph_conditional': True}, clock=clock)
+        profiler.begin_cuda_step()
+        with profiler.measure('physics_dispatch'):
+            clock.now += .004
+        profiler.end_cuda_step()
+        profiler.collect_cuda_step()
+        self.assertEqual(wp.records, [profiler.start_event, profiler.end_event])
+        self.assertFalse(wp.calls[-1][-1])
+        result = profiler.report_and_reset(2)
+        self.assertEqual(result['wall_ms_per_tick'], {'physics_dispatch': 2.})
+        self.assertEqual(result['cuda_step_stream_ms_per_tick'], 1.25)
+        self.assertEqual(result['configuration'], {'solver_graph_conditional': True})
+        self.assertEqual(result['counts'], {'cuda_step_events': 1, 'physics_dispatch': 1})
+        self.assertEqual(profiler.report_and_reset(1)['counts'], {})
+        with self.assertRaises(ValueError):
+            profiler.report_and_reset(0)
 
     def test_disabled_meter_does_not_report(self):
         clock = Clock()

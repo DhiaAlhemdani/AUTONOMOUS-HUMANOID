@@ -1,6 +1,7 @@
 """MuJoCo model operations independent of ROS, for headless simulation and tests."""
 
 import math
+from contextlib import nullcontext
 
 import mujoco
 import numpy as np
@@ -126,10 +127,26 @@ class G1Simulation:
             self.locomotion = VelocityPolicy(self.model, self.data, self.names,
                                              self.qpos_indices, self.dof_indices)
 
+        self.physics_profiler = None
         self.warp_physics = None
         if self.physics_backend == 'warp_cuda':
             from .warp_physics import WarpPhysics
             self.warp_physics = WarpPhysics(self.model, self.data, cuda_graph=cuda_graph)
+
+    def enable_physics_profiling(self):
+        """Enable intrusive diagnostic timings; disabled by default."""
+        from .performance import PhysicsProfiler
+        backend = self.warp_physics
+        if backend is None:
+            raise ValueError('Physics profiling currently requires warp_cuda')
+        opt = backend.gpu_model.opt
+        self.physics_profiler = PhysicsProfiler(
+            wp=backend.wp, device=backend.device,
+            metadata={'cuda_graph_replay': backend.cuda_graph is not None,
+                      'solver_graph_conditional': bool(opt.graph_conditional),
+                      'solver_max_iterations': int(opt.iterations),
+                      'solver_max_linesearch_iterations': int(opt.ls_iterations)})
+        backend.profiler = self.physics_profiler
 
     def set_positions(self, names, positions):
         """Atomically update a nonempty subset of position targets in radians.
@@ -175,7 +192,8 @@ class G1Simulation:
         while steps:
             controller = self.locomotion
             if controller.steps_since_update == 0:
-                controller.update()
+                with self.physics_profiler.measure('policy_update') if self.physics_profiler else nullcontext():
+                    controller.update()
             count = min(steps, controller.period_steps - controller.steps_since_update)
             self._step_physics(count)
             controller.steps_since_update = (controller.steps_since_update + count) % controller.period_steps

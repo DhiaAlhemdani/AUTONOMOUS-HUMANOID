@@ -150,9 +150,14 @@ class G1SimNode(Node):
         self.declare_parameter('viewer', False)
         self.declare_parameter('viewer_max_fps', 0.0)
         self.declare_parameter('performance_logging', False)
+        self.declare_parameter('physics_profiling', False)
         from .performance import ViewerRate, PerformanceMeter
         self.viewer_rate = ViewerRate(self.get_parameter('viewer_max_fps').value)
-        self.performance = PerformanceMeter(self.get_parameter('performance_logging').value, self.sim.data.time)
+        profiling = self.get_parameter('physics_profiling').value
+        if profiling:
+            self.sim.enable_physics_profiling()
+            self.get_logger().warn('Physics profiling enabled: CUDA events and timing instrumentation add overhead.')
+        self.performance = PerformanceMeter(self.get_parameter('performance_logging').value or profiling, self.sim.data.time)
         self.viewer = None
         if self.get_parameter('viewer').value:
             # Only import the windowing backend when requested; headless stays default.
@@ -311,6 +316,8 @@ class G1SimNode(Node):
                 self.publish_visuals(clock.clock, visuals, samples['torso'] if samples else None)
         report = self.performance.finish_tick(tick_started, self.sim.data.time)
         if report is not None:
+            if self.sim.physics_profiler is not None:
+                report['physics_profile'] = self.sim.physics_profiler.report_and_reset(report['ticks'])
             self.get_logger().info('G1_PERFORMANCE ' + json.dumps(report, allow_nan=False))
 
     def publish_visuals(self, stamp, visuals, torso_pose=None):

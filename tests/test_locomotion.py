@@ -41,6 +41,7 @@ class PolicyAssetTest(unittest.TestCase):
     def test_periodic_scheduler_does_not_reset_on_small_steps(self):
         from types import SimpleNamespace
         sim = G1Simulation.__new__(G1Simulation)
+        sim.physics_profiler = None
         updates, steps = [], []
         sim.locomotion = SimpleNamespace(steps_since_update=0, period_steps=10, update=lambda: updates.append(1))
         sim._step_physics = lambda count: steps.append(count)
@@ -50,6 +51,12 @@ class PolicyAssetTest(unittest.TestCase):
         self.assertEqual(steps, [5, 5, 10, 10, 3])
         self.assertEqual(len(updates), 4)
         self.assertEqual(sim.locomotion.steps_since_update, 3)
+        from g1_sim.performance import PhysicsProfiler
+        sim.physics_profiler = PhysicsProfiler()
+        sim.step(7)
+        sim.step(5)
+        self.assertEqual(len(updates), 5)
+        self.assertEqual(sim.physics_profiler.report_and_reset(2)['counts']['policy_update'], 1)
         with self.assertRaises(ValueError):
             sim.step(0)
 

@@ -106,7 +106,8 @@ def _start_nodes(context):
                      'fixture_profile': fixture_profile, 'imu_noise_profile': noise_profile, 'imu_noise_seed': noise_seed,
                      'publish_robot_visuals': ParameterValue(LaunchConfiguration('robot_visuals'), value_type=bool),
                      'viewer_max_fps': ParameterValue(LaunchConfiguration('viewer_max_fps'), value_type=float),
-                     'performance_logging': ParameterValue(LaunchConfiguration('performance_logging'), value_type=bool)}])
+                     'performance_logging': ParameterValue(LaunchConfiguration('performance_logging'), value_type=bool),
+                     'physics_profiling': ParameterValue(LaunchConfiguration('physics_profiling'), value_type=bool)}])
     mapper_parameters = {'use_sim_time': True, 'frame_id': 'base_link',
                          'odom_frame_id': 'odom', 'map_frame_id': 'map',
                          'database_path': database, 'subscribe_depth': True,
@@ -296,6 +297,7 @@ def generate_launch_description():
         DeclareLaunchArgument('cuda_graph', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('viewer_max_fps', default_value='0.0', description='MuJoCo viewer refresh cap; 0 is uncapped'),
         DeclareLaunchArgument('performance_logging', default_value='false', choices=['true', 'false']),
+        DeclareLaunchArgument('physics_profiling', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('rviz_config', default_value='mapping.rviz', choices=['mapping.rviz', 'walking_slam.rviz']),
         DeclareLaunchArgument('rviz_software', default_value='false', choices=['true', 'false'],
                               description='Use Mesa software GL for RViz only'),

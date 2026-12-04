@@ -4,6 +4,8 @@ Only the stepper runs on CUDA. Existing viewer, LiDAR raycasts, rendering and
 sensor extraction consume a CPU MuJoCo mirror, reconstructed from GPU state.
 This is not a claim of bitwise-equivalent physics or accelerated sensors.
 """
+from contextlib import nullcontext
+
 import numpy as np
 import mujoco
 
@@ -43,6 +45,7 @@ class WarpPhysics:
         self.capacity_probe = CapacityProbe(wp, self.device, self.CONTACT_CAPACITY, self.CONSTRAINT_CAPACITY)
         self.device_name = str(self.device)
         self.description = str(self.device.name)
+        self.profiler = None
         self.cuda_graph = None
         if cuda_graph:
             # Warp's upstream viewer uses the same single-step graph capture.
@@ -61,22 +64,38 @@ class WarpPhysics:
         if not isinstance(steps, int) or steps < 1:
             raise ValueError('GPU step count must be a positive integer')
         with self.wp.ScopedDevice(self.device):
-            self.gpu_data.ctrl.assign(np.asarray(self.host.ctrl, dtype=np.float32)[None, :])
+            profiler = self.profiler
+            measure = profiler.measure if profiler else lambda label: nullcontext()
+            with measure('control_upload_submit'):
+                self.gpu_data.ctrl.assign(np.asarray(self.host.ctrl, dtype=np.float32)[None, :])
             for _ in range(steps):
-                if self.cuda_graph is None:
-                    self.mjw.step(self.gpu_model, self.gpu_data)
-                else:
-                    self.wp.capture_launch(self.cuda_graph)
-                # Read after each step: each count can exceed its capacity even
-                # if the array writes are guarded by the backend.
-                if self.capacity_probe.reached(self.gpu_data):
+                if profiler:
+                    with measure('cuda_event_bookkeeping'):
+                        profiler.begin_cuda_step()
+                with measure('physics_dispatch'):
+                    if self.cuda_graph is None:
+                        self.mjw.step(self.gpu_model, self.gpu_data)
+                    else:
+                        self.wp.capture_launch(self.cuda_graph)
+                if profiler:
+                    with measure('cuda_event_bookkeeping'):
+                        profiler.end_cuda_step()
+                # Read after each step, and never run another after overflow.
+                with measure('capacity_check_and_wait'):
+                    capacity_reached = self.capacity_probe.reached(self.gpu_data)
+                if capacity_reached:
                     raise RuntimeError('GPU collision/constraint buffer capacity reached; simulation stopped.')
-            self.host.qpos[:] = self.gpu_data.qpos.numpy()[0]
-            self.host.qvel[:] = self.gpu_data.qvel.numpy()[0]
-            self.host.time = float(self.gpu_data.time.numpy()[0])
-            if not (np.isfinite(self.host.qpos).all() and np.isfinite(self.host.qvel).all()
-                    and np.isfinite(self.host.time)):
-                raise RuntimeError('GPU simulation produced a non-finite state; simulation stopped.')
+                if profiler:
+                    with measure('cuda_event_bookkeeping'):
+                        profiler.collect_cuda_step()
+            with measure('state_download_and_validation'):
+                self.host.qpos[:] = self.gpu_data.qpos.numpy()[0]
+                self.host.qvel[:] = self.gpu_data.qvel.numpy()[0]
+                self.host.time = float(self.gpu_data.time.numpy()[0])
+                if not (np.isfinite(self.host.qpos).all() and np.isfinite(self.host.qvel).all()
+                        and np.isfinite(self.host.time)):
+                    raise RuntimeError('GPU simulation produced a non-finite state; simulation stopped.')
             # CPU mirror provides rendering, articulated frames, raycasts and
             # recomputed sensor samples; GPU state remains the integration source.
-            mujoco.mj_forward(self.model, self.host)
+            with measure('cpu_mirror_forward'):
+                mujoco.mj_forward(self.model, self.host)

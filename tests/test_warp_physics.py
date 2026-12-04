@@ -32,6 +32,7 @@ def fake_backend():
     b.mjw = FakeStepper()
     b.model, b.device, b.gpu_model = object(), 'fake', object()
     b.cuda_graph = None
+    b.profiler = None
     b.gpu_data = SimpleNamespace(ctrl=Array([[0.]]), time=Array([0.]), qpos=Array([[0., 0.]]),
                                  qvel=Array([[0., 0.]]), ncollision=Array([0]), nacon=Array([0]), nefc=Array([0]))
     b.capacity_probe = SimpleNamespace(reached=lambda d: (
@@ -92,6 +93,44 @@ class WarpBackendLogicTest(unittest.TestCase):
         self.assertAlmostEqual(b.gpu_data.time.values[0], .004)
         forward.assert_not_called()
 
+    def test_profiled_step_events_follow_capacity_sync(self):
+        from g1_sim.performance import PhysicsProfiler
+        order = []
+        class FakeWarp:
+            def Event(self, device, enable_timing=False):
+                return object()
+            def record_event(self, event):
+                order.append('event')
+            def get_event_elapsed_time(self, start, end, synchronize=True):
+                order.append('elapsed')
+                self.sync_flag = synchronize
+                return 1.5
+        wp = FakeWarp()
+        b = fake_backend()
+        b.profiler = PhysicsProfiler(wp=wp, device='fake')
+        b.capacity_probe.reached = lambda d: order.append('capacity') or False
+        with patch('g1_sim.warp_physics.mujoco.mj_forward'):
+            b.step(2)
+        self.assertEqual(order, ['event', 'event', 'capacity', 'elapsed'] * 2)
+        self.assertFalse(wp.sync_flag)
+        report = b.profiler.report_and_reset(1)
+        self.assertEqual(report['cuda_step_stream_ms_per_tick'], 3.)
+        self.assertEqual(report['counts']['physics_dispatch'], 2)
+        self.assertEqual(report['counts']['capacity_check_and_wait'], 2)
+        self.assertEqual(report['counts']['cpu_mirror_forward'], 1)
+
+    def test_profiled_overflow_still_aborts_before_next_step(self):
+        from g1_sim.performance import PhysicsProfiler
+        wp = SimpleNamespace(Event=lambda *a, **kw: object(), record_event=lambda e: None)
+        b = fake_backend()
+        b.profiler = PhysicsProfiler(wp=wp, device='fake')
+        b.capacity_probe.reached = lambda d: True
+        with patch('g1_sim.warp_physics.mujoco.mj_forward') as forward:
+            with self.assertRaisesRegex(RuntimeError, 'capacity'):
+                b.step(5)
+        self.assertAlmostEqual(b.gpu_data.time.values[0], .002)
+        forward.assert_not_called()
+
     def test_requested_gpu_never_falls_back_to_cpu(self):
         import sys
         from types import ModuleType
@@ -144,6 +183,24 @@ class WarpCudaIntegrationTest(unittest.TestCase):
                 self.assertAlmostEqual(graph.data.time, normal.data.time, places=6)
                 np.testing.assert_allclose(graph.data.qpos, normal.data.qpos, atol=1e-3, rtol=1e-3)
                 np.testing.assert_allclose(graph.data.qvel, normal.data.qvel, atol=2e-2, rtol=2e-2)
+
+    def test_profiled_cuda_step_keeps_state_and_reports_events(self):
+        from g1_sim.simulation import G1Simulation
+        path = os.environ.get('G1_MODEL_PATH', '/opt/humanoid/models/unitree_g1/scene.xml')
+        normal = G1Simulation(path, physics_backend='warp_cuda', locomotion=True)
+        profiled = G1Simulation(path, physics_backend='warp_cuda', locomotion=True)
+        profiled.enable_physics_profiling()
+        for _ in range(4):
+            normal.step(5)
+            profiled.step(5)
+        np.testing.assert_allclose(profiled.data.qpos, normal.data.qpos, atol=1e-3, rtol=1e-3)
+        np.testing.assert_allclose(profiled.data.qvel, normal.data.qvel, atol=2e-2, rtol=2e-2)
+        self.assertAlmostEqual(profiled.data.time, normal.data.time, places=6)
+        report = profiled.physics_profiler.report_and_reset(4)
+        self.assertEqual(report['counts']['cuda_step_events'], 20)
+        self.assertEqual(report['counts']['capacity_check_and_wait'], 20)
+        self.assertGreaterEqual(report['cuda_step_stream_ms_per_tick'], 0.)
+        self.assertGreaterEqual(report['wall_ms_per_tick']['physics_dispatch'], 0.)
 
     def test_real_cuda_step_and_command(self):
         from g1_sim.simulation import G1Simulation

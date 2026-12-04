@@ -10,6 +10,7 @@ control_panel=false
 host_ipc=false
 gpu=true
 cuda_graph=false
+physics_profiling=false
 backend_selected=
 locomotion=false
 multi_lidar=false
@@ -50,6 +51,7 @@ while (($#)); do
         --map-viewer) map_viewer=true ;;
         --control-panel) control_panel=true ;;
         --cuda-graph) cuda_graph=true ;;
+        --physics-profile) physics_profiling=true ;;
         --host-ipc) host_ipc=true ;;
         --gpu|--cpu)
             if [[ -n "$backend_selected" && "$backend_selected" != "$1" ]]; then
@@ -72,7 +74,7 @@ while (($#)); do
             fi
             imu_noise_seed="$2"; noise_seed_set=true; shift ;;
         *)
-            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam|--walking-slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--slam-start origin|offset] [--slam-evaluate] [--map-viewer] [--control-panel] [--host-ipc] [--gpu|--cpu] [--cuda-graph] [--locomotion] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
+            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam|--walking-slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--slam-start origin|offset] [--slam-evaluate] [--map-viewer] [--control-panel] [--host-ipc] [--gpu|--cpu] [--cuda-graph] [--physics-profile] [--locomotion] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
             exit 1 ;;
     esac
     shift
@@ -87,6 +89,10 @@ if [[ "$control_panel" == true && "$mode" != --walking-slam && ( "$mode" != stan
     exit 1
 fi
 
+if [[ "$physics_profiling" == true && "$gpu" != true ]]; then
+    echo '--physics-profile requires --gpu (warp_cuda).' >&2
+    exit 1
+fi
 if [[ "$cuda_graph" == true && "$gpu" != true ]]; then
     echo '--cuda-graph requires --gpu (warp_cuda); CPU fallback is not allowed.' >&2
     exit 1
@@ -216,6 +222,13 @@ if [[ "$fusion_ablation" == true ]]; then
 fi
 if [[ "$map_viewer" == true ]]; then
     command+=(map_viewer:=true)
+fi
+if [[ "$physics_profiling" == true ]]; then
+    if [[ "$mode" == standalone && "$control_panel" != true ]]; then
+        command+=(-p physics_profiling:=true)
+    else
+        command+=(physics_profiling:=true)
+    fi
 fi
 if [[ "$cuda_graph" == true ]]; then
     if [[ "$mode" == standalone && "$control_panel" != true ]]; then

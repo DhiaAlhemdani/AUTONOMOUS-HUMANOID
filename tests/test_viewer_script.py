@@ -152,6 +152,19 @@ print(json.dumps(sys.argv[1:]))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('requires --gpu', result.stderr)
 
+    def test_physics_profiling_is_opt_in_and_forwarded(self):
+        for options in [('--physics-profile',),
+                        ('--physics-profile', '--locomotion', '--control-panel'),
+                        ('--physics-profile', '--walking-slam', '--slam-directory', '/data/walk'),
+                        ('--physics-profile', '--mapping')]:
+            result = self.run_viewer(*options)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('physics_profiling:=true', json.loads(result.stdout))
+        self.assertNotIn('physics_profiling:=true', json.loads(self.run_viewer().stdout))
+        result = self.run_viewer('--cpu', '--physics-profile')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('requires --gpu', result.stderr)
+
     def test_cpu_fallback_is_explicit_and_conflicting_flags_fail(self):
         result = self.run_viewer('--cpu')
         self.assertEqual(result.returncode, 0, result.stderr)

@@ -357,6 +357,46 @@ instrumentation, not a guarantee that the system will run in real time or that
 mapping accuracy will improve. Direct launch users can disable the reports with
 `performance_logging:=false`.
 
+To diagnose the `physics_and_policy` bucket on CUDA, use the optional
+`--physics-profile` flag with the same walking-SLAM settings and a **new** run
+directory. Direct ROS users can pass `physics_profiling:=true`; this also enables
+performance reports. For example:
+
+```sh
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --walking-slam \
+  --slam-directory /data/walking-slam-profile-01 --map-viewer --control-panel --physics-profile
+```
+
+After warm-up, `G1_PERFORMANCE` includes `physics_profile`:
+
+- `wall_ms_per_tick` breaks down policy updates, control upload submission,
+  physics dispatch calls, capacity checks and their waits, state downloads and
+  validation, CPU `mj_forward`, and CUDA event bookkeeping. Values are averages
+  over **all** ticks; `counts` gives the number of calls in the window.
+  `configuration` reports graph replay, conditional solver mode and iteration
+  limits; those limits are not the actual number of solver iterations.
+- `cuda_step_stream_ms_per_tick` sums CUDA event intervals spanning each physics
+  step, averaged per tick. It is an **elapsed stream interval**, not active
+  kernel time or utilization: it can include idle gaps waiting for Python to
+  submit work, GPU scheduling contention, or internal waits. It overlaps the
+  wall buckets and must **not** be added to them or subtracted to infer idle time.
+  CUDA event resolution and profiling overhead limit fine-grained interpretation.
+- `physics_dispatch` can itself block, and `capacity_check_and_wait` includes
+  waiting for earlier GPU work; neither isolates just launch or check overhead.
+  Upload timing measures submission, not necessarily completed transfer.
+  In the pinned Warp implementation, when conditional solver mode is enabled
+  but the physics step is not graph-captured, `capture_while` uses a host-side
+  condition read and stream synchronization inside the dispatch call. This is a
+  possible source of waits, not proof of the measured bottleneck.
+
+Profiling inserts events and timing calls on every step, so compare its real-time
+factor against a run **without** profiling to assess measurement overhead. It
+uses the existing per-step synchronous capacity read before querying events,
+without an additional device synchronization. Capacity failures still stop before
+the next step. For active kernel time or GPU utilization, use an external GPU
+profiler; these intervals alone cannot establish those quantities. GPU profiling
+and event timing have not been validated in environments without a CUDA device.
+
 The walking-SLAM RViz configuration displays the G1 meshes in
 `g1_tracking_link`, positioned using the latest estimated SLAM/ICP TF. Mesh
 articulation is exact simulator kinematics; the latest TF and joint samples may
