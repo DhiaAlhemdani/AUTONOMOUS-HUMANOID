@@ -1,7 +1,8 @@
 services:
   humanoid:
-    # Build the CPU base and GPU image first; see README.
-    image: autonomous-humanoid:gpu
+    build:
+      context: .
+    image: autonomous-humanoid:sim
     stdin_open: true
     tty: true
     volumes:
@@ -19,7 +20,9 @@ services:
   humanoid-cpu:
     build:
       context: .
-    image: autonomous-humanoid:local
+    image: autonomous-humanoid:sim
+    environment:
+      G1_PHYSICS_BACKEND: cpu
     stdin_open: true
     tty: true
 

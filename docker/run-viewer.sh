@@ -217,14 +217,15 @@ fi
 if [[ ( "$mode" == --walking-slam || ( "$mode" == standalone && "$control_panel" == true ) ) && "$gpu" != true ]]; then
     command+=(physics_backend:=cpu)
 fi
-image=autonomous-humanoid:local
+image=autonomous-humanoid:sim
 gpu_options=()
 render_software=1
+physics_backend=cpu
 if [[ "$gpu" == true ]]; then
-    image=autonomous-humanoid:gpu
     gpu_options+=(--gpus all -e NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics,display
                   -v g1-warp-cache:/var/cache/g1-warp)
     render_software=0
+    physics_backend=warp_cuda
     if [[ "$mode" == standalone && "$control_panel" != true ]]; then
         command+=(-p physics_backend:=warp_cuda)
     else
@@ -239,6 +240,7 @@ fi
 
 docker run --rm -it --name g1-sim "${ipc_options[@]}" "${gpu_options[@]}" \
     -e DISPLAY -e XAUTHORITY=/tmp/.g1-Xauthority -e LIBGL_ALWAYS_SOFTWARE="$render_software" \
+    -e G1_PHYSICS_BACKEND="$physics_backend" \
     -v /tmp/.X11-unix:/tmp/.X11-unix:ro \
     -v "$auth_file:/tmp/.g1-Xauthority:ro" \
     -v g1-rtabmap:/data \

@@ -1,4 +1,4 @@
-"""Backend policy tests; optional real CUDA smoke requires GPU image."""
+"""Backend policy tests; optional real CUDA smoke requires NVIDIA runtime."""
 import os
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -76,7 +76,7 @@ class WarpBackendLogicTest(unittest.TestCase):
                 WarpPhysics(object(), object())
 
 
-@unittest.skipUnless(os.environ.get('G1_TEST_GPU') == '1', 'Requires CUDA and optional GPU image')
+@unittest.skipUnless(os.environ.get('G1_TEST_GPU') == '1', 'Requires CUDA and the NVIDIA container runtime')
 class WarpCudaIntegrationTest(unittest.TestCase):
     def test_real_cuda_step_and_command(self):
         from g1_sim.simulation import G1Simulation

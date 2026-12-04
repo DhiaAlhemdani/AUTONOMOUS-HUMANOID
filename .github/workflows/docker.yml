@@ -50,7 +50,7 @@ jobs:
       - name: Smoke test ROS 2 and ONNX Runtime
         run: |
           docker run --rm autonomous-humanoid:ci ros2 pkg prefix rclpy
-          docker run --rm autonomous-humanoid:ci python3 -c 'import numpy, onnxruntime; print("NumPy", numpy.__version__, "ONNX Runtime", onnxruntime.__version__)'
+          docker run --rm autonomous-humanoid:ci python3 -c 'import numpy, onnxruntime, warp, mujoco.mjx; print("NumPy", numpy.__version__, "ONNX Runtime", onnxruntime.__version__, "Warp", warp.__version__)'
 
       - name: Test G1 MuJoCo simulation and ROS bridge
         run: |
@@ -59,7 +59,7 @@ jobs:
           docker run --rm autonomous-humanoid:ci ros2 pkg prefix rtabmap_odom
           docker run --rm autonomous-humanoid:ci ros2 pkg prefix robot_localization
           docker run --rm autonomous-humanoid:ci ros2 pkg prefix imu_filter_madgwick
-          docker run --rm -e G1_TEST_RENDER=1 -e G1_TEST_MAPPING=1 autonomous-humanoid:ci python3 -m unittest discover -s /workspace/tests -v
+          docker run --rm -e G1_PHYSICS_BACKEND=cpu -e G1_TEST_RENDER=1 -e G1_TEST_MAPPING=1 autonomous-humanoid:ci python3 -m unittest discover -s /workspace/tests -v
 
       - name: Smoke test RViz with a virtual display
         run: |

@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # Simulation-only ROS 2 Jazzy + MuJoCo foundation.
 FROM ros:jazzy-ros-base
 
@@ -11,7 +12,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PIP_NO_CACHE_DIR=1 \
     MUJOCO_GL=egl \
     EGL_PLATFORM=surfaceless \
-    LIBGL_ALWAYS_SOFTWARE=1
+    LIBGL_ALWAYS_SOFTWARE=1 \
+    WARP_CACHE_PATH=/var/cache/g1-warp/1.9.1 \
+    G1_PHYSICS_BACKEND=warp_cuda
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git libgl1 libegl1 libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libx11-6 libxcursor1 \
@@ -40,6 +43,23 @@ RUN mkdir -p /tmp/verified-wheels \
     && python3 -m pip install --break-system-packages -r /tmp/requirements.txt \
     && rm -rf /tmp/requirements.txt /tmp/wheelhouse /tmp/verified-wheels
 
+# MJX 3.3.7 bundles the MuJoCo Warp implementation. The CPU JAX wheel is an
+# import dependency; Warp itself runs the physics kernels on the CUDA device.
+# The bind mount avoids putting the host wheelhouse in an image layer. Optional
+# host-prefetched wheels are verified before use; missing packages can be fetched
+# from PyPI. Pin transitive large packages too, to match the wheel manifest.
+RUN --mount=type=bind,source=gpu-wheelhouse,target=/tmp/gpu-wheelhouse,ro \
+    while read -r hash filename; do \
+        if [ -f "/tmp/gpu-wheelhouse/$filename" ]; then \
+            printf '%s  %s\n' "$hash" "/tmp/gpu-wheelhouse/$filename" | sha256sum -c - \
+              && python3 -m pip install --break-system-packages --no-deps "/tmp/gpu-wheelhouse/$filename" || exit 1; \
+        fi; \
+    done < /tmp/gpu-wheelhouse/SHA256SUMS \
+    && python3 -m pip install --break-system-packages \
+        'numpy>=1.26.4,<2' 'jax==0.5.3' 'jaxlib==0.5.3' \
+        'mujoco-mjx==3.3.7' 'warp-lang==1.9.1' 'scipy==1.17.1' \
+        'ml-dtypes==0.5.4' 'opt-einsum==3.4.0' 'trimesh==5.2.2'
+
 # Download only the G1 model and its assets, pinned to a reproducible revision.
 # Its BSD-3-Clause license is retained alongside the model.
 ARG MENAGERIE_REV=79a68d43c43bf2a2b281495be4c0fe7759506db2
@@ -62,6 +82,10 @@ WORKDIR /workspace
 COPY src /workspace/src
 COPY scripts /workspace/scripts
 COPY wheelhouse/SHA256SUMS /workspace/wheelhouse/SHA256SUMS
+COPY gpu-wheelhouse/SHA256SUMS /workspace/gpu-wheelhouse/SHA256SUMS
+# Source configuration is included for offline regression tests.
+COPY Dockerfile docker-compose.yml /workspace/
+COPY docker/run-viewer.sh /workspace/docker/run-viewer.sh
 COPY tests /workspace/tests
 COPY docs /workspace/docs
 COPY LICENSE /workspace/LICENSE

@@ -149,8 +149,8 @@ class GpuDockerWheelTest(unittest.TestCase):
             pip = root / 'python3'
             pip.write_text("#!/bin/sh\necho \"$*\" >> \"$PIP_LOG\"\n")
             pip.chmod(0o755)
-            dockerfile = (fetch_wheels.ROOT / 'docker/Dockerfile.gpu').read_text()
-            command = dockerfile.split('RUN --mount=', 1)[1].split('\n', 1)[1]
+            dockerfile = (fetch_wheels.ROOT / 'Dockerfile').read_text()
+            command = dockerfile.split('RUN --mount=', 1)[1].split('\n', 1)[1].split('\n\n', 1)[0]
             command = command.replace('/tmp/gpu-wheelhouse', str(wheelhouse))
             env = dict(os.environ, PATH=f'{root}:' + os.environ['PATH'], PIP_LOG=str(root / 'pip.log'))
             result = subprocess.run(['/bin/sh', '-c', command], env=env, capture_output=True, text=True)

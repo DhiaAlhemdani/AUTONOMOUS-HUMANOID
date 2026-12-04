@@ -19,8 +19,8 @@ actuator setpoints—not safe commands for a physical robot.
 
 ## Run the G1 simulation
 
-On Ubuntu with Docker and the Compose plugin installed, build the CPU base and
-GPU image as described in the GPU section, then run from this repository:
+On Ubuntu with Docker and the Compose plugin installed, build the unified
+simulation image as described in the GPU section, then run from this repository:
 
 ```sh
 docker compose run --rm --name g1-sim humanoid ros2 run g1_sim g1_sim
@@ -29,7 +29,7 @@ docker compose run --rm --name g1-sim humanoid ros2 run g1_sim g1_sim
 This runs headless with CUDA physics and requires NVIDIA Container Toolkit. The
 GPU service does not silently fall back to CPU. For an explicit CPU-only run,
 use `docker compose run --rm --name g1-sim humanoid-cpu ros2 run g1_sim g1_sim`
-after `docker compose build humanoid-cpu`. Keep the terminal open. In a **second
+using the same `autonomous-humanoid:sim` image. Keep the terminal open. In a **second
 terminal**, enter the same container (important: separate containers do not necessarily discover each other):
 
 ```sh
@@ -65,7 +65,7 @@ ROS domain. This basic mode does not start the simulated sensors.
 
 The viewer is optional. It displays the **same simulation** that publishes the
 ROS topics, not a separate replay. Stop any existing `g1-sim` container first.
-Rebuild both the CPU base image and GPU image after updating the repository,
+Rebuild the simulation image after updating the repository,
 using the commands in the GPU section below.
 
 From a terminal in your logged-in Ubuntu desktop session, run:
@@ -83,7 +83,7 @@ images with this script, because an authorized client can interact with your
 desktop. This does not support a pure Wayland session without XWayland or a
 remote display. The default requests GPU physics and hardware rendering (the
 actual renderer depends on your graphics setup). Use `./docker/run-viewer.sh --cpu`
-for the CPU image and software rendering without NVIDIA Container Toolkit.
+for CPU physics and software rendering without NVIDIA Container Toolkit.
 
 The G1 opens in MuJoCo's window. As above, open a second terminal and use
 `docker exec -it g1-sim /humanoid-entrypoint.sh bash` to inspect topics or send
@@ -97,7 +97,7 @@ use the Compose command in the preceding section.
 The default viewer and Compose simulation use CUDA to step the original G1
 model with MuJoCo Warp. A short smoke test and viewer run succeeded on an RTX
 2060; this remains experimental and is not a validation of long trajectories or
-locomotion. The CPU image remains available for explicit CPU runs.
+locomotion. The same image supports explicit CPU runs.
 It uses the GPU for physics integration; it copies state back to a CPU MuJoCo
 mirror for kinematics, sensor reconstruction, LiDAR raycasts and the existing
 viewer. CPU `mj_forward` recomputes sensor quantities, so this is not an
@@ -106,42 +106,48 @@ by default, but the actual renderer depends on host graphics setup; CUDA
 physics does not prove GPU rendering. Performance may be slower than CPU for a
 single robot due to kernel launches and readbacks. The first run compiles CUDA
 kernels and may take minutes. The GPU commands keep compiled kernels in the
-`g1-warp-cache` Docker volume, separate from maps. The GPU backend has not been validated for walking,
-long trajectories, contact equivalence, or real-time use.
+`g1-warp-cache` Docker volume, separate from maps. One controlled GPU walking
+trial passed, but long-run stability, contact equivalence, and real-time use
+remain unvalidated.
 
 Prerequisites are an NVIDIA driver, a CUDA-capable GPU and NVIDIA Container
 Toolkit configured for Docker `--gpus`. The toolkit/runtime must actually pass
 through the GPU; a listed runtime alone doesn't prove it works. Build the
-normal image first, then a **separate** GPU image:
+single CPU/GPU image:
 
 ```sh
-docker --context default build --network=host -t autonomous-humanoid:local .
-docker --context default build --network=host -f docker/Dockerfile.gpu -t autonomous-humanoid:gpu .
+docker --context default build --network=host -t autonomous-humanoid:sim .
 ```
 
-If large downloads are interrupted during the GPU build, prefetch the pinned
-Python 3.12/x86-64 GPU wheels on the host, then rerun only the GPU build:
+If large downloads are interrupted during the image build, prefetch the pinned
+Python 3.12/x86-64 GPU wheels on the host, then rerun the build:
 
 ```sh
 python3 scripts/fetch_wheels.py gpu
-docker --context default build --network=host -f docker/Dockerfile.gpu -t autonomous-humanoid:gpu .
+docker --context default build --network=host -t autonomous-humanoid:sim .
 ```
 
 If the helper exhausts its retries, run it again: it resumes `.part` files and
 reuses complete wheels. It checks byte counts and SHA-256 before promoting a
-wheel; the GPU build checks the SHA-256 again. A mismatch stops the process;
+wheel; the image build checks the SHA-256 again. A mismatch stops the process;
 never disable integrity checks. Downloaded wheels in `gpu-wheelhouse/` are
 ignored by Git and are not added as image layers. This does not make the whole build
-necessarily offline: the CPU base image and any other dependencies are separate.
+necessarily offline: the ROS base image and other dependencies are separate.
 
-The GPU image sets `G1_PHYSICS_BACKEND=warp_cuda`, the default for the ROS
-node and mapping launch. Explicit ROS parameter/launch arguments can select
-`cpu`; the Python `G1Simulation` API and CPU image retain their CPU defaults.
+The image sets `G1_PHYSICS_BACKEND=warp_cuda`, the default for the ROS
+node and mapping launch. CPU Compose and viewer runs explicitly set `cpu`;
+direct `docker run` users can pass `-e G1_PHYSICS_BACKEND=cpu`. Explicit ROS
+parameter/launch arguments also select `cpu`; the Python `G1Simulation` API
+retains its CPU default.
 `docker/run-viewer.sh` defaults to GPU, accepts `--gpu` explicitly, and uses
 `--cpu` for CPU-only or unsupported fixture modes. There is no automatic CPU
 fallback if CUDA is unavailable.
 
-The second image installs pinned MuJoCo MJX 3.3.7 and Warp 1.9.1. MJX's
+After confirming the new image works, you may remove the old CPU-only tag with
+`docker image rm autonomous-humanoid:local` if it is no longer used. This does
+not remove map or Warp-cache volumes.
+
+The unified image installs pinned MuJoCo MJX 3.3.7 and Warp 1.9.1. MJX's
 bundled MuJoCo Warp uses CUDA for physics; CPU JAX is installed as a package
 import dependency, not as the physics device. The GPU backend refuses to fall
 back to CPU when CUDA is unavailable. Run this headless smoke test first:
@@ -149,7 +155,7 @@ back to CPU when CUDA is unavailable. Run this headless smoke test first:
 ```sh
 docker --context default run --rm --gpus all -v g1-warp-cache:/var/cache/g1-warp \
   -e NVIDIA_DRIVER_CAPABILITIES=compute,utility -e G1_TEST_GPU=1 \
-  autonomous-humanoid:gpu python3 -m unittest discover -s /workspace/tests -p test_warp_physics.py -v
+  autonomous-humanoid:sim python3 -m unittest discover -s /workspace/tests -p test_warp_physics.py -v
 ```
 
 The test checks a CUDA device, G1 stepping and a joint command; a passing result
@@ -197,14 +203,14 @@ interface or safety supervisor is provided. The policy is flat-ground only;
 falls and drift are possible, especially on obstacles or after disturbances.
 Do not use this code on a real robot.
 
-After pulling the current code, **rebuild both images** using the GPU build
-commands above (the policy is included in the base image). Run this headless
+After pulling the current code, **rebuild the image** using the build
+command above (the policy is included). Run this headless
 GPU evaluation before trying interactive commands:
 
 ```sh
 docker --context default run --rm --gpus all \
   -v g1-warp-cache:/var/cache/g1-warp -v g1-rtabmap:/data \
-  -e NVIDIA_DRIVER_CAPABILITIES=compute,utility autonomous-humanoid:gpu \
+  -e NVIDIA_DRIVER_CAPABILITIES=compute,utility autonomous-humanoid:sim \
   python3 /workspace/scripts/evaluate_locomotion.py --output /data/locomotion-gpu-01.json
 ```
 
@@ -249,7 +255,7 @@ require `--cpu`.
 ### Simulation control panel
 
 An optional desktop panel publishes `/g1/cmd_vel` for the experimental
-locomotion controller. Rebuild both images as above after updating the checkout.
+locomotion controller. Rebuild the image as above after updating the checkout.
 For standalone walking, run:
 
 ```sh
@@ -298,7 +304,7 @@ sensor-to-torso transforms do use exact simulator kinematics, and the policy
 itself uses privileged simulator state. This is not an entirely sensor-only
 robot stack or a validated real-world system.
 
-After pulling, rebuild both images with the GPU build commands above, then start
+After pulling, rebuild the image with the build command above, then start
 with a **new** `/data` directory (existing directories are never overwritten):
 
 ```sh
@@ -357,7 +363,7 @@ Stop any previous `g1-sim` container, then rebuild after pulling the latest code
 For the Ubuntu Docker Engine setup described above:
 
 ```sh
-docker --context default build --network=host -t autonomous-humanoid:local .
+docker --context default build --network=host -t autonomous-humanoid:sim .
 DOCKER_CONTEXT=default ./docker/run-viewer.sh --cpu --mapping
 ```
 
@@ -388,8 +394,8 @@ the next run. Closing just the viewer window leaves the simulation running headl
 For a headless alternative (same named volume):
 
 ```sh
-docker --context default run --rm -it --name g1-map -v g1-rtabmap:/data \
-  autonomous-humanoid:local ros2 launch g1_sim mapping.launch.py
+docker --context default run --rm -it --name g1-map -e G1_PHYSICS_BACKEND=cpu -v g1-rtabmap:/data \
+  autonomous-humanoid:sim ros2 launch g1_sim mapping.launch.py
 ```
 
 Don't run both examples simultaneously in the same ROS domain: they publish the
@@ -422,7 +428,7 @@ Rebuild the current checkout, then start a fresh mapping run (choose a new name
 each time; the parent `/data` already exists):
 
 ```sh
-docker --context default build --network=host -t autonomous-humanoid:local .
+docker --context default build --network=host -t autonomous-humanoid:sim .
 DOCKER_CONTEXT=default ./docker/run-viewer.sh --cpu --slam --slam-directory /data/slam-map-01 --map-viewer --host-ipc
 ```
 
@@ -460,14 +466,14 @@ reported a loop/proximity ID during this run; it is not evidence of present or
 accurate localization. Stop gracefully again. For headless use:
 
 ```sh
-docker --context default run --rm -it --name g1-sim -v g1-rtabmap:/data \
-  autonomous-humanoid:local ros2 launch g1_sim slam.launch.py run_directory:=/data/slam-map-02
+docker --context default run --rm -it --name g1-sim -e G1_PHYSICS_BACKEND=cpu -v g1-rtabmap:/data \
+  autonomous-humanoid:sim ros2 launch g1_sim slam.launch.py run_directory:=/data/slam-map-02
 # Once stopped, a new run can use mode:=localization source_map:=/data/slam-map-02/map.db
 ```
 
 Choose different directories for every attempt, including failed attempts. For
 the optional ROS/EGL smoke test in the rebuilt image, run
-`docker --context default run --rm -e G1_TEST_SLAM=1 autonomous-humanoid:local python3 -m unittest discover -s /workspace/tests -p test_slam_integration.py -v`.
+`docker --context default run --rm -e G1_PHYSICS_BACKEND=cpu -e G1_TEST_SLAM=1 autonomous-humanoid:sim python3 -m unittest discover -s /workspace/tests -p test_slam_integration.py -v`.
 It checks graph/TF and source-map preservation, not closure or localization
 accuracy.
 
@@ -494,7 +500,7 @@ are not proof of localization accuracy or continuing confidence.
 1. Rebuild and start a new mapping run (use a fresh directory on every attempt):
 
 ```sh
-docker --context default build --network=host -t autonomous-humanoid:local .
+docker --context default build --network=host -t autonomous-humanoid:sim .
 DOCKER_CONTEXT=default ./docker/run-viewer.sh --cpu --slam \
   --slam-directory /data/slam-eval-map-01 --slam-evaluate --map-viewer --host-ipc
 ```
@@ -509,7 +515,7 @@ new mapping directory and inspect logs. Don't seal a running map.
 2. After stopping mapping, bind the draft to the closed source map:
 
 ```sh
-docker --context default run --rm -v g1-rtabmap:/data autonomous-humanoid:local \
+docker --context default run --rm -v g1-rtabmap:/data autonomous-humanoid:sim \
   ros2 run g1_sim g1_seal_slam_calibration /data/slam-eval-map-01/calibration-draft.json
 ```
 
@@ -537,7 +543,7 @@ and logs `SLAM evaluation saved`. It can take many wall-clock minutes; timeout i
 4. Read the report after stopping:
 
 ```sh
-docker --context default run --rm -v g1-rtabmap:/data autonomous-humanoid:local \
+docker --context default run --rm -v g1-rtabmap:/data autonomous-humanoid:sim \
   cat /data/slam-eval-loc-01/localization-evaluation.json
 ```
 
@@ -554,7 +560,7 @@ it is not silently treated as a valid full experiment.
 The optional end-to-end smoke test is:
 
 ```sh
-docker --context default run --rm -e G1_TEST_SLAM_EVAL=1 autonomous-humanoid:local \
+docker --context default run --rm -e G1_PHYSICS_BACKEND=cpu -e G1_TEST_SLAM_EVAL=1 autonomous-humanoid:sim \
   python3 -m unittest discover -s /workspace/tests -p test_slam_integration.py -v
 ```
 
@@ -605,7 +611,7 @@ After updating the checkout, rebuild the image (the viewer needs the RViz packag
 With Docker context `default`, use the same host-network workaround if necessary:
 
 ```sh
-docker --context default build --network=host -t autonomous-humanoid:local .
+docker --context default build --network=host -t autonomous-humanoid:sim .
 DOCKER_CONTEXT=default ./docker/run-viewer.sh --cpu --mapping-sweep --map-viewer
 ```
 
@@ -656,7 +662,7 @@ odometry, not VIO, walking, balance, or a trained policy.
 Rebuild after pulling the changes and stop any previous `g1-sim` container:
 
 ```sh
-docker --context default build --network=host -t autonomous-humanoid:local .
+docker --context default build --network=host -t autonomous-humanoid:sim .
 DOCKER_CONTEXT=default ./docker/run-viewer.sh --cpu --mapping-sweep --map-viewer --multi-lidar --host-ipc
 ```
 
@@ -728,7 +734,7 @@ Stop the previous container, update the checkout and rebuild (new ROS packages
 are required), then run:
 
 ```sh
-docker --context default build --network=host -t autonomous-humanoid:local .
+docker --context default build --network=host -t autonomous-humanoid:sim .
 DOCKER_CONTEXT=default ./docker/run-viewer.sh --cpu --mapping --map-viewer --sensor-fusion --host-ipc
 ```
 
@@ -792,7 +798,7 @@ started alongside the simulator (the earlier run may already be stationary).
 After updating the checkout, rebuild the image and run:
 
 ```sh
-docker --context default build --network=host -t autonomous-humanoid:local .
+docker --context default build --network=host -t autonomous-humanoid:sim .
 DOCKER_CONTEXT=default ./docker/run-viewer.sh --cpu --mapping --map-viewer --sensor-fusion --evaluate-fusion --host-ipc
 ```
 
@@ -838,7 +844,7 @@ normal fusion pipeline, using the same simulated motion and sensor frames. Stop
 the previous container, update and rebuild, then run:
 
 ```sh
-docker --context default build --network=host -t autonomous-humanoid:local .
+docker --context default build --network=host -t autonomous-humanoid:sim .
 DOCKER_CONTEXT=default ./docker/run-viewer.sh --cpu --mapping --sensor-fusion --evaluate-fusion --fusion-ablation --host-ipc
 ```
 
@@ -895,7 +901,7 @@ only the IMU noise profile. Rebuild after updating; stop any previous container.
 First run the clean-IMU control:
 
 ```sh
-docker --context default build --network=host -t autonomous-humanoid:local .
+docker --context default build --network=host -t autonomous-humanoid:sim .
 DOCKER_CONTEXT=default ./docker/run-viewer.sh --cpu --mapping --sensor-fusion --evaluate-fusion --fusion-ablation --varied-motion --host-ipc
 ```
 
@@ -997,9 +1003,9 @@ For a repeat of the previous noisy headless test, stop the old container,
 update, rebuild and run:
 
 ```sh
-docker --context default build --network=host -t autonomous-humanoid:local .
-docker --context default run --rm -it --name g1-sim -v g1-rtabmap:/data \
-  autonomous-humanoid:local ros2 launch g1_sim mapping.launch.py \
+docker --context default build --network=host -t autonomous-humanoid:sim .
+docker --context default run --rm -it --name g1-sim -e G1_PHYSICS_BACKEND=cpu -v g1-rtabmap:/data \
+  autonomous-humanoid:sim ros2 launch g1_sim mapping.launch.py \
   motion_mode:=tethered_test multi_lidar:=true sensor_fusion:=true \
   evaluate_fusion:=true fusion_ablation:=true fixture_profile:=varied \
   imu_noise_profile:=moderate imu_noise_seed:=17
@@ -1039,8 +1045,8 @@ published to or consumed by the EKFs.
 Rebuild first; use a fresh recording name for each run. For example:
 
 ```sh
-docker --context default run --rm -it --name g1-sim -v g1-rtabmap:/data \
-  autonomous-humanoid:local ros2 launch g1_sim mapping.launch.py \
+docker --context default run --rm -it --name g1-sim -e G1_PHYSICS_BACKEND=cpu -v g1-rtabmap:/data \
+  autonomous-humanoid:sim ros2 launch g1_sim mapping.launch.py \
   motion_mode:=tethered_test multi_lidar:=true sensor_fusion:=true \
   evaluate_fusion:=true fusion_ablation:=true fixture_profile:=varied \
   imu_noise_profile:=moderate imu_noise_seed:=17 \
@@ -1063,11 +1069,11 @@ in the shared `/data` volume. Give the JSON report a fresh name as well:
 
 ```sh
 docker --context default run --name g1-replay -e ROS_DOMAIN_ID=53 -v g1-rtabmap:/data \
-  autonomous-humanoid:local ros2 launch g1_sim fusion_replay.launch.py \
+  autonomous-humanoid:sim ros2 launch g1_sim fusion_replay.launch.py \
   recording_path:=/data/fusion-input-seed17.sqlite \
   report_path:=/data/fusion-replay-seed17.json
 
-docker --context default run --rm -v g1-rtabmap:/data autonomous-humanoid:local \
+docker --context default run --rm -v g1-rtabmap:/data autonomous-humanoid:sim \
   cat /data/fusion-replay-seed17.json > fusion-replay-seed17.json
 docker --context default rm g1-replay
 ```
@@ -1100,11 +1106,11 @@ large and their I/O can alter scheduling. Wait until the replay container has
 fully exited and closed its logs, then summarize them:
 
 ```sh
-docker --context default run --rm -v g1-rtabmap:/data autonomous-humanoid:local \
+docker --context default run --rm -v g1-rtabmap:/data autonomous-humanoid:sim \
   ros2 run g1_sim g1_summarize_replay_debug \
   --directory /data/replay-debug-seed17 --output /data/replay-debug-summary-seed17.json
 
-docker --context default run --rm -v g1-rtabmap:/data autonomous-humanoid:local \
+docker --context default run --rm -v g1-rtabmap:/data autonomous-humanoid:sim \
   cat /data/replay-debug-summary-seed17.json > replay-debug-summary-seed17.json
 ```
 
@@ -1148,19 +1154,19 @@ snapshot. Press Ctrl+C in the original terminal to stop after inspection.
 To run all simulation and ROS integration tests inside the image:
 
 ```sh
-docker --context default run --rm -e G1_TEST_RENDER=1 -e G1_TEST_MAPPING=1 \
-  autonomous-humanoid:local python3 -m unittest discover -s /workspace/tests -v
+docker --context default run --rm -e G1_PHYSICS_BACKEND=cpu -e G1_TEST_RENDER=1 -e G1_TEST_MAPPING=1 \
+  autonomous-humanoid:sim python3 -m unittest discover -s /workspace/tests -v
 ```
 
 The upstream ROS entrypoint behavior is preserved by `/humanoid-entrypoint.sh`,
-which sources ROS and the built workspace. You can start a shell with
-`docker compose run --rm humanoid`. There is no privileged mode, device access,
-host networking, or GPU access by default.
+which sources ROS and the built workspace. `docker compose run --rm humanoid`
+requests an NVIDIA GPU; `docker compose run --rm humanoid-cpu` selects CPU
+without GPU access. Neither service uses privileged mode or host networking.
 
 
 ## Troubleshooting interrupted package downloads
 
-For the optional GPU image, use `python3 scripts/fetch_wheels.py gpu` as
+For the GPU dependencies, use `python3 scripts/fetch_wheels.py gpu` as
 described in the GPU section above.
 
 If your network drops large downloads during `docker build`, you can prefetch the
@@ -1169,7 +1175,7 @@ pinned x86-64 / Python 3.12 ONNX Runtime and MuJoCo wheels on the host:
 ```sh
 python3 scripts/fetch_wheels.py
 # Or fetch just one: python3 scripts/fetch_wheels.py onnxruntime
-docker --context default build --network=host -t autonomous-humanoid:local .
+docker --context default build --network=host -t autonomous-humanoid:sim .
 ```
 
 The helper retries interrupted downloads using HTTP Range requests when supported,
@@ -1203,5 +1209,5 @@ docker pull ghcr.io/dhiaalhemdani/autonomous-humanoid:latest
 docker run --rm -it ghcr.io/dhiaalhemdani/autonomous-humanoid:latest
 ```
 
-Private packages require GHCR authentication. CI builds for x86-64; Isaac Lab,
-Newton, GPU access, and any policy-transfer validation remain separate future work.
+Private packages require GHCR authentication. CI builds and runs CPU tests for x86-64; it does not validate CUDA. Isaac Lab,
+Newton, and policy-transfer validation remain separate future work.
