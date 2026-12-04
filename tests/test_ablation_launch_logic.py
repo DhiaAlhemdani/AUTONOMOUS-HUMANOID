@@ -48,7 +48,8 @@ class AblationLaunchLogicTest(unittest.TestCase):
                         'fusion_ablation': 'true', 'fixture_profile': 'straight',
                         'imu_noise_profile': 'none', 'imu_noise_seed': '17', 'database_path': '',
                         'fusion_recording_path': '', 'fusion_odometry': 'fused', 'slam_mode': 'off',
-                        'slam_directory': '', 'localization_map': '', 'slam_start': 'origin', 'evaluate_slam': 'false'}
+                        'slam_directory': '', 'localization_map': '', 'slam_start': 'origin', 'evaluate_slam': 'false',
+                        'rviz_software': 'false'}
 
     def tearDown(self):
         self.patch.stop()
@@ -124,6 +125,9 @@ class AblationLaunchLogicTest(unittest.TestCase):
         description = walking.generate_launch_description()
         include = description.args[0][-1]
         args = dict(include.kwargs['launch_arguments'])
+        declaration = next(a for a in description.args[0] if a.args and a.args[0] == 'rviz_software')
+        self.assertEqual(declaration.kwargs['default_value'], 'true')
+        self.assertEqual(args['rviz_software'].args[0], 'rviz_software')
         for key, value in {'motion_mode': 'physics', 'locomotion': 'true', 'sensor_fusion': 'true',
                            'multi_lidar': 'true', 'slam_mode': 'mapping', 'fusion_odometry': 'icp',
                            'robot_visuals': 'false', 'fixture_profile': 'straight', 'evaluate_slam': 'false'}.items():
@@ -152,6 +156,14 @@ class AblationLaunchLogicTest(unittest.TestCase):
             self.assertEqual(mapper['parameters'][0]['Grid/RayTracing'].args[0], 'false')
             self.assertFalse(any('ground_truth' in str(v) for v in mapper['remappings']))
             self.assertIn('g1_slam_monitor', nodes)
+            self.assertNotIn('LIBGL_ALWAYS_SOFTWARE', nodes['g1_map_viewer'].kwargs['additional_env'])
+            software_run = {**base, 'rviz_software': 'true', 'slam_directory': str(Path(tmp) / 'software')}
+            software_nodes = {a.kwargs['name']: a for a in self.launch._start_nodes(software_run) if a.kwargs.get('package')}
+            env = software_nodes['g1_map_viewer'].kwargs['additional_env']
+            self.assertEqual(env['LIBGL_ALWAYS_SOFTWARE'], '1')
+            self.assertEqual(env['__GLX_VENDOR_LIBRARY_NAME'], 'mesa')
+            self.assertNotIn('additional_env', software_nodes['g1_sim'].kwargs)
+            self.assertEqual(software_nodes['g1_sim'].kwargs['parameters'][0]['physics_backend'], 'warp_cuda')
             for updates in [{'locomotion': 'false'}, {'slam_start': 'offset'}, {'evaluate_slam': 'true'},
                             {'fusion_odometry': 'fused'}, {'fixture_profile': 'loop'},
                             {'multi_lidar': 'false'}, {'motion_mode': 'tethered_test'}]:

@@ -16,6 +16,7 @@ def generate_launch_description():
                               choices=['warp_cuda', 'cpu']),
         DeclareLaunchArgument('viewer', default_value='false'),
         DeclareLaunchArgument('map_viewer', default_value='false'),
+        DeclareLaunchArgument('rviz_software', default_value='true', choices=['true', 'false']),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(PathJoinSubstitution([FindPackageShare('g1_sim'), 'launch', 'mapping.launch.py'])),
             launch_arguments={'motion_mode': 'physics', 'locomotion': 'true',
@@ -28,5 +29,6 @@ def generate_launch_description():
                               'viewer': LaunchConfiguration('viewer'),
                               # Never publish ground-truth RViz robot markers in SLAM.
                               'robot_visuals': 'false',
-                              'map_viewer': LaunchConfiguration('map_viewer')}.items()),
+                              'map_viewer': LaunchConfiguration('map_viewer'),
+                              'rviz_software': LaunchConfiguration('rviz_software')}.items()),
     ])

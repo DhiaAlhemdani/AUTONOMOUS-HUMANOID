@@ -142,11 +142,15 @@ def _start_nodes(context):
         package='rtabmap_slam', executable='rtabmap', namespace='rtabmap',
         name='rtabmap', output='screen', parameters=[mapper_parameters],
         remappings=remappings)
+    # Select software GL only for this RViz child, never for the simulator or CUDA.
+    rviz_env = {'QT_QPA_PLATFORM': 'xcb', 'QT_X11_NO_MITSHM': '1', 'EGL_PLATFORM': 'x11'}
+    if LaunchConfiguration('rviz_software').perform(context).lower() in ('true', '1'):
+        rviz_env.update({'LIBGL_ALWAYS_SOFTWARE': '1', '__GLX_VENDOR_LIBRARY_NAME': 'mesa'})
     map_viewer = Node(
         package='rviz2', executable='rviz2', name='g1_map_viewer', output='screen',
         arguments=['-d', PathJoinSubstitution([FindPackageShare('g1_sim'), 'rviz', 'mapping.rviz'])],
         parameters=[{'use_sim_time': True}],
-        additional_env={'QT_QPA_PLATFORM': 'xcb', 'QT_X11_NO_MITSHM': '1', 'EGL_PLATFORM': 'x11'},
+        additional_env=rviz_env,
         condition=IfCondition(LaunchConfiguration('map_viewer')))
     fusion_nodes = []
     if fusion:
@@ -286,6 +290,8 @@ def generate_launch_description():
                               description='Experimental untethered walking policy'),
         DeclareLaunchArgument('viewer', default_value='false', description='Show MuJoCo viewer'),
         DeclareLaunchArgument('map_viewer', default_value='false', description='Show RViz map viewer'),
+        DeclareLaunchArgument('rviz_software', default_value='false', choices=['true', 'false'],
+                              description='Use Mesa software GL for RViz only'),
         DeclareLaunchArgument('robot_visuals', default_value=LaunchConfiguration('map_viewer'),
                               description='Publish G1 visual markers (defaults to map_viewer)'),
         DeclareLaunchArgument('fixture_profile', default_value='straight', choices=['straight', 'varied', 'loop'],

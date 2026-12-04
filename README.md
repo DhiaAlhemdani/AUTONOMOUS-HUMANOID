@@ -266,10 +266,14 @@ DOCKER_CONTEXT=default ./docker/run-viewer.sh --walking-slam \
   --slam-directory /data/walking-slam-01 --map-viewer
 ```
 
-This integration has not yet been tested end-to-end with ROS and CUDA. Startup
-may compile additional Warp kernels and run much slower than real time; GPU
-memory or EGL may also be limiting. `--host-ipc` is an optional X11 workaround
-that reduces container isolation. Watch the viewer and the `G1_SLAM_STATUS`
+One reported CUDA walking-SLAM run produced ICP and RTAB-Map graph messages,
+but mapping accuracy and robustness while walking remain unvalidated. RViz uses
+Mesa software rendering by default in this mode, without changing CUDA physics
+or the simulator renderer. Direct ROS launch users can select hardware RViz by
+setting `rviz_software:=false` if their graphics setup supports it. Startup may
+compile additional Warp kernels and run much slower than real time; GPU memory
+or EGL may also be limiting. `--host-ipc` is an optional X11 workaround that
+reduces container isolation. Watch the viewer and the `G1_SLAM_STATUS`
 logs; wait until info/graph samples arrive before commanding motion. Nonzero
 counts or an RViz map show data flow, **not** SLAM accuracy or loop closure.
 
