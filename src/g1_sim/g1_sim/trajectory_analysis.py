@@ -180,3 +180,56 @@ def compare_common(truth_samples, streams, reference='icp', *, max_truth_gap=0.0
             'max_estimate_interpolation_gap_s': max_estimate_gap,
             'method': 'Reference timestamps common to all streams; interpolate without extrapolation, independently align each at the same first common time.',
             'streams': results}
+
+
+def initialization_diagnostic(truth_samples, estimate_samples, *, max_truth_gap=0.05):
+    """First-aligned early orientation trace and sensitivity to later anchors.
+
+    Timestamps are absolute simulation seconds. Anchor selection may include a
+    different remaining interval; this is not an independent accuracy benchmark.
+    """
+    if not math.isfinite(max_truth_gap) or max_truth_gap <= 0:
+        raise ValueError('Truth interpolation gap must be finite and positive')
+    truth, _ = _prepare(truth_samples)
+    estimates, _ = _prepare(estimate_samples)
+    if len(truth) < 2 or len(estimates) < 2:
+        raise ValueError('Need valid truth and orientation estimates')
+    times = [x[0] for x in truth]
+    pairs = []
+    for t, p, q in estimates:
+        gt = _interpolate(truth, times, t, max_truth_gap)
+        if gt is not None:
+            pairs.append((t, p, q, *gt))
+    if len(pairs) < 2:
+        raise ValueError('Fewer than two matched poses for initialization diagnostic')
+    alignment = rotation(pairs[0][4]) @ rotation(pairs[0][2]).T
+    trace = []
+    for target in (0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 3.0, 5.0):
+        candidates = [p for p in pairs if target <= p[0] <= target + 0.1]
+        if not candidates:
+            trace.append({'target_stamp_s': target, 'sample': None})
+            continue
+        t, _, q, _, gtq = candidates[0]
+        matrix = rotation(gtq).T @ alignment @ rotation(q)
+        angle = math.degrees(math.acos(float(np.clip((np.trace(matrix) - 1) / 2, -1, 1))))
+        roll = math.degrees(math.atan2(matrix[2, 1], matrix[2, 2]))
+        pitch = math.degrees(math.atan2(-matrix[2, 0], math.hypot(matrix[2, 1], matrix[2, 2])))
+        yaw = math.degrees(math.atan2(matrix[1, 0], matrix[0, 0]))
+        trace.append({'target_stamp_s': target, 'sample': {'stamp_s': t, 'angle_deg': angle,
+                      'roll_deg': roll, 'pitch_deg': pitch, 'yaw_deg': yaw}})
+    sensitivity = []
+    for anchor in (0.0, 0.2, 0.5, 1.0, 3.0):
+        selected = [p[:3] for p in pairs if p[0] >= anchor]
+        if len(selected) < 2:
+            sensitivity.append({'requested_anchor_s': anchor, 'error': 'Insufficient later samples'})
+            continue
+        stats = analyze(truth, selected, max_truth_gap=max_truth_gap)
+        sensitivity.append({'requested_anchor_s': anchor, 'actual_anchor_s': stats['first_stamp_s'],
+                            'last_stamp_s': stats['last_stamp_s'], 'samples': stats['matched_samples'],
+                            'translation_rmse_m': stats['translation_error_m']['rmse'],
+                            'rotation_rmse_deg': stats['rotation_error_deg']['rmse'],
+                            'rotation_max_deg': stats['rotation_error_deg']['max']})
+    return {'trace_alignment_stamp_s': pairs[0][0],
+            'trace_definition': 'Relative to first matched truth and estimate orientation; ZYX body-axis error. No extrapolation.',
+            'orientation_trace': trace, 'anchor_sensitivity': sensitivity,
+            'anchor_note': 'Each anchor changes the alignment and the remaining evaluation interval; not a controlled performance ranking.'}

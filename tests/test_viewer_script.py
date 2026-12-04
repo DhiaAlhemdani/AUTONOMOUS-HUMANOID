@@ -75,6 +75,18 @@ print(json.dumps(sys.argv[1:]))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('fusion_ablation:=true', json.loads(result.stdout))
 
+    def test_seeded_noise_and_varied_motion_forwarded(self):
+        result = self.run_viewer('--mapping', '--sensor-fusion', '--evaluate-fusion', '--fusion-ablation',
+                                 '--varied-motion', '--imu-noise', '--imu-seed', '37')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = json.loads(result.stdout)
+        self.assertIn('fixture_profile:=varied', args)
+        self.assertIn('imu_noise_profile:=moderate', args)
+        self.assertIn('imu_noise_seed:=37', args)
+        for options in [('--varied-motion',), ('--imu-noise',), ('--imu-seed', 'bad'),
+                        ('--mapping', '--sensor-fusion', '--evaluate-fusion', '--fusion-ablation', '--imu-seed', '17')]:
+            self.assertNotEqual(self.run_viewer(*options).returncode, 0)
+
     def test_invalid_combinations_are_rejected(self):
         for options in [('--map-viewer',), ('--multi-lidar',), ('--evaluate-fusion',), ('--fusion-ablation',), ('--mapping', '--sensor-fusion', '--fusion-ablation'), ('--sensor-fusion',), ('--mapping-sweep', '--sensor-fusion'), ('--mapping', '--mapping-sweep'), ('--invalid',)]:
             with self.subTest(options=options):

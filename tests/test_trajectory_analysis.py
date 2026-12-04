@@ -96,3 +96,27 @@ class CommonComparisonTest(unittest.TestCase):
         self.assertAlmostEqual(phases['motion_5_25s']['pitch']['mean_signed'], 2)
         self.assertAlmostEqual(phases['post_motion_25s_plus']['roll']['rmse'], 0)
         self.assertEqual(phases['settling_0_5s']['samples'], 2)
+
+
+class InitializationDiagnosticTest(unittest.TestCase):
+    def test_early_rotation_transient_and_anchor_sensitivity(self):
+        from g1_sim.trajectory_analysis import initialization_diagnostic
+        q = (math.cos(math.radians(10)/2), math.sin(math.radians(10)/2), 0, 0)
+        truth = [sample(i * .05, (0, 0, 0)) for i in range(81)]
+        est = [sample(i * .05, (0, 0, 0), q if i < 4 else Q) for i in range(1, 81)]
+        result = initialization_diagnostic(truth, est, max_truth_gap=.051)
+        trace = {entry['target_stamp_s']: entry['sample'] for entry in result['orientation_trace']}
+        self.assertAlmostEqual(trace[.05]['angle_deg'], 0)
+        self.assertAlmostEqual(trace[.2]['roll_deg'], -10)
+        anchors = {entry['requested_anchor_s']: entry for entry in result['anchor_sensitivity']}
+        self.assertGreater(anchors[0.0]['rotation_rmse_deg'], 9)
+        self.assertLess(anchors[.2]['rotation_rmse_deg'], 1e-6)
+        self.assertEqual(anchors[.2]['actual_anchor_s'], .2)
+
+    def test_missing_data_does_not_extrapolate(self):
+        from g1_sim.trajectory_analysis import initialization_diagnostic
+        truth = [sample(t, (0, 0, 0)) for t in (1., 1.01, 1.02)]
+        report = initialization_diagnostic(truth, truth)
+        self.assertIsNone(report['orientation_trace'][0]['sample'])
+        self.assertAlmostEqual(report['trace_alignment_stamp_s'], 1.0)
+        self.assertIn('error', report['anchor_sensitivity'][-1])

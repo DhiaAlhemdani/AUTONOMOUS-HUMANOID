@@ -61,3 +61,20 @@ class FusionGeometryTest(unittest.TestCase):
         self.assertTrue(np.isfinite(after['accel']).all())
         self.assertGreater(np.linalg.norm(sim.data.qvel), 1e-6)
         self.assertEqual(sim.model.neq > 0, True)
+
+
+class FixtureProfileTest(unittest.TestCase):
+    def test_varied_fixture_changes_lateral_and_yaw_without_teleporting_body(self):
+        sims = [G1Simulation(MODEL_PATH, with_sensors=True, motion_mode='tethered_test', fixture_profile=profile)
+                for profile in ('straight', 'varied')]
+        for sim in sims:
+            sim.step(5000)
+        straight, varied = sims
+        self.assertGreater(abs(varied.data.mocap_pos[varied.fixture_id, 1]), .01)
+        self.assertGreater(abs(varied.data.mocap_quat[varied.fixture_id, 3]), .01)
+        self.assertAlmostEqual(straight.data.mocap_pos[straight.fixture_id, 1], 0.0)
+        self.assertGreater(abs(varied.data.body('pelvis').xpos[1] - straight.data.body('pelvis').xpos[1]), .01)
+        self.assertTrue(np.isfinite(varied.data.qvel).all())
+        self.assertGreater(np.linalg.norm(varied.data.qvel), 0.001)
+        with self.assertRaisesRegex(ValueError, 'requires tethered_test'):
+            G1Simulation(MODEL_PATH, with_sensors=True, fixture_profile='varied')

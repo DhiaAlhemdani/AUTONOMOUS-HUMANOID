@@ -25,6 +25,18 @@ def _start_nodes(context):
         raise ValueError('fusion_ablation requires sensor_fusion, evaluate_fusion and tethered_test')
     if evaluation and not fusion:
         raise ValueError('evaluate_fusion requires sensor_fusion:=true')
+    fixture_profile = LaunchConfiguration('fixture_profile').perform(context)
+    noise_profile = LaunchConfiguration('imu_noise_profile').perform(context)
+    try:
+        noise_seed = int(LaunchConfiguration('imu_noise_seed').perform(context))
+    except ValueError as exc:
+        raise ValueError('imu_noise_seed must be an integer') from exc
+    if not 0 <= noise_seed <= 4294967295:
+        raise ValueError('imu_noise_seed must be between 0 and 4294967295')
+    if fixture_profile not in ('straight', 'varied') or noise_profile not in ('none', 'moderate'):
+        raise ValueError('Unknown fixture or IMU noise profile')
+    if (fixture_profile != 'straight' or noise_profile != 'none') and not ablation:
+        raise ValueError('Varied fixture and IMU noise profiles require fusion_ablation')
     database = LaunchConfiguration('database_path').perform(context)
     if not database:
         if fusion:
@@ -41,6 +53,7 @@ def _start_nodes(context):
         parameters=[{'viewer': ParameterValue(LaunchConfiguration('viewer'), value_type=bool),
                      'enable_sensors': True, 'motion_mode': motion, 'use_sim_time': False,
                      'enable_multi_lidar': lidar, 'sensor_fusion': fusion, 'fusion_ablation': ablation,
+                     'fixture_profile': fixture_profile, 'imu_noise_profile': noise_profile, 'imu_noise_seed': noise_seed,
                      'publish_robot_visuals': ParameterValue(LaunchConfiguration('robot_visuals'), value_type=bool)}])
     mapper_parameters = {'use_sim_time': True, 'frame_id': 'base_link',
                          'odom_frame_id': 'odom', 'map_frame_id': 'map',
@@ -166,6 +179,11 @@ def generate_launch_description():
         DeclareLaunchArgument('map_viewer', default_value='false', description='Show RViz map viewer'),
         DeclareLaunchArgument('robot_visuals', default_value=LaunchConfiguration('map_viewer'),
                               description='Publish G1 visual markers (defaults to map_viewer)'),
+        DeclareLaunchArgument('fixture_profile', default_value='straight', choices=['straight', 'varied'],
+                              description='Scripted tether fixture trajectory'),
+        DeclareLaunchArgument('imu_noise_profile', default_value='none', choices=['none', 'moderate'],
+                              description='Add seeded measurement noise to IMU'),
+        DeclareLaunchArgument('imu_noise_seed', default_value='17', description='IMU noise PRNG seed'),
         DeclareLaunchArgument('fusion_ablation', default_value='false', choices=['true', 'false'],
                               description='Run parallel sensor and IMU controls during tethered evaluation'),
         DeclareLaunchArgument('evaluate_fusion', default_value='false', choices=['true', 'false'],

@@ -43,7 +43,8 @@ class AblationLaunchLogicTest(unittest.TestCase):
         spec.loader.exec_module(self.launch)
         self.context = {'motion_mode': 'tethered_test', 'multi_lidar': 'true',
                         'sensor_fusion': 'true', 'evaluate_fusion': 'true',
-                        'fusion_ablation': 'true', 'database_path': ''}
+                        'fusion_ablation': 'true', 'fixture_profile': 'straight',
+                        'imu_noise_profile': 'none', 'imu_noise_seed': '17', 'database_path': ''}
 
     def tearDown(self):
         self.patch.stop()
@@ -71,6 +72,18 @@ class AblationLaunchLogicTest(unittest.TestCase):
         self.assertTrue(no_attitude['imu0_remove_gravitational_acceleration'])
         evaluator = next(a for a in actions if a.kwargs.get('name') == 'g1_fusion_evaluation')
         self.assertIn('--ablation', evaluator.kwargs['cmd'])
+
+    def test_experiment_profiles_and_seed_reach_simulator(self):
+        context = {**self.context, 'fixture_profile': 'varied', 'imu_noise_profile': 'moderate', 'imu_noise_seed': '19'}
+        actions = self.launch._start_nodes(context)
+        node = next(a for a in actions if a.kwargs.get('name') == 'g1_sim')
+        params = node.kwargs['parameters'][0]
+        self.assertEqual(params['fixture_profile'], 'varied')
+        self.assertEqual(params['imu_noise_profile'], 'moderate')
+        self.assertEqual(params['imu_noise_seed'], 19)
+        for invalid in ('-1', '4294967296', 'not-an-integer'):
+            with self.assertRaisesRegex(ValueError, 'imu_noise_seed'):
+                self.launch._start_nodes({**context, 'imu_noise_seed': invalid})
 
     def test_ablation_rejects_non_comparable_configuration(self):
         for name, value in [('evaluate_fusion', 'false'), ('sensor_fusion', 'false'),

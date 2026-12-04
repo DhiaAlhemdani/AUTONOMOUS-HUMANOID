@@ -14,9 +14,15 @@ class G1Simulation:
     SWEEP_DURATION = 20.0  # simulated seconds
     SWEEP_DISTANCE = 1.2  # metres in world +X
 
-    def __init__(self, model_path, *, with_sensors=False, motion_mode='physics', with_lidar=False):
+    def __init__(self, model_path, *, with_sensors=False, motion_mode='physics', with_lidar=False,
+                 fixture_profile='straight'):
         if motion_mode not in ('physics', 'kinematic_sweep', 'tethered_test'):
             raise ValueError(f'Unknown simulation motion_mode: {motion_mode}')
+        if fixture_profile not in ('straight', 'varied'):
+            raise ValueError(f'Unknown fixture profile: {fixture_profile}')
+        if fixture_profile != 'straight' and motion_mode != 'tethered_test':
+            raise ValueError('Varied fixture profile requires tethered_test')
+        self.fixture_profile = fixture_profile
         if motion_mode == 'tethered_test' and not with_sensors:
             raise ValueError('tethered_test requires the sensor scene')
         if with_lidar and not with_sensors:
@@ -121,7 +127,16 @@ class G1Simulation:
                     # Smooth 0.6 m fixture translation after a 5 s settling period.
                     progress = min(max((self.data.time - 5.0) / 20.0, 0.0), 1.0)
                     smooth = progress * progress * (3.0 - 2.0 * progress)
-                    self.data.mocap_pos[self.fixture_id] = self.fixture_start + [0.6 * smooth, 0, 0]
+                    if self.fixture_profile == 'varied':
+                        # Bounded lateral, vertical and yaw motion; all return to zero.
+                        envelope = math.sin(math.pi * smooth)
+                        lateral = 0.18 * envelope * math.sin(2 * math.pi * smooth)
+                        vertical = 0.025 * envelope * math.sin(2 * math.pi * smooth)
+                        yaw = 0.25 * envelope * math.sin(2 * math.pi * smooth)
+                        self.data.mocap_pos[self.fixture_id] = self.fixture_start + [0.6 * smooth, lateral, vertical]
+                        self.data.mocap_quat[self.fixture_id] = [math.cos(yaw / 2), 0, 0, math.sin(yaw / 2)]
+                    else:
+                        self.data.mocap_pos[self.fixture_id] = self.fixture_start + [0.6 * smooth, 0, 0]
                 mujoco.mj_step(self.model, self.data)
             return
         # Mapping test only: interpolate a pose, freeze joints, and update kinematics.

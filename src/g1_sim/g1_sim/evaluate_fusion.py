@@ -5,7 +5,7 @@ import math
 import sys
 import time
 
-from .trajectory_analysis import analyze, compare_common
+from .trajectory_analysis import analyze, compare_common, initialization_diagnostic
 
 
 def _pose_sample(msg, pose):
@@ -28,6 +28,7 @@ def main():
     from rclpy.node import Node
     from geometry_msgs.msg import PoseStamped
     from nav_msgs.msg import Odometry
+    from sensor_msgs.msg import Imu
     from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
     from std_msgs.msg import String
 
@@ -41,7 +42,8 @@ def main():
     if args.ablation:
         samples.update({key: [] for key in control_topics})
     frame_errors = {key: 0 for key in samples}
-    source = []
+    imu_truth, imu_filtered = [], []
+    source, configuration = [], []
 
     def truth_callback(msg):
         if msg.header.frame_id != 'ground_truth_world':
@@ -55,7 +57,29 @@ def main():
             return
         samples[key].append(_pose_sample(msg, msg.pose.pose))
 
+    def imu_truth_callback(msg):
+        if msg.header.frame_id == 'ground_truth_world':
+            t, _, q = _pose_sample(msg, msg.pose)
+            imu_truth.append((t, (0.0, 0.0, 0.0), q))
+
+    def filtered_imu_callback(msg):
+        if msg.header.frame_id != 'imu_link' or msg.orientation_covariance[0] < 0:
+            return
+        t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        q = msg.orientation
+        imu_filtered.append((t, (0.0, 0.0, 0.0), (q.w, q.x, q.y, q.z)))
+
+    def config_callback(msg):
+        try:
+            value = json.loads(msg.data)
+            if isinstance(value, dict):
+                configuration[:] = [value]
+        except (ValueError, TypeError):
+            pass
+
     node.create_subscription(PoseStamped, '/g1/ground_truth/tracking_pose', truth_callback, 100)
+    node.create_subscription(PoseStamped, '/g1/ground_truth/imu_pose', imu_truth_callback, 100)
+    node.create_subscription(Imu, '/g1/fusion/imu', filtered_imu_callback, 100)
     node.create_subscription(Odometry, '/g1/fusion/odometry', lambda m: odom_callback(m, 'fused'), 100)
     node.create_subscription(Odometry, '/g1/fusion/icp_odom', lambda m: odom_callback(m, 'icp'), 100)
     if args.ablation:
@@ -63,6 +87,7 @@ def main():
             node.create_subscription(Odometry, topic, lambda m, key=key: odom_callback(m, key), 100)
     qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
     node.create_subscription(String, '/g1/odometry_source', lambda msg: source.__setitem__(slice(None), [msg.data]), qos)
+    node.create_subscription(String, '/g1/fusion/test_config', config_callback, qos)
     print(f'Recording up to {args.duration:g} simulation seconds (wall timeout {args.timeout:g} s)...', file=sys.stderr, flush=True)
     start = time.monotonic()
     try:
@@ -78,6 +103,8 @@ def main():
             raise ValueError('No odometry-source announcement; start a current fusion run')
         result = {'complete_duration': completed, 'requested_duration_s': args.duration,
                   'wall_elapsed_s': time.monotonic() - start, 'source': source[-1],
+                  'test_config': configuration[-1] if configuration else None,
+                  'imu_orientation_received_samples': {'truth': len(imu_truth), 'filtered': len(imu_filtered)},
                   'received_samples': {key: len(value) for key, value in samples.items()},
                   'frame_rejections': frame_errors, 'max_truth_interpolation_gap_s': args.max_truth_gap,
                   'alignment': 'Each estimate independently aligned to truth at its first matched pose; no trajectory fitting.',
@@ -88,6 +115,18 @@ def main():
                 result[key] = analyze(samples['truth'], samples[key], max_truth_gap=args.max_truth_gap)
             except ValueError as exc:
                 result[key] = {'error': str(exc)}
+        result['initialization_diagnostics'] = {}
+        init_streams = {'fused': (samples['truth'], samples['fused']),
+                        'icp': (samples['truth'], samples['icp']),
+                        'filtered_imu_orientation': (imu_truth, imu_filtered)}
+        if args.ablation:
+            init_streams.update({key: (samples['truth'], samples[key]) for key in ('no_imu', 'no_imu_attitude')})
+        for key, (truth_data, estimate_data) in init_streams.items():
+            try:
+                result['initialization_diagnostics'][key] = initialization_diagnostic(
+                    truth_data, estimate_data, max_truth_gap=args.max_truth_gap)
+            except ValueError as exc:
+                result['initialization_diagnostics'][key] = {'error': str(exc)}
         if args.ablation:
             groups = {'geometry': ('icp', 'depth_only', 'lidar_only'),
                       'imu': ('icp', 'fused', 'no_imu', 'no_imu_attitude')}

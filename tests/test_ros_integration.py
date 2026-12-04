@@ -274,6 +274,8 @@ class RosIntegrationTest(unittest.TestCase):
         process = None
         try:
             truth = node.create_publisher(PoseStamped, '/g1/ground_truth/tracking_pose', 100)
+            imu_truth = node.create_publisher(PoseStamped, '/g1/ground_truth/imu_pose', 100)
+            imu_filtered = node.create_publisher(Imu, '/g1/fusion/imu', 100)
             fused = node.create_publisher(Odometry, '/g1/fusion/odometry', 100)
             icp = node.create_publisher(Odometry, '/g1/fusion/icp_odom', 100)
             controls = [node.create_publisher(Odometry, f'/g1/ablation/{name}/odometry', 100)
@@ -282,11 +284,13 @@ class RosIntegrationTest(unittest.TestCase):
                              reliability=ReliabilityPolicy.RELIABLE)
             source = node.create_publisher(String, '/g1/odometry_source', qos)
             source.publish(String(data='sensor_fusion'))
+            config = node.create_publisher(String, '/g1/fusion/test_config', qos)
+            config.publish(String(data=json.dumps({'fixture_profile': 'varied', 'imu_noise_seed': 17})))
             process = subprocess.Popen(['ros2', 'run', 'g1_sim', 'g1_evaluate_fusion',
                                         '--ablation', '--duration', '2', '--timeout', '30'],
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             deadline = time.monotonic() + 25
-            publishers = [truth, fused, icp, *controls]
+            publishers = [truth, imu_truth, imu_filtered, fused, icp, *controls]
             while time.monotonic() < deadline and any(pub.get_subscription_count() < 1 for pub in publishers):
                 rclpy.spin_once(node, timeout_sec=0.05)
             self.assertTrue(all(pub.get_subscription_count() >= 1 for pub in publishers))
@@ -304,6 +308,12 @@ class RosIntegrationTest(unittest.TestCase):
                 odom.pose.pose.position.x = i * 0.001
                 odom.pose.pose.orientation.w = 1.0
                 truth.publish(gt)
+                imu_truth.publish(gt)
+                imu = Imu()
+                imu.header.stamp, imu.header.frame_id = stamp, 'imu_link'
+                imu.orientation.w = 1.0
+                imu.orientation_covariance[0] = 0.01
+                imu_filtered.publish(imu)
                 fused.publish(odom)
                 icp.publish(odom)
                 for publisher in controls:
@@ -316,6 +326,9 @@ class RosIntegrationTest(unittest.TestCase):
             self.assertGreater(report['fused']['matched_samples'], 2)
             self.assertGreater(report['icp']['matched_samples'], 2)
             self.assertLess(report['fused']['translation_error_m']['max'], 0.01)
+            self.assertEqual(report['test_config']['fixture_profile'], 'varied')
+            self.assertGreater(report['imu_orientation_received_samples']['filtered'], 2)
+            self.assertNotIn('error', report['initialization_diagnostics']['filtered_imu_orientation'])
             self.assertGreater(report['common_time_ablation']['imu']['common_samples'], 2)
             self.assertGreater(report['common_time_ablation']['geometry']['common_samples'], 2)
         finally:

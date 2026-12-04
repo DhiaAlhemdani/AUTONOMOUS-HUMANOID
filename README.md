@@ -472,6 +472,70 @@ cause. If a control is missing, the evaluator reports an error rather than
 silently treating it as zero. A successful single idealized run is not proof of
 accuracy under noise, diverse motion or full SLAM.
 
+### Seeded IMU noise, varied fixture motion, and initialization
+
+Run the same ablation twice with the **same varied fixture trajectory**, changing
+only the IMU noise profile. Rebuild after updating; stop any previous container.
+First run the clean-IMU control:
+
+```sh
+docker --context default build --network=host -t autonomous-humanoid:local .
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --mapping --sensor-fusion --evaluate-fusion --fusion-ablation --varied-motion --host-ipc
+```
+
+Wait until `g1_fusion_evaluation` finishes its report. **Before stopping the
+container**, save it from a second terminal:
+
+```sh
+docker --context default logs g1-sim 2>&1 | grep 'g1_fusion_evaluation' > fusion-varied-clean.txt
+```
+
+Stop the first run with Ctrl+C. Then run the same trajectory with additive noise:
+
+```sh
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --mapping --sensor-fusion --evaluate-fusion --fusion-ablation --varied-motion --imu-noise --imu-seed 17 --host-ipc
+```
+
+Wait for its report and save it **before** stopping the container:
+
+```sh
+docker --context default logs g1-sim 2>&1 | grep 'g1_fusion_evaluation' > fusion-varied-noisy-seed17.txt
+```
+
+Both start from a fresh simulated state; each chooses a new RTAB-Map database.
+The optional `--host-ipc` reduces isolation and can be omitted if unnecessary.
+The viewer and extra estimators can be slow; each report records 27 simulated
+seconds with a 600-second wall-clock timeout. Noisy profiles and varied fixture
+motion require the opt-in fusion ablation. The same seed reproduces the injected
+noise sequence for the same ordered samples; different seeds test different
+noise realizations. This is not a guarantee of identical ROS timing.
+
+The varied tether fixture follows the same forward path plus bounded lateral
+movement (target amplitude 0.18 m), vertical movement (0.025 m) and yaw
+rotation (0.25 rad); actual torso motion depends on dynamics and contact. It is
+still a mechanically driven fixture, not autonomous walking. The `moderate`
+noise profile adds independent zero-mean Gaussian noise at each IMU publication:
+standard deviation 0.01 rad/s per gyro axis and 0.1 m/s² per accelerometer axis.
+It is an illustrative per-sample model, **not** a sensor noise density or a
+hardware specification. There is no bias, random walk, saturation, or timestamp
+jitter model. Both profiles keep the same assumed gyro and accelerometer
+covariances, so the comparison does not also change those EKF settings. Camera
+and LiDAR measurements are unchanged; all runs use simulation-only data.
+
+`test_config` in the report identifies the trajectory, noise profile, seed,
+standard deviations and estimator covariances. `initialization_diagnostics`
+reports early orientation error at several simulation timestamps for the fused
+estimate, ICP, control EKFs, and the filtered IMU orientation. Filtered IMU
+orientation is compared with separately published ground-truth **IMU-frame**
+orientation, not the torso frame. Neither ground-truth pose is an estimator
+input. Each trace aligns its first matched pose; the anchor-sensitivity table
+repeats the alignment from later timestamps to reveal sensitivity to startup.
+Later anchors also shorten the evaluated interval, so differences are diagnostic,
+not a causal proof or a fair ranking of configurations. A missing stream is
+reported as an error instead of being treated as a zero error. Check common-time
+coverage and excluded samples before comparing the runs. More seeds and different
+motion/environment tests are still needed for conclusions.
+
 ### Compare the live map with the known scene
 
 While the same sweep container is **still running**, wait for the completion

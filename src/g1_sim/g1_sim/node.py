@@ -30,17 +30,26 @@ class G1SimNode(Node):
         self.declare_parameter('enable_multi_lidar', False)
         self.declare_parameter('sensor_fusion', False)
         self.declare_parameter('fusion_ablation', False)
+        self.declare_parameter('fixture_profile', 'straight')
+        self.declare_parameter('imu_noise_profile', 'none')
+        self.declare_parameter('imu_noise_seed', 17)
         self.sensors_enabled = self.get_parameter('enable_sensors').value
         motion_mode = self.get_parameter('motion_mode').value
         self.lidar_enabled = self.get_parameter('enable_multi_lidar').value
         self.sensor_fusion = self.get_parameter('sensor_fusion').value
         self.fusion_ablation = self.get_parameter('fusion_ablation').value
+        self.fixture_profile = self.get_parameter('fixture_profile').value
+        from .imu_noise import ImuNoise
+        self.imu_noise = ImuNoise(self.get_parameter('imu_noise_profile').value,
+                                  self.get_parameter('imu_noise_seed').value)
+        if self.imu_noise.profile != 'none' and not self.sensor_fusion:
+            raise ValueError('IMU noise experiment requires sensor_fusion')
         if self.fusion_ablation and not self.sensor_fusion:
             raise ValueError('Fusion ablation requires sensor_fusion')
         if self.sensor_fusion and (not self.sensors_enabled or not self.lidar_enabled or motion_mode not in ('physics', 'tethered_test')):
             raise ValueError('Sensor fusion requires sensors, multi-LiDAR and a physical mode; the kinematic sweep has no valid IMU')
         self.sim = G1Simulation(path, with_sensors=self.sensors_enabled, motion_mode=motion_mode,
-                                with_lidar=self.lidar_enabled)
+                                with_lidar=self.lidar_enabled, fixture_profile=self.fixture_profile)
         self.lidars = None
         if self.lidar_enabled:
             from .lidar import MultiLidar
@@ -80,10 +89,22 @@ class G1SimNode(Node):
             self.pose_pub = self.create_publisher(PoseStamped, '/g1/ground_truth/base_pose', 10)
             if self.sensor_fusion:
                 self.tracking_truth_pub = self.create_publisher(PoseStamped, '/g1/ground_truth/tracking_pose', 10)
+                self.imu_truth_pub = self.create_publisher(PoseStamped, '/g1/ground_truth/imu_pose', 10)
             source_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                                     durability=DurabilityPolicy.TRANSIENT_LOCAL)
             self.source_pub = self.create_publisher(String, '/g1/odometry_source', source_qos)
             self.source_pub.publish(String(data='sensor_fusion' if self.sensor_fusion else 'ground_truth'))
+            if self.sensor_fusion:
+                self.test_config_pub = self.create_publisher(String, '/g1/fusion/test_config', source_qos)
+                config = {'motion_mode': motion_mode, 'fixture_profile': self.fixture_profile,
+                          'imu_noise_profile': self.imu_noise.profile, 'imu_noise_seed': self.imu_noise.seed,
+                          'gyro_noise_std_rad_s': self.imu_noise.gyro_sigma,
+                          'accel_noise_std_m_s2': self.imu_noise.accel_sigma,
+                          'gyro_covariance_diag': 0.0001, 'accel_covariance_diag': 0.01,
+                          'noise_model': 'independent per-sample zero-mean Gaussian; no bias or random walk',
+                          'covariance_note': 'fixed assumed covariance in both noise profiles',
+                          'fusion_ablation': self.fusion_ablation}
+                self.test_config_pub.publish(String(data=json.dumps(config)))
             self.rgb_pub = self.create_publisher(Image, '/g1/camera/rgb/image_raw', 10)
             self.depth_pub = self.create_publisher(Image, '/g1/camera/depth/image_raw', 10)
             self.info_pub = self.create_publisher(CameraInfo, '/g1/camera/camera_info', 10)
@@ -238,6 +259,12 @@ class G1SimNode(Node):
             truth.pose.position.x, truth.pose.position.y, truth.pose.position.z = map(float, position)
             truth.pose.orientation.w, truth.pose.orientation.x, truth.pose.orientation.y, truth.pose.orientation.z = map(float, quaternion)
             self.tracking_truth_pub.publish(truth)
+            imu_truth = PoseStamped()
+            imu_truth.header = pose.header
+            position, quaternion = samples['imu']
+            imu_truth.pose.position.x, imu_truth.pose.position.y, imu_truth.pose.position.z = map(float, position)
+            imu_truth.pose.orientation.w, imu_truth.pose.orientation.x, imu_truth.pose.orientation.y, imu_truth.pose.orientation.z = map(float, quaternion)
+            self.imu_truth_pub.publish(imu_truth)
         if self.imu_pub is not None:
             imu = Imu()
             imu.header.stamp = stamp
@@ -247,8 +274,9 @@ class G1SimNode(Node):
             # Assumed nonzero estimator variances, not simulated sensor noise.
             imu.angular_velocity_covariance = [0.0001, 0.0, 0.0, 0.0, 0.0001, 0.0, 0.0, 0.0, 0.0001]
             imu.linear_acceleration_covariance = [0.01, 0.0, 0.0, 0.0, 0.01, 0.0, 0.0, 0.0, 0.01]
-            imu.angular_velocity.x, imu.angular_velocity.y, imu.angular_velocity.z = map(float, samples['gyro'])
-            imu.linear_acceleration.x, imu.linear_acceleration.y, imu.linear_acceleration.z = map(float, samples['accel'])
+            gyro, accel = self.imu_noise.sample(samples['gyro'], samples['accel'])
+            imu.angular_velocity.x, imu.angular_velocity.y, imu.angular_velocity.z = map(float, gyro)
+            imu.linear_acceleration.x, imu.linear_acceleration.y, imu.linear_acceleration.z = map(float, accel)
             self.imu_pub.publish(imu)
         if images is None:
             return
