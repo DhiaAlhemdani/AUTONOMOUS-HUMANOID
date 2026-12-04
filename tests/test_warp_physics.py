@@ -31,6 +31,7 @@ def fake_backend():
     b.wp = SimpleNamespace(ScopedDevice=lambda device: nullcontext())
     b.mjw = FakeStepper()
     b.model, b.device, b.gpu_model = object(), 'fake', object()
+    b.cuda_graph = None
     b.gpu_data = SimpleNamespace(ctrl=Array([[0.]]), time=Array([0.]), qpos=Array([[0., 0.]]),
                                  qvel=Array([[0., 0.]]), ncollision=Array([0]), nacon=Array([0]), nefc=Array([0]))
     b.capacity_probe = SimpleNamespace(reached=lambda d: (
@@ -77,6 +78,20 @@ class WarpBackendLogicTest(unittest.TestCase):
         self.assertAlmostEqual(b.gpu_data.time.values[0], .004)
         forward.assert_not_called()
 
+    def test_graph_replay_checks_capacity_after_each_launch(self):
+        from unittest.mock import MagicMock
+        b = fake_backend()
+        b.cuda_graph = object()
+        b.wp.capture_launch = MagicMock(side_effect=lambda graph: b.mjw.step(b.gpu_model, b.gpu_data))
+        b.capacity_probe.reached = MagicMock(side_effect=[False, True])
+        with patch('g1_sim.warp_physics.mujoco.mj_forward') as forward:
+            with self.assertRaisesRegex(RuntimeError, 'capacity'):
+                b.step(5)
+        self.assertEqual(b.wp.capture_launch.call_count, 2)
+        self.assertEqual(b.capacity_probe.reached.call_count, 2)
+        self.assertAlmostEqual(b.gpu_data.time.values[0], .004)
+        forward.assert_not_called()
+
     def test_requested_gpu_never_falls_back_to_cpu(self):
         import sys
         from types import ModuleType
@@ -111,6 +126,25 @@ class CapacityKernelTest(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get('G1_TEST_GPU') == '1', 'Requires CUDA and the NVIDIA container runtime')
 class WarpCudaIntegrationTest(unittest.TestCase):
+    def test_graph_capture_replay_matches_uncaptured_steps(self):
+        from g1_sim.simulation import G1Simulation
+        path = os.environ.get('G1_MODEL_PATH', '/opt/humanoid/models/unitree_g1/scene.xml')
+        normal = G1Simulation(path, physics_backend='warp_cuda', locomotion=True)
+        graph = G1Simulation(path, physics_backend='warp_cuda', locomotion=True, cuda_graph=True)
+        self.assertIsNotNone(graph.warp_physics.cuda_graph)
+        # Capture itself must not execute a step on the device.
+        self.assertAlmostEqual(float(graph.warp_physics.gpu_data.time.numpy()[0]), 0., places=7)
+        np.testing.assert_allclose(graph.warp_physics.gpu_data.qpos.numpy()[0], graph.data.qpos, atol=1e-6)
+        for command in [(0., 0., 0.), (.3, 0., 0.), (.2, 0., .2), (0., 0., 0.)]:
+            normal.set_velocity_command(*command)
+            graph.set_velocity_command(*command)
+            for _ in range(5):
+                normal.step(5)
+                graph.step(5)
+                self.assertAlmostEqual(graph.data.time, normal.data.time, places=6)
+                np.testing.assert_allclose(graph.data.qpos, normal.data.qpos, atol=1e-3, rtol=1e-3)
+                np.testing.assert_allclose(graph.data.qvel, normal.data.qvel, atol=2e-2, rtol=2e-2)
+
     def test_real_cuda_step_and_command(self):
         from g1_sim.simulation import G1Simulation
         path = os.environ.get('G1_MODEL_PATH', '/opt/humanoid/models/unitree_g1/scene.xml')

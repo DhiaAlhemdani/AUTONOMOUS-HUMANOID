@@ -16,9 +16,11 @@ class G1Simulation:
 
     def __init__(self, model_path, *, with_sensors=False, motion_mode='physics', with_lidar=False,
                  fixture_profile='straight', slam_landmarks=False, slam_start='origin', physics_backend='cpu',
-                 locomotion=False):
+                 locomotion=False, cuda_graph=False):
         if physics_backend not in ('cpu', 'warp_cuda'):
             raise ValueError('Unknown physics backend')
+        if cuda_graph and physics_backend != 'warp_cuda':
+            raise ValueError('CUDA graph mode requires the warp_cuda physics backend')
         if physics_backend == 'warp_cuda' and motion_mode != 'physics':
             raise ValueError('GPU physics currently supports physics mode only')
         self.physics_backend = physics_backend
@@ -127,7 +129,7 @@ class G1Simulation:
         self.warp_physics = None
         if self.physics_backend == 'warp_cuda':
             from .warp_physics import WarpPhysics
-            self.warp_physics = WarpPhysics(self.model, self.data)
+            self.warp_physics = WarpPhysics(self.model, self.data, cuda_graph=cuda_graph)
 
     def set_positions(self, names, positions):
         """Atomically update a nonempty subset of position targets in radians.

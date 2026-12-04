@@ -68,6 +68,7 @@ def evaluate(sim):
     }
     return {'schema': 'g1_locomotion_evaluation_v1', 'physics_backend': sim.physics_backend,
             'device': sim.warp_physics.device_name if sim.warp_physics is not None else 'cpu',
+            'cuda_graph': sim.warp_physics is not None and sim.warp_physics.cuda_graph is not None,
             'policy': 'unitree_velocity_v0', 'trajectory_source': 'simulation ground truth, evaluation only',
             'failure': failure, 'checks': checks, 'passed': all(checks.values()), 'phases': results}
 
@@ -76,12 +77,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--model', default=os.environ.get('G1_MODEL_PATH', '/opt/humanoid/models/unitree_g1/scene.xml'))
     parser.add_argument('--backend', choices=['warp_cuda', 'cpu'], default=os.environ.get('G1_PHYSICS_BACKEND', 'warp_cuda'))
+    parser.add_argument('--cuda-graph', action='store_true', help='Experimental CUDA graph step replay')
     parser.add_argument('--output', help='Optional new JSON file; existing files are never overwritten')
     args = parser.parse_args()
     path = Path(args.output) if args.output else None
     if path is not None and os.path.lexists(path):
         parser.error(f'Output already exists: {path}. Choose a new path; no simulation was run.')
-    sim = G1Simulation(args.model, physics_backend=args.backend, locomotion=True)
+    if args.cuda_graph and args.backend != 'warp_cuda':
+        parser.error('--cuda-graph requires --backend warp_cuda')
+    sim = G1Simulation(args.model, physics_backend=args.backend, locomotion=True, cuda_graph=args.cuda_graph)
     report = evaluate(sim)
     text = json.dumps(report, indent=2, allow_nan=False)
     # Always expose the completed evaluation, including if saving fails.

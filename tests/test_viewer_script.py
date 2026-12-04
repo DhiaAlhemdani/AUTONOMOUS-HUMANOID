@@ -138,6 +138,20 @@ print(json.dumps(sys.argv[1:]))
             self.assertIn(f'physics_backend:={expected}', args)
             self.assertNotIn('-p', args)
 
+    def test_cuda_graph_is_explicit_and_forwarded(self):
+        for options, argument in [
+            (('--cuda-graph',), 'cuda_graph:=true'),
+            (('--cuda-graph', '--locomotion', '--control-panel'), 'cuda_graph:=true'),
+            (('--cuda-graph', '--walking-slam', '--slam-directory', '/data/walk'), 'cuda_graph:=true'),
+            (('--cuda-graph', '--mapping'), 'cuda_graph:=true'),
+        ]:
+            result = self.run_viewer(*options)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(argument, json.loads(result.stdout))
+        result = self.run_viewer('--cpu', '--cuda-graph')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('requires --gpu', result.stderr)
+
     def test_cpu_fallback_is_explicit_and_conflicting_flags_fail(self):
         result = self.run_viewer('--cpu')
         self.assertEqual(result.returncode, 0, result.stderr)

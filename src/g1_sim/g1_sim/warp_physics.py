@@ -15,7 +15,7 @@ class WarpPhysics:
     CONTACT_CAPACITY = 1024
     CONSTRAINT_CAPACITY = 2048
 
-    def __init__(self, model, data, *, _test_device=None):
+    def __init__(self, model, data, *, cuda_graph=False, _test_device=None):
         try:
             import warp as wp
             from mujoco.mjx.third_party import mujoco_warp as mjw
@@ -33,6 +33,8 @@ class WarpPhysics:
         else:
             # Not exposed to ROS or the CLI; used only for isolated compatibility tests.
             self.device = wp.get_device(_test_device)
+        if cuda_graph and not self.device.is_cuda:
+            raise ValueError('CUDA graph mode requires a CUDA device')
         with wp.ScopedDevice(self.device):
             self.gpu_model = mjw.put_model(model)
             self.gpu_data = mjw.put_data(model, data, njmax=self.CONSTRAINT_CAPACITY,
@@ -41,6 +43,19 @@ class WarpPhysics:
         self.capacity_probe = CapacityProbe(wp, self.device, self.CONTACT_CAPACITY, self.CONSTRAINT_CAPACITY)
         self.device_name = str(self.device)
         self.description = str(self.device.name)
+        self.cuda_graph = None
+        if cuda_graph:
+            # Warp's upstream viewer uses the same single-step graph capture.
+            # Capture records work but does not advance the simulation; controls
+            # are uploaded into the same device array before each replay.
+            try:
+                with wp.ScopedDevice(self.device), wp.ScopedCapture(device=self.device) as capture:
+                    mjw.step(self.gpu_model, self.gpu_data)
+                if capture.graph is None:
+                    raise RuntimeError('CUDA graph capture returned no graph')
+                self.cuda_graph = capture.graph
+            except Exception as exc:
+                raise RuntimeError('CUDA graph capture failed; graph mode does not fall back silently') from exc
 
     def step(self, steps):
         if not isinstance(steps, int) or steps < 1:
@@ -48,7 +63,10 @@ class WarpPhysics:
         with self.wp.ScopedDevice(self.device):
             self.gpu_data.ctrl.assign(np.asarray(self.host.ctrl, dtype=np.float32)[None, :])
             for _ in range(steps):
-                self.mjw.step(self.gpu_model, self.gpu_data)
+                if self.cuda_graph is None:
+                    self.mjw.step(self.gpu_model, self.gpu_data)
+                else:
+                    self.wp.capture_launch(self.cuda_graph)
                 # Read after each step: each count can exceed its capacity even
                 # if the array writes are guarded by the backend.
                 if self.capacity_probe.reached(self.gpu_data):

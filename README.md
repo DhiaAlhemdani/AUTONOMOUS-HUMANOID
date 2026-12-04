@@ -330,6 +330,22 @@ unchanged. Direct ROS launch users can set `viewer_max_fps:=0.0` for uncapped
 refresh. Warp capacity counters are combined into one device read after each
 step; the simulation still stops before the next step if a limit is reached.
 
+An **experimental, opt-in** CUDA graph mode captures one Warp physics step and
+replays it to reduce Python/kernel launch overhead. Controls are still uploaded
+at the same cadence, the CPU mirror and sensors remain unchanged, and the
+capacity check is still read synchronously after **every** physics step. The
+normal GPU path remains the default; no silent CPU or non-graph fallback occurs
+if capture fails. This mode has not yet been validated or benchmarked on the
+RTX 2060. Before using it for walking SLAM, rebuild the image and run the GPU
+smoke tests above (which include graph-vs-normal short-step comparison), then
+run the same locomotion evaluation with `--cuda-graph` and a new output path.
+For an A/B measurement, use a fresh SLAM directory and pass `--cuda-graph` to
+`docker/run-viewer.sh`; compare steady-state `G1_PERFORMANCE` reports with the
+same viewer, sensor and walking settings. ROS launch users can instead set
+`cuda_graph:=true`. If capture or validation fails, omit the option; report the
+error rather than assuming equivalence. Neither passing a short test nor a faster
+rate establishes long-run stability or SLAM accuracy.
+
 The simulator logs `G1_PERFORMANCE` approximately every 10 wall seconds. Its
 `real_time_factor` compares simulated seconds to wall seconds (1.0 is real
 time). `stage_ms_per_tick` reports average cost per simulation tick for physics

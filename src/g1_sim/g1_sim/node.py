@@ -31,6 +31,7 @@ class G1SimNode(Node):
         self.declare_parameter('locomotion', False)
         self.declare_parameter('velocity_command_timeout', 1.0)
         self.declare_parameter('physics_backend', os.environ.get('G1_PHYSICS_BACKEND', 'cpu'))
+        self.declare_parameter('cuda_graph', False)
         self.declare_parameter('enable_multi_lidar', False)
         self.declare_parameter('sensor_fusion', False)
         self.declare_parameter('fusion_odometry', 'fused')
@@ -75,10 +76,11 @@ class G1SimNode(Node):
                                 with_lidar=self.lidar_enabled, fixture_profile=self.fixture_profile,
                                 slam_landmarks=self.get_parameter('slam_landmarks').value,
                                 slam_start=self.get_parameter('slam_start').value,
-                                physics_backend=self.get_parameter('physics_backend').value, locomotion=locomotion_enabled)
+                                physics_backend=self.get_parameter('physics_backend').value, locomotion=locomotion_enabled,
+                                cuda_graph=self.get_parameter('cuda_graph').value)
         if self.sim.warp_physics is not None:
             gpu = self.sim.warp_physics
-            self.get_logger().info(f'GPU_PHYSICS backend=warp_cuda device={gpu.device_name} name={gpu.description}; sensor mirror=cpu')
+            self.get_logger().info(f'GPU_PHYSICS backend=warp_cuda device={gpu.device_name} name={gpu.description}; cuda_graph={gpu.cuda_graph is not None}; sensor mirror=cpu')
         else:
             self.get_logger().info('PHYSICS backend=cpu')
         self.lidars = None
