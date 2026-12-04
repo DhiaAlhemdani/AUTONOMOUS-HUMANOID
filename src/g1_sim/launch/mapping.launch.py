@@ -20,6 +20,9 @@ def _start_nodes(context):
     physics_backend = LaunchConfiguration('physics_backend').perform(context)
     if physics_backend not in ('cpu', 'warp_cuda') or (physics_backend == 'warp_cuda' and motion != 'physics'):
         raise ValueError('GPU physics requires physics motion mode')
+    locomotion = LaunchConfiguration('locomotion').perform(context).lower() in ('true', '1')
+    if locomotion and motion != 'physics':
+        raise ValueError('Locomotion requires untethered physics mode')
     lidar = LaunchConfiguration('multi_lidar').perform(context).lower() in ('true', '1')
     fusion = LaunchConfiguration('sensor_fusion').perform(context).lower() in ('true', '1')
     fusion_odometry = LaunchConfiguration('fusion_odometry').perform(context)
@@ -36,8 +39,10 @@ def _start_nodes(context):
         raise ValueError('Unknown SLAM or odometry mode')
     if fusion_odometry == 'icp' and not fusion:
         raise ValueError('ICP odometry requires sensor_fusion:=true')
-    if slam_mode != 'off' and (not fusion or not lidar or motion != 'tethered_test'):
-        raise ValueError('SLAM mode requires tethered_test, sensor_fusion and multi_lidar')
+    if slam_mode != 'off' and (not fusion or not lidar or not (motion == 'tethered_test' or (motion == 'physics' and locomotion))):
+        raise ValueError('SLAM requires sensor_fusion, multi_lidar, and either tethered_test or untethered locomotion')
+    if slam_mode != 'off' and locomotion and (slam_mode != 'mapping' or evaluate_slam or slam_start != 'origin' or fusion_odometry != 'icp'):
+        raise ValueError('Walking SLAM currently supports ICP mapping from origin only, without calibration evaluation')
     if fusion and (motion not in ('physics', 'tethered_test') or not lidar):
         raise ValueError('sensor_fusion requires physics or tethered_test mode and multi_lidar:=true')
     evaluation = LaunchConfiguration('evaluate_fusion').perform(context).lower() in ('true', '1')
@@ -58,6 +63,8 @@ def _start_nodes(context):
         raise ValueError('imu_noise_seed must be between 0 and 4294967295')
     if fixture_profile not in ('straight', 'varied', 'loop') or noise_profile not in ('none', 'moderate'):
         raise ValueError('Unknown fixture or IMU noise profile')
+    if fixture_profile != 'straight' and motion != 'tethered_test':
+        raise ValueError('Non-straight fixture requires tethered_test')
     if (fixture_profile == 'varied' or noise_profile != 'none') and not ablation:
         raise ValueError('Varied fixture and IMU noise profiles require fusion_ablation')
     if fixture_profile == 'loop' and slam_mode == 'off':
@@ -91,7 +98,7 @@ def _start_nodes(context):
     simulator = Node(
         package='g1_sim', executable='g1_sim', name='g1_sim', output='screen',
         parameters=[{'viewer': ParameterValue(LaunchConfiguration('viewer'), value_type=bool),
-                     'enable_sensors': True, 'motion_mode': motion, 'physics_backend': physics_backend, 'use_sim_time': False,
+                     'enable_sensors': True, 'motion_mode': motion, 'physics_backend': physics_backend, 'locomotion': locomotion, 'use_sim_time': False,
                      'enable_multi_lidar': lidar, 'sensor_fusion': fusion, 'fusion_ablation': ablation,
                      'fusion_odometry': fusion_odometry, 'slam_landmarks': slam_mode != 'off', 'slam_start': slam_start,
                      'experiment_startup_barrier': ablation, 'experiment_recording': bool(recording_path),
@@ -275,6 +282,8 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('physics_backend', default_value=os.environ.get('G1_PHYSICS_BACKEND', 'cpu'),
                               choices=['cpu', 'warp_cuda']),
+        DeclareLaunchArgument('locomotion', default_value='false', choices=['true', 'false'],
+                              description='Experimental untethered walking policy'),
         DeclareLaunchArgument('viewer', default_value='false', description='Show MuJoCo viewer'),
         DeclareLaunchArgument('map_viewer', default_value='false', description='Show RViz map viewer'),
         DeclareLaunchArgument('robot_visuals', default_value=LaunchConfiguration('map_viewer'),

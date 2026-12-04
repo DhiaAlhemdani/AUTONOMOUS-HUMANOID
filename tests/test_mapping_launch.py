@@ -25,7 +25,7 @@ class LaunchSourceTest(unittest.TestCase):
                          "'publish_tf': False", "'base_link_frame': 'g1_tracking_link'",
                          "'imu0_remove_gravitational_acceleration': True", "'/g1/fusion/geometry'",
                          "rtabmap_fusion_", "motion not in ('physics', 'tethered_test')", "g1_evaluate_fusion",
-                         "evaluate_fusion requires sensor_fusion:=true"):
+                         "evaluate_fusion requires fused sensor_fusion"):
             self.assertIn(expected, source)
 
     def test_ablation_controls_do_not_publish_tf(self):

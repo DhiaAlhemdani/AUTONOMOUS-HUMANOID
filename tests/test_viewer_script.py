@@ -98,6 +98,28 @@ print(json.dumps(sys.argv[1:]))
                         ('--cpu', '--locomotion', '--mapping-sweep')]:
             self.assertNotEqual(self.run_viewer(*options).returncode, 0)
 
+    def test_walking_slam_defaults_to_gpu_and_rejects_unsupported_options(self):
+        result = self.run_viewer('--walking-slam', '--slam-directory', '/data/walk1', '--map-viewer')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = json.loads(result.stdout)
+        self.assertIn('walking_slam.launch.py', args)
+        self.assertIn('run_directory:=/data/walk1', args)
+        self.assertIn('autonomous-humanoid:gpu', args)
+        self.assertIn('--gpus', args)
+        self.assertIn('physics_backend:=warp_cuda', args)
+        self.assertIn('map_viewer:=true', args)
+        cpu = self.run_viewer('--cpu', '--walking-slam', '--slam-directory', '/data/walk2')
+        self.assertEqual(cpu.returncode, 0, cpu.stderr)
+        self.assertIn('physics_backend:=cpu', json.loads(cpu.stdout))
+        for options in [('--walking-slam',), ('--walking-slam', '--slam-directory', 'relative'),
+                        ('--walking-slam', '--slam-directory', '/data/a', '--localize-map', '/data/m'),
+                        ('--walking-slam', '--slam-directory', '/data/a', '--slam-evaluate'),
+                        ('--walking-slam', '--slam-directory', '/data/a', '--slam-odometry', 'fused'),
+                        ('--walking-slam', '--slam-directory', '/data/a', '--locomotion'),
+                        ('--walking-slam', '--slam-directory', '/data/a', '--sensor-fusion')]:
+            with self.subTest(options=options):
+                self.assertNotEqual(self.run_viewer(*options).returncode, 0)
+
     def test_cpu_fallback_is_explicit_and_conflicting_flags_fail(self):
         result = self.run_viewer('--cpu')
         self.assertEqual(result.returncode, 0, result.stderr)

@@ -43,7 +43,7 @@ class AblationLaunchLogicTest(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('test_mapping_launch_module', path)
         self.launch = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.launch)
-        self.context = {'motion_mode': 'tethered_test', 'physics_backend': 'cpu', 'multi_lidar': 'true',
+        self.context = {'motion_mode': 'tethered_test', 'physics_backend': 'cpu', 'locomotion': 'false', 'multi_lidar': 'true',
                         'sensor_fusion': 'true', 'evaluate_fusion': 'true',
                         'fusion_ablation': 'true', 'fixture_profile': 'straight',
                         'imu_noise_profile': 'none', 'imu_noise_seed': '17', 'database_path': '',
@@ -115,6 +115,51 @@ class AblationLaunchLogicTest(unittest.TestCase):
         actions = self.launch._start_nodes(context)
         sim = next(a for a in actions if a.kwargs.get('name') == 'g1_sim')
         self.assertEqual(sim.kwargs['parameters'][0]['physics_backend'], 'warp_cuda')
+
+    def test_walking_slam_launch_uses_untethered_gpu_icp_and_no_truth_markers(self):
+        path = Path(__file__).resolve().parent.parent / 'src/g1_sim/launch/walking_slam.launch.py'
+        spec = importlib.util.spec_from_file_location('test_walking_slam_launch_module', path)
+        walking = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(walking)
+        description = walking.generate_launch_description()
+        include = description.args[0][-1]
+        args = dict(include.kwargs['launch_arguments'])
+        for key, value in {'motion_mode': 'physics', 'locomotion': 'true', 'sensor_fusion': 'true',
+                           'multi_lidar': 'true', 'slam_mode': 'mapping', 'fusion_odometry': 'icp',
+                           'robot_visuals': 'false', 'fixture_profile': 'straight', 'evaluate_slam': 'false'}.items():
+            self.assertEqual(args[key], value)
+
+    def test_walking_slam_mapping_graph_uses_sensor_icp_not_ground_truth(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            base = {**self.context, 'physics_backend': 'warp_cuda', 'motion_mode': 'physics',
+                    'locomotion': 'true', 'fusion_ablation': 'false', 'evaluate_fusion': 'false',
+                    'slam_mode': 'mapping', 'fixture_profile': 'straight', 'fusion_odometry': 'icp',
+                    'slam_directory': str(Path(tmp) / 'new')}
+            actions = self.launch._start_nodes(base)
+            nodes = {a.kwargs['name']: a for a in actions if a.kwargs.get('package')}
+            sim_params = nodes['g1_sim'].kwargs['parameters'][0]
+            self.assertEqual(sim_params['physics_backend'], 'warp_cuda')
+            self.assertTrue(sim_params['locomotion'])
+            self.assertTrue(sim_params['sensor_fusion'])
+            self.assertTrue(sim_params['slam_landmarks'])
+            self.assertEqual(sim_params['motion_mode'], 'physics')
+            self.assertTrue(nodes['g1_geometry_odometry'].kwargs['parameters'][0]['publish_tf'])
+            self.assertIn(('scan_cloud', '/g1/fusion/geometry'), nodes['g1_geometry_odometry'].kwargs['remappings'])
+            self.assertNotIn('g1_fusion_ekf', nodes)
+            mapper = nodes['rtabmap'].kwargs
+            self.assertEqual(mapper['parameters'][0]['frame_id'], 'g1_tracking_link')
+            self.assertEqual(mapper['parameters'][0]['Grid/RayTracing'].args[0], 'false')
+            self.assertFalse(any('ground_truth' in str(v) for v in mapper['remappings']))
+            self.assertIn('g1_slam_monitor', nodes)
+            for updates in [{'locomotion': 'false'}, {'slam_start': 'offset'}, {'evaluate_slam': 'true'},
+                            {'fusion_odometry': 'fused'}, {'fixture_profile': 'loop'},
+                            {'multi_lidar': 'false'}, {'motion_mode': 'tethered_test'}]:
+                new = {**base, **updates, 'slam_directory': str(Path(tmp) / ('bad-' + '-'.join(updates.values())))}
+                with self.subTest(updates=updates):
+                    with self.assertRaises(ValueError):
+                        self.launch._start_nodes(new)
+                    self.assertFalse(Path(new['slam_directory']).exists())
 
     def test_slam_wrapper_disables_truth_based_robot_markers(self):
         path = Path(__file__).resolve().parent.parent / 'src/g1_sim/launch/slam.launch.py'

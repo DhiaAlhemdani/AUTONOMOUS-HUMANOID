@@ -165,8 +165,9 @@ DOCKER_CONTEXT=default ./docker/run-viewer.sh
 Look for `GPU_PHYSICS backend=warp_cuda device=cuda:0` in its output. You can
 also inspect `nvidia-smi` on the host. The default viewer does not enable the
 experimental walking policy, and the robot may fall. The GPU mode currently supports untethered `physics`
-only: scripted tethered SLAM, fusion ablations and the kinematic sweep stay on
-the CPU and require `--cpu`. `--mapping` with GPU is an experimental sensor-scene option with
+only: the separate scripted tethered SLAM, fusion ablations and kinematic sweep
+stay on the CPU and require `--cpu`. Experimental walking SLAM uses GPU physics
+as described below. `--mapping` with GPU is a sensor-scene option with
 **ground-truth odometry**, not the validated sensor-driven SLAM fixture. Don't
 compare its performance or map quality to the earlier tethered tests without
 separate validation. The CPU mirror and GPU state use different numeric
@@ -189,8 +190,9 @@ backend still differ from the training environment. Source, pinned revision,
 policy hash, deployment contract and Apache-2.0 license are included alongside
 the policy in `src/g1_sim/g1_sim/assets/unitree_velocity_v0/`.
 
-A CPU reference run completed the sequence below, but GPU locomotion, long runs,
-contact fidelity and velocity tracking have **not** been validated. No hardware
+A short GPU trial and interactive run completed standing, forward walking, a
+moving turn and stopping; long runs, contact fidelity and velocity tracking have
+**not** been validated. No hardware
 interface or safety supervisor is provided. The policy is flat-ground only;
 falls and drift are possible, especially on obstacles or after disturbances.
 Do not use this code on a real robot.
@@ -239,9 +241,50 @@ non-finite or non-planar commands are rejected. Joint-position commands are
 rejected while this policy controls the joints. There is no real-time scheduling
 guarantee, collision avoidance, fall recovery or safety system.
 
-Locomotion is currently standalone: it is **not yet connected to sensor-driven
-SLAM**, autonomous waypoints, or mapping. The scripted tethered SLAM/fusion and
-sweep modes remain separate CPU-only fixtures and require `--cpu`.
+The standalone mode does not start mapping. An experimental walking SLAM mode
+is described below; autonomous waypoints are not implemented. The scripted
+tethered SLAM/fusion and sweep modes remain separate CPU-only fixtures and
+require `--cpu`.
+
+### Experimental GPU walking with sensor-driven mapping
+
+`--walking-slam` combines the velocity policy with untethered CUDA physics,
+RGB-D and dual 3D LiDAR, geometry-only ICP odometry and RTAB-Map. It creates a
+fresh map; localization, IMU-fused walking odometry and SLAM accuracy evaluation
+are **not** enabled in this first integration. The IMU is published but not
+fused in this ICP mode. ICP gets RGB-D geometry and LiDAR hits; RTAB-Map gets
+RGB-D and a merged scan. Neither is fed a ground-truth world pose. The simulated
+sensor-to-torso transforms do use exact simulator kinematics, and the policy
+itself uses privileged simulator state. This is not an entirely sensor-only
+robot stack or a validated real-world system.
+
+After pulling, rebuild both images with the GPU build commands above, then start
+with a **new** `/data` directory (existing directories are never overwritten):
+
+```sh
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --walking-slam \
+  --slam-directory /data/walking-slam-01 --map-viewer
+```
+
+This integration has not yet been tested end-to-end with ROS and CUDA. Startup
+may compile additional Warp kernels and run much slower than real time; GPU
+memory or EGL may also be limiting. `--host-ipc` is an optional X11 workaround
+that reduces container isolation. Watch the viewer and the `G1_SLAM_STATUS`
+logs; wait until info/graph samples arrive before commanding motion. Nonzero
+counts or an RViz map show data flow, **not** SLAM accuracy or loop closure.
+
+In a second terminal, use the same `/g1/cmd_vel` commands described above. Start
+with short, slow forward movements and stop publishing to request zero velocity.
+Watch the simulated robot: the scene contains collidable boxes and a wall, and
+there is no obstacle avoidance, safety stop or fall recovery. Do not assume
+wall-clock seconds correspond to simulated seconds. Ctrl+C in the first
+terminal stops the launch; wait for a clean exit so RTAB-Map can close
+`/data/walking-slam-01/map.db`. Preserve the run directory and logs for
+inspection; no automatic localization or waypoint navigation is performed.
+
+The combined scan has multiple origins but no per-ray origins, so ray tracing
+is disabled. The resulting occupancy map is not a validated free-space map and
+must not be used as a navigation safety guarantee.
 
 
 ## RGB-D, IMU and initial mapping

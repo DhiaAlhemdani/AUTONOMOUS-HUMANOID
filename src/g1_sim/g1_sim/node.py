@@ -71,8 +71,6 @@ class G1SimNode(Node):
         locomotion_enabled = self.get_parameter('locomotion').value
         from .locomotion import CommandWatchdog
         self.velocity_watchdog = CommandWatchdog(self.get_parameter('velocity_command_timeout').value)
-        if locomotion_enabled and self.sensor_fusion:
-            raise ValueError('Locomotion with sensor fusion is not yet validated or enabled')
         self.sim = G1Simulation(path, with_sensors=self.sensors_enabled, motion_mode=motion_mode,
                                 with_lidar=self.lidar_enabled, fixture_profile=self.fixture_profile,
                                 slam_landmarks=self.get_parameter('slam_landmarks').value,
@@ -133,7 +131,7 @@ class G1SimNode(Node):
                 config = {'motion_mode': motion_mode, 'fixture_profile': self.fixture_profile,
                           'slam_landmarks': self.get_parameter('slam_landmarks').value,
                           'slam_start': self.get_parameter('slam_start').value,
-                          'physics_backend': self.sim.physics_backend,
+                          'physics_backend': self.sim.physics_backend, 'locomotion': locomotion_enabled,
                           'imu_noise_profile': self.imu_noise.profile, 'imu_noise_seed': self.imu_noise.seed,
                           'gyro_noise_std_rad_s': self.imu_noise.gyro_sigma,
                           'accel_noise_std_m_s2': self.imu_noise.accel_sigma,

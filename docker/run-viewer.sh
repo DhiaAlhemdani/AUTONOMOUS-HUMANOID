@@ -26,7 +26,7 @@ slam_start=origin
 slam_evaluate=false
 while (($#)); do
     case "$1" in
-        --mapping|--mapping-sweep|--slam)
+        --mapping|--mapping-sweep|--slam|--walking-slam)
             if [[ "$mode" != standalone ]]; then
                 echo 'Choose only one mapping mode.' >&2
                 exit 1
@@ -68,7 +68,7 @@ while (($#)); do
             fi
             imu_noise_seed="$2"; noise_seed_set=true; shift ;;
         *)
-            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--slam-start origin|offset] [--slam-evaluate] [--map-viewer] [--host-ipc] [--gpu|--cpu] [--locomotion] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
+            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam|--walking-slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--slam-start origin|offset] [--slam-evaluate] [--map-viewer] [--host-ipc] [--gpu|--cpu] [--locomotion] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
             exit 1 ;;
     esac
     shift
@@ -88,9 +88,19 @@ if [[ "$locomotion" == true && "$mode" != standalone ]]; then
     exit 1
 fi
 
-if [[ "$slam_option_set" == true && "$mode" != --slam ]]; then
-    echo 'SLAM options require --slam.' >&2
+if [[ "$slam_option_set" == true && "$mode" != --slam && "$mode" != --walking-slam ]]; then
+    echo 'SLAM options require --slam or --walking-slam.' >&2
     exit 1
+fi
+if [[ "$mode" == --walking-slam ]]; then
+    if [[ -z "$slam_directory" || "$slam_directory" != /* ]]; then
+        echo '--walking-slam requires a new absolute --slam-directory.' >&2
+        exit 1
+    fi
+    if [[ -n "$localization_map" || "$slam_odometry" != icp || "$slam_start" != origin || "$slam_evaluate" == true || "$sensor_fusion" == true || "$multi_lidar" == true || "$evaluate_fusion" == true || "$fusion_ablation" == true ]]; then
+        echo '--walking-slam currently supports ICP mapping from origin only; do not combine with other SLAM or fusion options.' >&2
+        exit 1
+    fi
 fi
 if [[ "$mode" == --slam ]]; then
     if [[ -z "$slam_directory" || "$slam_directory" != /* || ( "$slam_odometry" != icp && "$slam_odometry" != fused ) ]]; then
@@ -164,6 +174,8 @@ case "$mode" in
         command=(ros2 launch g1_sim mapping.launch.py viewer:=true) ;;
     --mapping-sweep)
         command=(ros2 launch g1_sim mapping.launch.py viewer:=true motion_mode:=kinematic_sweep) ;;
+    --walking-slam)
+        command=(ros2 launch g1_sim walking_slam.launch.py viewer:=true "run_directory:=$slam_directory") ;;
     --slam)
         command=(ros2 launch g1_sim slam.launch.py viewer:=true "run_directory:=$slam_directory" "odometry:=$slam_odometry" "start:=$slam_start" "evaluate:=$slam_evaluate")
         if [[ -n "$localization_map" ]]; then
@@ -187,6 +199,9 @@ if [[ "$fusion_ablation" == true ]]; then
 fi
 if [[ "$map_viewer" == true ]]; then
     command+=(map_viewer:=true)
+fi
+if [[ "$mode" == --walking-slam && "$gpu" != true ]]; then
+    command+=(physics_backend:=cpu)
 fi
 image=autonomous-humanoid:local
 gpu_options=()

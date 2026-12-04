@@ -115,6 +115,28 @@ class G1LocomotionTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'invalid action'):
                 self.ctrl.update()
 
+    def test_untethered_walking_slam_sensor_scene(self):
+        import mujoco
+        from g1_sim.sensors import G1Sensors
+        from g1_sim.lidar import MultiLidar
+        from g1_sim.fusion_geometry import tracking_cloud_parts
+        sim = G1Simulation(MODEL, with_sensors=True, with_lidar=True, slam_landmarks=True, locomotion=True)
+        self.assertEqual(mujoco.mj_name2id(sim.model, mujoco.mjtObj.mjOBJ_BODY, 'g1_test_fixture'), -1)
+        self.assertGreaterEqual(mujoco.mj_name2id(sim.model, mujoco.mjtObj.mjOBJ_GEOM, 'slam_tile_0_0'), 0)
+        sim.set_velocity_command(.3, 0., 0.)
+        sim.step(10)
+        sensor = G1Sensors(sim)
+        samples = sensor.samples()
+        scans = MultiLidar(sim).sample()
+        self.assertGreater(len(scans['left']['points']), 0)
+        self.assertGreater(len(scans['right']['points']), 0)
+        self.assertTrue(np.isfinite(samples['gyro']).all())
+        camera, lidar = tracking_cloud_parts(np.ones((16, 16)), sensor.camera_intrinsics(),
+                                              samples['torso'], samples['camera'], scans)
+        self.assertTrue(np.isfinite(camera).all())
+        self.assertTrue(np.isfinite(lidar).all())
+        self.assertGreater(len(lidar), 0)
+
     def test_tethered_and_sweep_rejected(self):
         for mode in ('kinematic_sweep', 'tethered_test'):
             with self.assertRaisesRegex(ValueError, 'untethered'):
