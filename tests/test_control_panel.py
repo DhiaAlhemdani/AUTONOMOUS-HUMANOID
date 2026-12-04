@@ -97,6 +97,19 @@ class PanelInteractionTest(unittest.TestCase):
         self.node.publish_command.assert_called_with((0., 0., 0.))
         self.panel.root.destroy.assert_called_once()
 
+    def test_tracking_status_cannot_hide_a_loss_or_stale_info(self):
+        import time
+        self.node.slam_status = {'odometry_mode': 'icp', 'icp_lost': True, 'icp_info_wall_age_s': .1}
+        self.node.status_received_at = time.monotonic()
+        self.panel.loop()
+        self.assertIn('ICP LOST', self.panel.slam.config.call_args.kwargs['text'])
+        self.node.slam_status['icp_info_wall_age_s'] = 10.
+        self.panel.loop()
+        self.assertIn('unknown or stale', self.panel.slam.config.call_args.kwargs['text'])
+        self.node.slam_status.update(icp_lost=False, icp_info_wall_age_s=.1)
+        self.panel.loop()
+        self.assertIn('accuracy unverified', self.panel.slam.config.call_args.kwargs['text'])
+
     def test_disconnected_press_never_sends_motion(self):
         self.node.pub.get_subscription_count.return_value = 0
         self.panel.press('forward')

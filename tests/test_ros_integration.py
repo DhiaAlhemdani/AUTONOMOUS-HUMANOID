@@ -24,6 +24,44 @@ from g1_sim.node import G1SimNode
 
 
 class RosIntegrationTest(unittest.TestCase):
+    def test_slam_monitor_reports_icp_loss_and_recovery(self):
+        from g1_sim.slam_monitor import SlamMonitor
+        from rtabmap_msgs.msg import OdomInfo
+        rclpy.init()
+        monitor = client = None
+        executor = SingleThreadedExecutor()
+        try:
+            monitor = SlamMonitor()
+            client = Node('icp_status_test')
+            pub = client.create_publisher(OdomInfo, '/odom_info_lite', 10)
+            executor.add_node(monitor)
+            executor.add_node(client)
+            deadline = time.monotonic() + 8
+            while pub.get_subscription_count() == 0 and time.monotonic() < deadline:
+                executor.spin_once(timeout_sec=.05)
+            self.assertGreater(pub.get_subscription_count(), 0)
+            msg = OdomInfo()
+            msg.header.stamp.sec = 3
+            msg.lost = True
+            msg.interval = 2.0
+            pub.publish(msg)
+            while monitor.stats.icp_lost is not True and time.monotonic() < deadline:
+                executor.spin_once(timeout_sec=.05)
+            self.assertTrue(monitor.stats.icp_lost)
+            self.assertEqual(monitor.stats.icp_interval, 2.)
+            msg.lost = False
+            pub.publish(msg)
+            while monitor.stats.icp_lost is not False and time.monotonic() < deadline:
+                executor.spin_once(timeout_sec=.05)
+            self.assertIs(monitor.stats.icp_lost, False)
+        finally:
+            executor.shutdown()
+            if client is not None:
+                client.destroy_node()
+            if monitor is not None:
+                monitor.destroy_node()
+            rclpy.shutdown()
+
     def test_joint_state_clock_and_position_command(self):
         rclpy.init()
         sim_node = None

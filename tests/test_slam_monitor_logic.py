@@ -1,0 +1,59 @@
+"""ICP loss transitions are reported without ROS or resetting odometry."""
+import importlib.util
+from pathlib import Path
+import sys
+import types
+import unittest
+from unittest.mock import MagicMock, patch
+
+from g1_sim.slam_status import SlamStatus
+
+
+def module(**items):
+    return types.SimpleNamespace(**items)
+
+
+class SlamMonitorLogicTest(unittest.TestCase):
+    def setUp(self):
+        stubs = {'rclpy': module(), 'rclpy.node': module(Node=object),
+                 'rclpy.qos': module(QoSProfile=object, DurabilityPolicy=object, ReliabilityPolicy=object),
+                 'rtabmap_msgs': module(), 'rtabmap_msgs.msg': module(Info=object, MapGraph=object, OdomInfo=object),
+                 'std_msgs': module(), 'std_msgs.msg': module(String=object),
+                 'tf2_msgs': module(), 'tf2_msgs.msg': module(TFMessage=object)}
+        self.patcher = patch.dict(sys.modules, stubs)
+        self.patcher.start()
+        path = Path(__file__).resolve().parents[1] / 'src/g1_sim/g1_sim/slam_monitor.py'
+        spec = importlib.util.spec_from_file_location('g1_sim.slam_monitor_stub', path)
+        self.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.module)
+        self.node = self.module.SlamMonitor.__new__(self.module.SlamMonitor)
+        self.node.stats = SlamStatus('mapping', '/data/map.db', 'icp')
+        self.node.last_icp_wall = None
+        self.logger = MagicMock()
+        self.node.get_logger = lambda: self.logger
+        self.node.report = MagicMock()
+
+    def tearDown(self):
+        self.patcher.stop()
+
+    def test_warn_once_on_loss_and_warn_unverified_recovery(self):
+        msg = types.SimpleNamespace(header=types.SimpleNamespace(stamp=types.SimpleNamespace(sec=719, nanosec=0)),
+                                    lost=False, interval=.1)
+        with patch.object(self.module.time, 'monotonic', return_value=42.):
+            self.node.on_icp(msg)
+            self.assertEqual(self.node.last_icp_wall, 42.)
+            msg.lost, msg.interval = True, 634.
+            self.node.on_icp(msg)
+            self.node.on_icp(msg)
+            self.assertEqual(self.logger.warn.call_count, 1)
+            self.assertIn('LOST', self.logger.warn.call_args.args[0])
+            self.assertEqual(self.node.stats.icp_interval, 634.)
+            msg.lost = False
+            self.node.on_icp(msg)
+        self.assertEqual(self.logger.warn.call_count, 2)
+        self.assertIn('not verified', self.logger.warn.call_args.args[0])
+        self.assertEqual(self.node.report.call_count, 3)
+
+
+if __name__ == '__main__':
+    unittest.main()

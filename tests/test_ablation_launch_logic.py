@@ -143,6 +143,7 @@ class AblationLaunchLogicTest(unittest.TestCase):
         self.assertEqual(args['viewer_max_fps'].args[0], 'viewer_max_fps')
         self.assertEqual(args['performance_logging'].args[0], 'performance_logging')
         self.assertEqual(args['physics_profiling'].args[0], 'physics_profiling')
+        self.assertEqual(args['icp_motion_guess'].args[0], 'icp_motion_guess')
         profile_arg = next(a for a in description.args[0] if a.args and a.args[0] == 'physics_profiling')
         self.assertEqual(profile_arg.kwargs['default_value'], 'false')
         fps_arg = next(a for a in description.args[0] if a.args and a.args[0] == 'viewer_max_fps')
@@ -180,6 +181,8 @@ class AblationLaunchLogicTest(unittest.TestCase):
             self.assertTrue(sim_params['slam_landmarks'])
             self.assertEqual(sim_params['motion_mode'], 'physics')
             self.assertTrue(nodes['g1_geometry_odometry'].kwargs['parameters'][0]['publish_tf'])
+            self.assertTrue(nodes['g1_geometry_odometry'].kwargs['parameters'][0]['publish_null_when_lost'])
+            self.assertEqual(nodes['g1_geometry_odometry'].kwargs['parameters'][0]['Odom/GuessMotion'].args[0].args[0], 'icp_motion_guess')
             self.assertIn(('scan_cloud', '/g1/fusion/geometry'), nodes['g1_geometry_odometry'].kwargs['remappings'])
             self.assertNotIn('g1_fusion_ekf', nodes)
             mapper = nodes['rtabmap'].kwargs

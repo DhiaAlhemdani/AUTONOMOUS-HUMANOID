@@ -165,6 +165,16 @@ print(json.dumps(sys.argv[1:]))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('requires --gpu', result.stderr)
 
+    def test_icp_motion_guess_comparison_is_explicit(self):
+        normal = self.run_viewer('--walking-slam', '--slam-directory', '/data/walk')
+        self.assertNotIn('icp_motion_guess:=false', json.loads(normal.stdout))
+        result = self.run_viewer('--walking-slam', '--slam-directory', '/data/walk2', '--icp-no-motion-guess')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('icp_motion_guess:=false', json.loads(result.stdout))
+        invalid = self.run_viewer('--icp-no-motion-guess')
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertIn('requires --walking-slam', invalid.stderr)
+
     def test_cpu_fallback_is_explicit_and_conflicting_flags_fail(self):
         result = self.run_viewer('--cpu')
         self.assertEqual(result.returncode, 0, result.stderr)

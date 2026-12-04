@@ -397,6 +397,30 @@ the next step. For active kernel time or GPU utilization, use an external GPU
 profiler; these intervals alone cannot establish those quantities. GPU profiling
 and event timing have not been validated in environments without a CUDA device.
 
+### ICP tracking and the disappearing robot
+
+The walking RViz robot depends on the ICP `odom → g1_tracking_link` estimate.
+When ICP loses tracking it may stop publishing that TF; RViz then hides the
+robot rather than inventing its map pose. `/g1/slam/status` and the control
+panel report ICP tracking loss and stale/missing ICP status. These are
+observations, not confidence or accuracy guarantees. Stop commanding motion
+if ICP is lost. A tracking-resumed warning does not establish pose continuity
+or map accuracy, particularly if the robot moved while odometry was lost.
+Walking mapping publishes null odometry on loss; it does not automatically
+reset or inject simulator truth into SLAM. The mapper uses TF, not that null
+odometry topic, so the null message does not itself repair tracking, force a
+new submap, or guarantee safe map continuity.
+
+For an **experimental comparison**, `--icp-no-motion-guess` disables RTAB-Map's
+constant-velocity guess in walking SLAM. In one observed loss the guess grew to
+hundreds of metres over a long interval; disabling it avoids that particular
+prediction. This is not a relocalizer: if the robot has moved too far from its
+last tracked scan, ICP may still fail, and disabling prediction can make normal
+walking registration worse. The default remains unchanged. For direct ROS
+launch use `icp_motion_guess:=false`. Compare fresh runs with the same commands
+and check `/odom_info_lite` and `G1_SLAM_STATUS`, not just whether a mesh appears.
+Never treat either run as an accuracy evaluation without ground-truth analysis.
+
 The walking-SLAM RViz configuration displays the G1 meshes in
 `g1_tracking_link`, positioned using the latest estimated SLAM/ICP TF. Mesh
 articulation is exact simulator kinematics; the latest TF and joint samples may

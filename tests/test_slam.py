@@ -97,6 +97,17 @@ class SlamStatusTest(unittest.TestCase):
         status.observe_graph(5.0, [7], [])
         self.assertEqual(status.status()['graph_nodes'], 1)
 
+    def test_icp_tracking_state_and_nonfinite_values(self):
+        status = SlamStatus('mapping', '/tmp/map.db', 'icp')
+        self.assertIsNone(status.status()['icp_lost'])
+        status.observe_icp(719.5, True, 634.8)
+        self.assertTrue(status.status()['icp_lost'])
+        self.assertEqual(status.status()['icp_interval_s'], 634.8)
+        status.observe_icp(float('nan'), False, float('inf'))
+        self.assertFalse(status.status()['icp_lost'])
+        self.assertIsNone(status.status()['icp_info_stamp_s'])
+        self.assertIsNone(status.status()['icp_interval_s'])
+
     def test_localization_report_is_not_a_confidence_claim(self):
         status = SlamStatus('localization', 'copy.db', 'icp')
         self.assertFalse(status.status()['localization_event_ever_reported'])

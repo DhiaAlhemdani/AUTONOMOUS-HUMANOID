@@ -16,6 +16,9 @@ class SlamStatus:
         self.loop_info_samples = self.proximity_info_samples = 0
         self.last_ref_id = None
         self.map_odom_seen = self.odom_tracking_seen = False
+        self.icp_lost = None
+        self.icp_stamp = None
+        self.icp_interval = None
 
     def observe_info(self, stamp, ref_id, loop_id, proximity_id):
         self.info_samples += 1
@@ -37,6 +40,12 @@ class SlamStatus:
                                 if int(t) == kind and a > 0 and b > 0 and a != b})
         self.graph_loop_links = counts
 
+    def observe_icp(self, stamp, lost, interval):
+        import math
+        self.icp_lost = bool(lost)
+        self.icp_stamp = float(stamp) if math.isfinite(stamp) else None
+        self.icp_interval = float(interval) if math.isfinite(interval) and interval >= 0 else None
+
     def observe_tf(self, parent, child):
         if (parent, child) == ('map', 'odom'):
             self.map_odom_seen = True
@@ -55,4 +64,5 @@ class SlamStatus:
                 'unique_global_loop_id_pairs': len(self.loops), 'unique_proximity_id_pairs': len(self.proximity),
                 'localization_event_ever_reported': bool(self.mode == 'localization' and event_count),
                 'map_to_odom_tf_ever_seen': self.map_odom_seen, 'odom_to_tracking_tf_ever_seen': self.odom_tracking_seen,
+                'icp_lost': self.icp_lost, 'icp_info_stamp_s': self.icp_stamp, 'icp_interval_s': self.icp_interval,
                 'interpretation': 'RTAB-Map reported events/graph only, not verified closure accuracy or current localization confidence.'}

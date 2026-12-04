@@ -162,6 +162,17 @@ class ControlPanel:
                     else 'not received')
             text = (f"Graph nodes: {status.get('graph_nodes', '—')}  ·  Info samples: {status.get('info_samples', '—')}\n"
                     f'Last RTAB-Map info: {info}')
+        if status is not None and received is not None:
+            age = status.get('icp_info_wall_age_s')
+            if status.get('odometry_mode') == 'icp':
+                if now - received > 12 or not isinstance(age, (int, float)) or not math.isfinite(age) or age < 0 or age + now - received > 5:
+                    text += '\nICP status: unknown or stale'
+                elif status.get('icp_lost') is True:
+                    text += '\nICP LOST — map pose unavailable; stop moving'
+                elif status.get('icp_lost') is False:
+                    text += '\nICP reports tracking (accuracy unverified)'
+                else:
+                    text += '\nICP status: waiting'
         self.slam.config(text=text)
         self.root.after(50, self.loop)
 

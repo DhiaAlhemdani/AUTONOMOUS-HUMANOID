@@ -5,7 +5,7 @@ import time
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
-from rtabmap_msgs.msg import Info, MapGraph
+from rtabmap_msgs.msg import Info, MapGraph, OdomInfo
 from std_msgs.msg import String
 from tf2_msgs.msg import TFMessage
 
@@ -24,13 +24,15 @@ class SlamMonitor(Node):
         self.declare_parameter('odometry_mode', 'icp')
         self.stats = SlamStatus(self.get_parameter('mode').value, self.get_parameter('database_path').value,
                                 self.get_parameter('odometry_mode').value)
-        self.last_info_wall = self.last_graph_wall = None
+        self.last_info_wall = self.last_graph_wall = self.last_icp_wall = None
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
         self.pub = self.create_publisher(String, '/g1/slam/status', qos)
         self.create_subscription(Info, '/rtabmap/info', self.on_info, 50)
         # Volatile subscription matches either latched or unlatched map publishers.
         self.create_subscription(MapGraph, '/rtabmap/mapGraph', self.on_graph, 10)
         self.create_subscription(TFMessage, '/tf', self.on_tf, 100)
+        if self.stats.odometry_mode == 'icp':
+            self.create_subscription(OdomInfo, '/odom_info_lite', self.on_icp, 10)
         self.create_timer(5.0, self.report)
         self.report()
 
@@ -43,6 +45,17 @@ class SlamMonitor(Node):
                                  [(link.from_id, link.to_id, link.type) for link in msg.links])
         self.last_graph_wall = time.monotonic()
 
+    def on_icp(self, msg):
+        previous = self.stats.icp_lost
+        self.stats.observe_icp(stamp_s(msg.header.stamp), msg.lost, msg.interval)
+        self.last_icp_wall = time.monotonic()
+        if previous != self.stats.icp_lost:
+            if self.stats.icp_lost:
+                self.get_logger().warn('ICP TRACKING LOST: map-frame robot pose unavailable; stop moving. No automatic odometry reset is performed.')
+            elif previous is True:
+                self.get_logger().warn('ICP tracking resumed; continuity and map accuracy are not verified.')
+            self.report()
+
     def on_tf(self, msg):
         for tf in msg.transforms:
             self.stats.observe_tf(tf.header.frame_id, tf.child_frame_id)
@@ -52,6 +65,7 @@ class SlamMonitor(Node):
         result = self.stats.status()
         result['info_wall_age_s'] = None if self.last_info_wall is None else now - self.last_info_wall
         result['graph_wall_age_s'] = None if self.last_graph_wall is None else now - self.last_graph_wall
+        result['icp_info_wall_age_s'] = None if self.last_icp_wall is None else now - self.last_icp_wall
         payload = json.dumps(result, allow_nan=False)
         self.pub.publish(String(data=payload))
         self.get_logger().info('G1_SLAM_STATUS ' + payload)
