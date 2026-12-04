@@ -399,6 +399,68 @@ class RosIntegrationTest(unittest.TestCase):
             node.destroy_node()
             rclpy.shutdown()
 
+    def test_fusion_recorder_captures_complete_cdr_streams(self):
+        import subprocess
+        import tempfile
+        from geometry_msgs.msg import TransformStamped
+        from nav_msgs.msg import Odometry
+        from g1_sim.fusion_recording import load_recording
+        rclpy.init()
+        node = Node('fusion_recorder_input_test')
+        process = None
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                path = os.path.join(directory, 'record.sqlite')
+                imu_pub = node.create_publisher(Imu, '/g1/fusion/imu', 1000)
+                icp_pub = node.create_publisher(Odometry, '/g1/fusion/icp_odom', 1000)
+                truth_pub = node.create_publisher(PoseStamped, '/g1/ground_truth/tracking_pose', 1000)
+                tf_pub = node.create_publisher(TFMessage, '/tf', 1000)
+                qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+                config = node.create_publisher(String, '/g1/fusion/test_config', qos)
+                config.publish(String(data=json.dumps({'experiment_recording': True})))
+                process = subprocess.Popen(['ros2', 'run', 'g1_sim', 'g1_record_fusion', '--output', path,
+                                            '--duration', '2', '--timeout', '30'],
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                deadline = time.monotonic() + 20
+                publishers = (imu_pub, icp_pub, truth_pub, tf_pub, config)
+                while time.monotonic() < deadline and any(p.get_subscription_count() < 1 for p in publishers):
+                    rclpy.spin_once(node, timeout_sec=0.05)
+                self.assertTrue(all(p.get_subscription_count() >= 1 for p in publishers))
+                for i in range(1, 202):
+                    stamp = rclpy.time.Time(nanoseconds=i * 10_000_000).to_msg()
+                    tf = TransformStamped()
+                    tf.header.frame_id, tf.child_frame_id, tf.header.stamp = 'g1_tracking_link', 'imu_link', stamp
+                    tf.transform.rotation.w = 1.0
+                    tf_pub.publish(TFMessage(transforms=[tf]))
+                    imu = Imu()
+                    imu.header.frame_id, imu.header.stamp = 'imu_link', stamp
+                    imu.orientation.w = 1.0
+                    imu_pub.publish(imu)
+                    truth = PoseStamped()
+                    truth.header.frame_id, truth.header.stamp = 'ground_truth_world', stamp
+                    truth.pose.orientation.w = 1.0
+                    truth_pub.publish(truth)
+                    if i % 10 == 0:
+                        odom = Odometry()
+                        odom.header.frame_id, odom.header.stamp, odom.child_frame_id = 'odom', stamp, 'g1_tracking_link'
+                        odom.pose.pose.orientation.w = 1.0
+                        icp_pub.publish(odom)
+                    rclpy.spin_once(node, timeout_sec=0.005)
+                stdout, stderr = process.communicate(timeout=35)
+                self.assertEqual(process.returncode, 0, stderr + stdout)
+                metadata, events = load_recording(path)
+                self.assertEqual(metadata['streams']['imu']['count'], 200)
+                self.assertEqual(metadata['streams']['tf']['count'], 200)
+                self.assertEqual(metadata['streams']['truth']['count'], 200)
+                self.assertEqual(metadata['streams']['icp']['count'], 20)
+                self.assertEqual(len(events), 620)
+        finally:
+            if process is not None and process.poll() is None:
+                process.kill()
+                process.communicate()
+            node.destroy_node()
+            rclpy.shutdown()
+
     def test_attitude_gate_forwards_unchanged_after_sim_time_delay(self):
         from g1_sim.attitude_gate_node import AttitudeGateNode
         rclpy.init()

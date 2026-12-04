@@ -163,11 +163,13 @@ class MappingIntegrationTest(unittest.TestCase):
         from geometry_msgs.msg import PoseStamped
 
         with tempfile.TemporaryDirectory() as directory:
+            recording = os.path.join(directory, 'recording.sqlite')
             with open(os.path.join(directory, 'fusion.log'), 'w+') as log:
                 process = subprocess.Popen(
                     ['ros2', 'launch', 'g1_sim', 'mapping.launch.py', 'viewer:=false',
                      'motion_mode:=tethered_test', 'multi_lidar:=true', 'sensor_fusion:=true',
                      'evaluate_fusion:=true', 'fusion_ablation:=true',
+                     'fusion_recording_path:=' + recording,
                      'database_path:=' + os.path.join(directory, 'fusion.db')],
                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                 rclpy.init()
@@ -190,11 +192,12 @@ class MappingIntegrationTest(unittest.TestCase):
                     (PoseStamped, '/g1/ground_truth/base_pose', 'truth')]:
                     node.create_subscription(cls, topic, data[key].append, 10)
                 try:
-                    deadline = time.monotonic() + 240
+                    deadline = time.monotonic() + 300
                     while time.monotonic() < deadline and process.poll() is None:
                         rclpy.spin_once(node, timeout_sec=0.2)
                         if (all(data.values()) and len(data['icp']) >= 2 and data['truth'][-1].pose.position.x > 0.1
-                                and gate_status and json.loads(gate_status[-1].data)['published'] > 0):
+                                and gate_status and json.loads(gate_status[-1].data)['published'] > 0
+                                and os.path.isfile(recording)):
                             break
                     log.flush()
                     log.seek(0)
@@ -206,6 +209,12 @@ class MappingIntegrationTest(unittest.TestCase):
                         self.assertGreaterEqual(node.count_subscribers(topic), 2,
                                                 f'Estimator missing subscription to {topic}; log:\n{output}')
                     self.assertGreater(data['truth'][-1].pose.position.x, 0.1, output)
+                    self.assertTrue(os.path.isfile(recording), 'Fusion recording did not finish; log:\n' + output)
+                    from g1_sim.fusion_recording import load_recording
+                    metadata, recorded_events = load_recording(recording)
+                    self.assertGreater(metadata['streams']['imu']['count'], 2000)
+                    self.assertGreater(metadata['streams']['icp']['count'], 200)
+                    self.assertGreater(len(recorded_events), 6000)
                     self.assertTrue(startup_status, output)
                     self.assertEqual(json.loads(startup_status[-1].data)['state'], 'ready', output)
                     self.assertEqual(json.loads(startup_status[-1].data)['missing_links'], [], output)
@@ -230,3 +239,67 @@ class MappingIntegrationTest(unittest.TestCase):
                     except subprocess.TimeoutExpired:
                         os.killpg(process.pid, signal.SIGKILL)
                         process.wait()
+
+
+@unittest.skipUnless(os.environ.get('G1_TEST_MAPPING') == '1', 'Needs ROS and robot_localization')
+class FusionReplayIntegrationTest(unittest.TestCase):
+    def test_replay_four_ekfs_from_identical_synthetic_cdr(self):
+        import json
+        from rclpy.serialization import serialize_message
+        from builtin_interfaces.msg import Time
+        from geometry_msgs.msg import PoseStamped, TransformStamped
+        from nav_msgs.msg import Odometry
+        from sensor_msgs.msg import Imu
+        from tf2_msgs.msg import TFMessage
+        from g1_sim.fusion_recording import write_recording
+
+        with tempfile.TemporaryDirectory() as directory:
+            path, report = os.path.join(directory, 'input.sqlite'), os.path.join(directory, 'report.json')
+            debug_directory = os.path.join(directory, 'debug')
+            events = []
+            for i in range(1, 201):
+                ns = i * 10_000_000
+                stamp = Time(sec=ns // 1_000_000_000, nanosec=ns % 1_000_000_000)
+                tf = TransformStamped()
+                tf.header.frame_id, tf.child_frame_id, tf.header.stamp = 'g1_tracking_link', 'imu_link', stamp
+                tf.transform.rotation.w = 1.0
+                transform = TFMessage(transforms=[tf])
+                gt = PoseStamped()
+                gt.header.frame_id, gt.header.stamp = 'ground_truth_world', stamp
+                gt.pose.orientation.w = 1.0
+                imu = Imu()
+                imu.header.frame_id, imu.header.stamp = 'imu_link', stamp
+                imu.orientation.w = 1.0
+                imu.orientation_covariance[0] = imu.orientation_covariance[4] = imu.orientation_covariance[8] = 0.01
+                imu.angular_velocity_covariance[0] = imu.angular_velocity_covariance[4] = imu.angular_velocity_covariance[8] = 0.0001
+                imu.linear_acceleration_covariance[0] = imu.linear_acceleration_covariance[4] = imu.linear_acceleration_covariance[8] = 0.01
+                imu.linear_acceleration.z = 9.80665
+                for kind, msg in [('tf', transform), ('truth', gt), ('imu', imu)]:
+                    events.append((kind, ns, bytes(serialize_message(msg))))
+                if i % 10 == 0:
+                    odom = Odometry()
+                    odom.header.frame_id, odom.child_frame_id, odom.header.stamp = 'odom', 'g1_tracking_link', stamp
+                    odom.pose.pose.orientation.w = 1.0
+                    for j in range(6):
+                        odom.pose.covariance[j * 7] = 0.001
+                    events.append(('icp', ns, bytes(serialize_message(odom))))
+            write_recording(path, events, {'duration_s': 2.0, 'test_config': {'synthetic_test': True}})
+            env = dict(os.environ, ROS_DOMAIN_ID='53')
+            run = subprocess.run(['ros2', 'launch', 'g1_sim', 'fusion_replay.launch.py',
+                                  'recording_path:=' + path, 'report_path:=' + report,
+                                  'debug_directory:=' + debug_directory],
+                                 env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=150)
+            self.assertTrue(os.path.isfile(report), run.stdout[-25000:])
+            with open(report) as stream:
+                result = json.load(stream)
+            self.assertTrue(result['valid'], run.stdout[-25000:])
+            self.assertTrue(all(v['matches'] for v in result['transport_witness'].values()))
+            self.assertTrue(all(n > 2 for n in result['output_samples'].values()))
+            self.assertEqual(result['gate']['first_forwarded_stamp_s'], 1.01)
+            self.assertGreater(result['common_time']['common_samples'], 2)
+            from g1_sim.summarize_replay_debug import summarize_lines
+            for mode in ('baseline', 'no_imu', 'no_attitude', 'delayed'):
+                with open(os.path.join(debug_directory, mode + '.log')) as stream:
+                    summary = summarize_lines(stream)
+                self.assertTrue(summary['callback_markers'], run.stdout[-25000:])
+                self.assertIn('odometryCallback:odom0', summary['callback_markers'])

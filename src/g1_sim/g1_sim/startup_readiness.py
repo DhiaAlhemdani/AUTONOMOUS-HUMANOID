@@ -40,10 +40,17 @@ REQUIRED_LINKS = {
 }
 
 
-def missing_links(endpoint_lookup, compatible):
+def missing_links(endpoint_lookup, compatible, *, recorder=False):
     """Return missing named or incompatible links (namespace must be root)."""
     missing = []
-    for topic, (publisher, subscribers) in REQUIRED_LINKS.items():
+    links = dict(REQUIRED_LINKS)
+    if recorder:
+        for topic in ('/g1/fusion/imu', '/g1/fusion/icp_odom', '/g1/ground_truth/tracking_pose'):
+            publisher, subscribers = links[topic]
+            links[topic] = (publisher, subscribers + ('g1_fusion_recorder',))
+        links['/tf'] = ('g1_sim', ('g1_fusion_recorder',))
+        links['/g1/fusion/test_config'] = ('g1_sim', ('g1_fusion_recorder',))
+    for topic, (publisher, subscribers) in links.items():
         pubs, subs = endpoint_lookup(topic)
         selected = [p for p in pubs if p.node_name == publisher and p.node_namespace == '/']
         if not selected:

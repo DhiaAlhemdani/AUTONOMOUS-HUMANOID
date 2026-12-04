@@ -44,7 +44,8 @@ class AblationLaunchLogicTest(unittest.TestCase):
         self.context = {'motion_mode': 'tethered_test', 'multi_lidar': 'true',
                         'sensor_fusion': 'true', 'evaluate_fusion': 'true',
                         'fusion_ablation': 'true', 'fixture_profile': 'straight',
-                        'imu_noise_profile': 'none', 'imu_noise_seed': '17', 'database_path': ''}
+                        'imu_noise_profile': 'none', 'imu_noise_seed': '17', 'database_path': '',
+                        'fusion_recording_path': ''}
 
     def tearDown(self):
         self.patch.stop()
@@ -84,6 +85,43 @@ class AblationLaunchLogicTest(unittest.TestCase):
         evaluator = next(a for a in actions if a.kwargs.get('name') == 'g1_fusion_evaluation')
         self.assertIn('--ablation', evaluator.kwargs['cmd'])
         self.assertIn('--require-startup-ready', evaluator.kwargs['cmd'])
+
+    def test_recording_is_opt_in_and_requires_ablation(self):
+        context = {**self.context, 'fusion_recording_path': '/data/test.sqlite'}
+        actions = self.launch._start_nodes(context)
+        sim = next(a for a in actions if a.kwargs.get('name') == 'g1_sim')
+        self.assertTrue(sim.kwargs['parameters'][0]['experiment_recording'])
+        recorder = next(a for a in actions if a.kwargs.get('name') == 'g1_fusion_recorder')
+        self.assertIn('/data/test.sqlite', recorder.kwargs['cmd'])
+        with self.assertRaisesRegex(ValueError, 'fusion_recording_path'):
+            self.launch._start_nodes({**context, 'fusion_ablation': 'false'})
+
+    def test_replay_ekfs_share_inputs_but_do_not_publish_tf(self):
+        path = Path(__file__).resolve().parent.parent / 'src/g1_sim/launch/fusion_replay.launch.py'
+        spec = importlib.util.spec_from_file_location('test_fusion_replay_launch_module', path)
+        replay = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(replay)
+        actions = replay._nodes({'recording_path': '/data/input.sqlite', 'report_path': '/data/output.json', 'debug_directory': ''})
+        nodes = {a.kwargs['name']: a for a in actions if a.kwargs.get('package')}
+        self.assertEqual(len(nodes), 4)
+        for mode in ('baseline', 'no_imu', 'no_attitude', 'delayed'):
+            params = nodes['g1_replay_' + mode].kwargs['parameters'][0]
+            self.assertFalse(params['publish_tf'])
+            self.assertEqual(params['odom0'], f'/g1/replay/{mode}/icp')
+            self.assertEqual('imu0' in params, mode != 'no_imu')
+        self.assertEqual(nodes['g1_replay_baseline'].kwargs['parameters'][0]['imu0_config'][3:6], [True, True, False])
+        self.assertEqual(nodes['g1_replay_delayed'].kwargs['parameters'][0]['imu1'], '/g1/replay/delayed/attitude')
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            directory = str(Path(root) / 'new-debug')
+            actions = replay._nodes({'recording_path': '/data/input.sqlite', 'report_path': '/data/output.json',
+                                     'debug_directory': directory})
+            nodes = {a.kwargs['name']: a for a in actions if a.kwargs.get('package')}
+            self.assertTrue(nodes['g1_replay_baseline'].kwargs['parameters'][0]['debug'])
+            self.assertTrue(nodes['g1_replay_baseline'].kwargs['parameters'][0]['debug_out_file'].endswith('baseline.log'))
+            with self.assertRaises(FileExistsError):
+                replay._nodes({'recording_path': '/data/input.sqlite', 'report_path': '/data/output.json',
+                               'debug_directory': directory})
 
     def test_regular_fusion_does_not_wait_for_ablation_graph(self):
         context = {**self.context, 'fusion_ablation': 'false'}

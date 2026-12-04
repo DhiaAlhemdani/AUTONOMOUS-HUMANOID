@@ -608,6 +608,97 @@ traces and the actual opening timestamp before interpreting results. This is a
 same-run comparison, not recorded-input replay, and does not prove accuracy for
 other noise seeds, motion, loop closure or full SLAM.
 
+### Record and replay fusion inputs (experimental)
+
+Use an ablation run with `fusion_recording_path` to capture the **filtered IMU**,
+combined ICP odometry, the `g1_tracking_link` → `imu_link` extrinsic TF, and
+tracking-frame truth. The recorder joins the startup barrier before simulation
+advances. It writes a new SQLite file containing ROS CDR messages and hashes;
+it is not a rosbag. It refuses an existing output path, non-increasing stamps,
+missing streams or gaps in the expected 100 Hz IMU/TF/truth sequence. These
+coverage checks cannot prove no middleware loss or that any particular EKF
+processed a message. Ground truth is stored only for evaluation and is never
+published to or consumed by the EKFs.
+
+Rebuild first; use a fresh recording name for each run. For example:
+
+```sh
+docker --context default run --rm -it --name g1-sim -v g1-rtabmap:/data \
+  autonomous-humanoid:local ros2 launch g1_sim mapping.launch.py \
+  motion_mode:=tethered_test multi_lidar:=true sensor_fusion:=true \
+  evaluate_fusion:=true fusion_ablation:=true fixture_profile:=varied \
+  imu_noise_profile:=moderate imu_noise_seed:=17 \
+  fusion_recording_path:=/data/fusion-input-seed17.sqlite
+```
+
+Wait for **both** `g1_fusion_evaluation` and `g1_fusion_recorder` to finish
+cleanly. The recorder drains late messages for two wall seconds after the end of
+the trajectory. The simulator continues running; save the live report and
+optionally copy the recording before stopping the container:
+
+```sh
+docker --context default logs g1-sim 2>&1 | grep 'g1_fusion_evaluation' > fusion-live-seed17.txt
+docker --context default cp g1-sim:/data/fusion-input-seed17.sqlite ./fusion-input-seed17.sqlite
+```
+
+Stop the live container. Replay in a **separate, otherwise empty ROS domain**,
+with no simulator or other `/clock` or `/tf` publishers. The input is already
+in the shared `/data` volume. Give the JSON report a fresh name as well:
+
+```sh
+docker --context default run --name g1-replay -e ROS_DOMAIN_ID=53 -v g1-rtabmap:/data \
+  autonomous-humanoid:local ros2 launch g1_sim fusion_replay.launch.py \
+  recording_path:=/data/fusion-input-seed17.sqlite \
+  report_path:=/data/fusion-replay-seed17.json
+
+docker --context default run --rm -v g1-rtabmap:/data autonomous-humanoid:local \
+  cat /data/fusion-replay-seed17.json > fusion-replay-seed17.json
+docker --context default rm g1-replay
+```
+
+Playback runs at one-quarter simulated real time, so a 27-second recording takes
+at least 108 wall seconds plus startup. It sorts messages by original header
+stamp (TF before IMU and ICP at equal stamps), not the original callback-arrival
+order. It sends identical recorded ICP and filtered-IMU samples to separate
+baseline, no-IMU, no-attitude and delayed-attitude EKFs as appropriate; the
+latter receives attitude after one simulated second. All replay EKFs disable TF
+publication. Thus this tests identical *published inputs*, not an exact replay
+of the original live execution or callback interleaving.
+
+The JSON report provides input stream hashes, startup/gate details, publisher
+counts and hashes, and independent witness-subscriber counts and hashes for each
+EKF input topic. `valid` requires witnesses to match the published sequences;
+a matching witness **does not prove that the EKF received or accepted the same
+messages**. The report also gives common-time and post-gate comparisons against
+recorded truth; their alignment intervals differ. Check coverage and maximum
+wall-schedule lateness as well as errors. Missing/incomplete capture, a startup
+or replay failure, an existing output file or conflicting ROS publishers fails
+rather than silently producing a valid result. Large recordings and generated
+reports belong in `/data` or external storage, not in Git.
+
+For evidence **inside** robot_localization, run an additional replay with a
+fresh `report_path` and a fresh `debug_directory:=/data/replay-debug-seed17`.
+The launch creates that directory and enables the native debug stream separately
+for each EKF. These logs contain callback and enqueue markers; they can be very
+large and their I/O can alter scheduling. Wait until the replay container has
+fully exited and closed its logs, then summarize them:
+
+```sh
+docker --context default run --rm -v g1-rtabmap:/data autonomous-humanoid:local \
+  ros2 run g1_sim g1_summarize_replay_debug \
+  --directory /data/replay-debug-seed17 --output /data/replay-debug-summary-seed17.json
+
+docker --context default run --rm -v g1-rtabmap:/data autonomous-humanoid:local \
+  cat /data/replay-debug-summary-seed17.json > replay-debug-summary-seed17.json
+```
+
+The summary counts recognized incoming IMU/odometry callback markers, enqueued
+and not-enqueued measurement markers and timestamp markers. Check the raw logs
+for reasons. A callback is not evidence a measurement was ultimately fused, and
+results with debug enabled are not necessarily timing-equivalent to the normal
+replay. The parser fails if a filter's log has no recognized callback markers;
+log format can differ by robot_localization version.
+
 ### Compare the live map with the known scene
 
 While the same sweep container is **still running**, wait for the completion

@@ -37,6 +37,9 @@ def _start_nodes(context):
         raise ValueError('Unknown fixture or IMU noise profile')
     if (fixture_profile != 'straight' or noise_profile != 'none') and not ablation:
         raise ValueError('Varied fixture and IMU noise profiles require fusion_ablation')
+    recording_path = LaunchConfiguration('fusion_recording_path').perform(context)
+    if recording_path and not ablation:
+        raise ValueError('fusion_recording_path requires fusion_ablation')
     database = LaunchConfiguration('database_path').perform(context)
     if not database:
         if fusion:
@@ -53,7 +56,7 @@ def _start_nodes(context):
         parameters=[{'viewer': ParameterValue(LaunchConfiguration('viewer'), value_type=bool),
                      'enable_sensors': True, 'motion_mode': motion, 'use_sim_time': False,
                      'enable_multi_lidar': lidar, 'sensor_fusion': fusion, 'fusion_ablation': ablation,
-                     'experiment_startup_barrier': ablation,
+                     'experiment_startup_barrier': ablation, 'experiment_recording': bool(recording_path),
                      'fixture_profile': fixture_profile, 'imu_noise_profile': noise_profile, 'imu_noise_seed': noise_seed,
                      'publish_robot_visuals': ParameterValue(LaunchConfiguration('robot_visuals'), value_type=bool)}])
     mapper_parameters = {'use_sim_time': True, 'frame_id': 'base_link',
@@ -179,11 +182,14 @@ def _start_nodes(context):
     eval_command = ['ros2', 'run', 'g1_sim', 'g1_evaluate_fusion']
     if ablation:
         eval_command += ['--ablation', '--require-startup-ready', '--timeout', '600']
+    recorder = ([ExecuteProcess(cmd=['ros2', 'run', 'g1_sim', 'g1_record_fusion', '--output', recording_path],
+                                name='g1_fusion_recorder', output='screen')] if recording_path else [])
     evaluator = ([ExecuteProcess(cmd=eval_command,
                                  name='g1_fusion_evaluation', output='screen')] if evaluation else [])
     return [
         LogInfo(msg=f'RTAB-Map database: {database}; multi-LiDAR: {lidar}; sensor fusion: {fusion}'),
         *evaluator,
+        *recorder,
         simulator,
         *fusion_nodes,
         mapper,
@@ -211,6 +217,8 @@ def generate_launch_description():
         DeclareLaunchArgument('imu_noise_profile', default_value='none', choices=['none', 'moderate'],
                               description='Add seeded measurement noise to IMU'),
         DeclareLaunchArgument('imu_noise_seed', default_value='17', description='IMU noise PRNG seed'),
+        DeclareLaunchArgument('fusion_recording_path', default_value='',
+                              description='New SQLite path for filtered IMU/ICP replay recording (ablation only)'),
         DeclareLaunchArgument('fusion_ablation', default_value='false', choices=['true', 'false'],
                               description='Run parallel sensor and IMU controls during tethered evaluation'),
         DeclareLaunchArgument('evaluate_fusion', default_value='false', choices=['true', 'false'],

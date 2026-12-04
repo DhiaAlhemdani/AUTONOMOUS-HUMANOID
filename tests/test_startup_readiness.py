@@ -31,6 +31,19 @@ class StartupReadinessTest(unittest.TestCase):
         links[topic][1][0].qos = False
         self.assertIn(topic + ':incompatible:g1_imu_filter->g1_fusion_ekf', missing_links(lookup, compatible))
 
+    def test_optional_recorder_is_required_before_start(self):
+        links = graph()
+        links['/tf'] = ([endpoint('g1_sim')], [])
+        links['/g1/fusion/test_config'] = ([endpoint('g1_sim')], [])
+        lookup = lambda topic: links[topic]
+        compatible = lambda p, s: p.qos and s.qos
+        missing = missing_links(lookup, compatible, recorder=True)
+        self.assertTrue(any('g1_fusion_recorder' in item for item in missing))
+        for topic in ('/tf', '/g1/fusion/test_config', '/g1/fusion/imu',
+                      '/g1/fusion/icp_odom', '/g1/ground_truth/tracking_pose'):
+            links[topic][1].append(endpoint('g1_fusion_recorder'))
+        self.assertEqual(missing_links(lookup, compatible, recorder=True), [])
+
     def test_continuous_settle_and_timeout_fail_closed(self):
         gate = StartupReadiness(settle_seconds=1, timeout_seconds=5)
         self.assertEqual(gate.update(10, ['missing']), 'waiting')
@@ -89,7 +102,7 @@ class StartupNodeLogicTest(unittest.TestCase):
         env = {'__package__': 'g1_sim', 'time': types.SimpleNamespace(monotonic=lambda: now[0]), 'Clock': Clock}
         exec(compile(module, str(path), 'exec'), env)
         subject = types.SimpleNamespace(startup_readiness=StartupReadiness(settle_seconds=1, timeout_seconds=10),
-                                        _startup_last_check=0.0, _startup_last_report=0.0,
+                                        _startup_last_check=0.0, _startup_last_report=0.0, experiment_recording=False,
                                         clock_pub=MagicMock(), get_logger=MagicMock(),
                                         _publish_startup_status=MagicMock())
         subject._startup_ready = lambda: env['_startup_ready'](subject)

@@ -32,6 +32,7 @@ class G1SimNode(Node):
         self.declare_parameter('sensor_fusion', False)
         self.declare_parameter('fusion_ablation', False)
         self.declare_parameter('experiment_startup_barrier', False)
+        self.declare_parameter('experiment_recording', False)
         self.declare_parameter('fixture_profile', 'straight')
         self.declare_parameter('imu_noise_profile', 'none')
         self.declare_parameter('imu_noise_seed', 17)
@@ -41,6 +42,9 @@ class G1SimNode(Node):
         self.sensor_fusion = self.get_parameter('sensor_fusion').value
         self.fusion_ablation = self.get_parameter('fusion_ablation').value
         self.experiment_startup_barrier = self.get_parameter('experiment_startup_barrier').value
+        self.experiment_recording = self.get_parameter('experiment_recording').value
+        if self.experiment_recording and not self.experiment_startup_barrier:
+            raise ValueError('Experiment recorder requires startup barrier')
         if self.experiment_startup_barrier and not self.fusion_ablation:
             raise ValueError('Startup barrier requires fusion ablation')
         self.fixture_profile = self.get_parameter('fixture_profile').value
@@ -109,7 +113,8 @@ class G1SimNode(Node):
                           'noise_model': 'independent per-sample zero-mean Gaussian; no bias or random walk',
                           'covariance_note': 'fixed assumed covariance in both noise profiles',
                           'fusion_ablation': self.fusion_ablation,
-                          'experiment_startup_barrier': self.experiment_startup_barrier}
+                          'experiment_startup_barrier': self.experiment_startup_barrier,
+                          'experiment_recording': self.experiment_recording}
                 self.test_config_pub.publish(String(data=json.dumps(config)))
             self.rgb_pub = self.create_publisher(Image, '/g1/camera/rgb/image_raw', 10)
             self.depth_pub = self.create_publisher(Image, '/g1/camera/depth/image_raw', 10)
@@ -183,7 +188,7 @@ class G1SimNode(Node):
             return self.get_publishers_info_by_topic(topic), self.get_subscriptions_info_by_topic(topic)
         def compatible(pub, sub):
             return qos_check_compatible(pub.qos_profile, sub.qos_profile)[0] != QoSCompatibility.ERROR
-        state = self.startup_readiness.update(now, missing_links(lookup, compatible))
+        state = self.startup_readiness.update(now, missing_links(lookup, compatible, recorder=self.experiment_recording))
         if state != 'waiting' or now - self._startup_last_report >= 5.0:
             self._publish_startup_status()
             self._startup_last_report = now
