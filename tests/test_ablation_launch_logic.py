@@ -25,9 +25,10 @@ class AblationLaunchLogicTest(unittest.TestCase):
     def setUp(self):
         self.modules = {
             'launch': module(LaunchDescription=Stub),
-            'launch.actions': module(**{name: Stub for name in ('DeclareLaunchArgument', 'EmitEvent',
+            'launch.actions': module(**{name: Stub for name in ('DeclareLaunchArgument', 'IncludeLaunchDescription', 'EmitEvent',
                                   'ExecuteProcess', 'LogInfo', 'OpaqueFunction', 'RegisterEventHandler')}),
             'launch.event_handlers': module(OnProcessExit=Stub),
+            'launch.launch_description_sources': module(PythonLaunchDescriptionSource=Stub),
             'launch.conditions': module(IfCondition=Stub),
             'launch.events': module(Shutdown=Stub),
             'launch.substitutions': module(LaunchConfiguration=Configuration, PathJoinSubstitution=Stub),
@@ -45,7 +46,8 @@ class AblationLaunchLogicTest(unittest.TestCase):
                         'sensor_fusion': 'true', 'evaluate_fusion': 'true',
                         'fusion_ablation': 'true', 'fixture_profile': 'straight',
                         'imu_noise_profile': 'none', 'imu_noise_seed': '17', 'database_path': '',
-                        'fusion_recording_path': ''}
+                        'fusion_recording_path': '', 'fusion_odometry': 'fused', 'slam_mode': 'off',
+                        'slam_directory': '', 'localization_map': ''}
 
     def tearDown(self):
         self.patch.stop()
@@ -95,6 +97,68 @@ class AblationLaunchLogicTest(unittest.TestCase):
         self.assertIn('/data/test.sqlite', recorder.kwargs['cmd'])
         with self.assertRaisesRegex(ValueError, 'fusion_recording_path'):
             self.launch._start_nodes({**context, 'fusion_ablation': 'false'})
+
+    def test_slam_wrapper_disables_truth_based_robot_markers(self):
+        path = Path(__file__).resolve().parent.parent / 'src/g1_sim/launch/slam.launch.py'
+        spec = importlib.util.spec_from_file_location('test_slam_launch_module', path)
+        slam = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(slam)
+        description = slam.generate_launch_description()
+        include = description.args[0][-1]
+        args = dict(include.kwargs['launch_arguments'])
+        self.assertEqual(args['robot_visuals'], 'false')
+        self.assertEqual(args['motion_mode'], 'tethered_test')
+        self.assertEqual(args['sensor_fusion'], 'true')
+
+    def test_slam_mapping_tf_authority_and_validation(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            base = {**self.context, 'fusion_ablation': 'false', 'evaluate_fusion': 'false',
+                    'slam_mode': 'mapping', 'fixture_profile': 'loop', 'fusion_odometry': 'icp',
+                    'slam_directory': str(Path(tmp) / 'icp')}
+            actions = self.launch._start_nodes(base)
+            nodes = {a.kwargs['name']: a for a in actions if a.kwargs.get('package')}
+            self.assertTrue(nodes['g1_geometry_odometry'].kwargs['parameters'][0]['publish_tf'])
+            self.assertNotIn('g1_fusion_ekf', nodes)
+            self.assertTrue(nodes['g1_sim'].kwargs['parameters'][0]['slam_landmarks'])
+            mapper = nodes['rtabmap'].kwargs['parameters'][0]
+            self.assertTrue(mapper['publish_tf'])
+            self.assertEqual(mapper['frame_id'], 'g1_tracking_link')
+            self.assertEqual(mapper['Mem/IncrementalMemory'].args[0], 'true')
+            self.assertEqual(mapper['Grid/RayTracing'].args[0], 'false')
+            self.assertEqual(mapper['Reg/Strategy'].args[0], '1')
+            self.assertIn('g1_slam_monitor', nodes)
+            self.assertFalse(Path(mapper['database_path']).exists())
+            actions = self.launch._start_nodes({**base, 'fusion_odometry': 'fused',
+                                                'slam_directory': str(Path(tmp) / 'fused')})
+            nodes = {a.kwargs['name']: a for a in actions if a.kwargs.get('package')}
+            self.assertFalse(nodes['g1_geometry_odometry'].kwargs['parameters'][0]['publish_tf'])
+            self.assertTrue(nodes['g1_fusion_ekf'].kwargs['parameters'][0]['publish_tf'])
+            invalid_run = Path(tmp) / 'invalid'
+            for changes in ({'evaluate_fusion': 'true', 'fusion_odometry': 'fused'},
+                            {'multi_lidar': 'false'}, {'motion_mode': 'kinematic_sweep'},
+                            {'database_path': '/tmp/existing.db'}):
+                with self.assertRaises(ValueError):
+                    self.launch._start_nodes({**base, 'slam_directory': str(invalid_run), **changes})
+                self.assertFalse(invalid_run.exists())
+
+    def test_slam_localization_parameters_and_copy(self):
+        import sqlite3
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / 'source.db'
+            with sqlite3.connect(source) as db:
+                db.executescript('CREATE TABLE Admin(version TEXT); CREATE TABLE Node(id INTEGER); '
+                                 'CREATE TABLE Data(id INTEGER); INSERT INTO Node VALUES (1);')
+            context = {**self.context, 'fusion_ablation': 'false', 'evaluate_fusion': 'false',
+                       'slam_mode': 'localization', 'fixture_profile': 'loop', 'fusion_odometry': 'icp',
+                       'slam_directory': str(Path(tmp) / 'run'), 'localization_map': str(source)}
+            actions = self.launch._start_nodes(context)
+            mapper = next(a for a in actions if a.kwargs.get('name') == 'rtabmap').kwargs['parameters'][0]
+            self.assertEqual(mapper['Mem/IncrementalMemory'].args[0], 'false')
+            self.assertEqual(mapper['Mem/InitWMWithAllNodes'].args[0], 'true')
+            self.assertEqual(mapper['database_path'], str(Path(tmp) / 'run/map.db'))
+            self.assertTrue(Path(mapper['database_path']).exists())
 
     def test_replay_ekfs_share_inputs_but_do_not_publish_tf(self):
         path = Path(__file__).resolve().parent.parent / 'src/g1_sim/launch/fusion_replay.launch.py'

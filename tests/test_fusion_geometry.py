@@ -64,6 +64,23 @@ class FusionGeometryTest(unittest.TestCase):
 
 
 class FixtureProfileTest(unittest.TestCase):
+    def test_loop_fixture_returns_physically_and_has_opt_in_landmarks(self):
+        sim = G1Simulation(MODEL_PATH, with_sensors=True, with_lidar=True, motion_mode='tethered_test',
+                           fixture_profile='loop', slam_landmarks=True)
+        start = sim.fixture_start.copy()
+        sim.step(11250)  # 22.5 s: near the far end
+        self.assertGreater(sim.data.mocap_pos[sim.fixture_id, 0] - start[0], .5)
+        self.assertTrue(np.isfinite(sim.data.qvel).all())
+        self.assertGreater(np.max(np.abs(sim.data.qvel)), 0)
+        sim.step(13750)  # 50 s: returned and settled
+        np.testing.assert_allclose(sim.data.mocap_pos[sim.fixture_id], start, atol=1e-6)
+        self.assertLess(np.linalg.norm(sim.data.body('pelvis').xpos[:2] - start[:2]), .10)
+        self.assertTrue(np.isfinite(sim.data.qpos).all())
+        tile = sim.model.geom('slam_tile_0_0')
+        self.assertEqual(int(tile.contype[0]), 0)
+        with self.assertRaisesRegex(ValueError, 'sensor scene'):
+            G1Simulation(MODEL_PATH, slam_landmarks=True)
+
     def test_varied_fixture_changes_lateral_and_yaw_without_teleporting_body(self):
         sims = [G1Simulation(MODEL_PATH, with_sensors=True, motion_mode='tethered_test', fixture_profile=profile)
                 for profile in ('straight', 'varied')]

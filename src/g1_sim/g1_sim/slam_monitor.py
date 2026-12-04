@@ -1,0 +1,74 @@
+"""Report graph SLAM evidence; does not subscribe to or feed ground truth."""
+import json
+import time
+
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
+from rtabmap_msgs.msg import Info, MapGraph
+from std_msgs.msg import String
+from tf2_msgs.msg import TFMessage
+
+from .slam_status import SlamStatus
+
+
+def stamp_s(stamp):
+    return stamp.sec + stamp.nanosec * 1e-9
+
+
+class SlamMonitor(Node):
+    def __init__(self, *, parameter_overrides=None):
+        super().__init__('g1_slam_monitor', parameter_overrides=parameter_overrides)
+        self.declare_parameter('mode', 'mapping')
+        self.declare_parameter('database_path', '')
+        self.declare_parameter('odometry_mode', 'icp')
+        self.stats = SlamStatus(self.get_parameter('mode').value, self.get_parameter('database_path').value,
+                                self.get_parameter('odometry_mode').value)
+        self.last_info_wall = self.last_graph_wall = None
+        qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+        self.pub = self.create_publisher(String, '/g1/slam/status', qos)
+        self.create_subscription(Info, '/rtabmap/info', self.on_info, 50)
+        # Volatile subscription matches either latched or unlatched map publishers.
+        self.create_subscription(MapGraph, '/rtabmap/mapGraph', self.on_graph, 10)
+        self.create_subscription(TFMessage, '/tf', self.on_tf, 100)
+        self.create_timer(5.0, self.report)
+        self.report()
+
+    def on_info(self, msg):
+        self.stats.observe_info(stamp_s(msg.header.stamp), msg.ref_id, msg.loop_closure_id, msg.proximity_detection_id)
+        self.last_info_wall = time.monotonic()
+
+    def on_graph(self, msg):
+        self.stats.observe_graph(stamp_s(msg.header.stamp), msg.poses_id,
+                                 [(link.from_id, link.to_id, link.type) for link in msg.links])
+        self.last_graph_wall = time.monotonic()
+
+    def on_tf(self, msg):
+        for tf in msg.transforms:
+            self.stats.observe_tf(tf.header.frame_id, tf.child_frame_id)
+
+    def report(self):
+        now = time.monotonic()
+        result = self.stats.status()
+        result['info_wall_age_s'] = None if self.last_info_wall is None else now - self.last_info_wall
+        result['graph_wall_age_s'] = None if self.last_graph_wall is None else now - self.last_graph_wall
+        payload = json.dumps(result, allow_nan=False)
+        self.pub.publish(String(data=payload))
+        self.get_logger().info('G1_SLAM_STATUS ' + payload)
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = None
+    try:
+        node = SlamMonitor()
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if node is not None:
+            if rclpy.ok():
+                node.report()
+            node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()

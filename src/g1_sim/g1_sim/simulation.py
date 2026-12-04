@@ -5,7 +5,7 @@ import math
 import mujoco
 import numpy as np
 
-from .scene import MAPPING_BOXES
+from .scene import MAPPING_BOXES, SLAM_WALL_TILES
 
 
 class G1Simulation:
@@ -15,14 +15,16 @@ class G1Simulation:
     SWEEP_DISTANCE = 1.2  # metres in world +X
 
     def __init__(self, model_path, *, with_sensors=False, motion_mode='physics', with_lidar=False,
-                 fixture_profile='straight'):
+                 fixture_profile='straight', slam_landmarks=False):
         if motion_mode not in ('physics', 'kinematic_sweep', 'tethered_test'):
             raise ValueError(f'Unknown simulation motion_mode: {motion_mode}')
-        if fixture_profile not in ('straight', 'varied'):
+        if fixture_profile not in ('straight', 'varied', 'loop'):
             raise ValueError(f'Unknown fixture profile: {fixture_profile}')
         if fixture_profile != 'straight' and motion_mode != 'tethered_test':
-            raise ValueError('Varied fixture profile requires tethered_test')
+            raise ValueError('Non-straight fixture profile requires tethered_test')
         self.fixture_profile = fixture_profile
+        if slam_landmarks and not with_sensors:
+            raise ValueError('SLAM landmarks require the sensor scene')
         if motion_mode == 'tethered_test' and not with_sensors:
             raise ValueError('tethered_test requires the sensor scene')
         if with_lidar and not with_sensors:
@@ -51,6 +53,10 @@ class G1Simulation:
             for name, pos, size, rgba in MAPPING_BOXES:
                 spec.worldbody.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_BOX,
                                         pos=pos, size=size, rgba=rgba)
+            if slam_landmarks:
+                for name, pos, size, rgba in SLAM_WALL_TILES:
+                    spec.worldbody.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_BOX,
+                                            pos=pos, size=size, rgba=rgba, contype=0, conaffinity=0)
             self.model = spec.compile()
         else:
             self.model = mujoco.MjModel.from_xml_path(str(model_path))
@@ -127,7 +133,16 @@ class G1Simulation:
                     # Smooth 0.6 m fixture translation after a 5 s settling period.
                     progress = min(max((self.data.time - 5.0) / 20.0, 0.0), 1.0)
                     smooth = progress * progress * (3.0 - 2.0 * progress)
-                    if self.fixture_profile == 'varied':
+                    if self.fixture_profile == 'loop':
+                        # Physical out-and-back loop; fixture drives the pelvis, not walking.
+                        u = min(max((self.data.time - 5.0) / 40.0, 0.0), 1.0)
+                        u = u * u * (3.0 - 2.0 * u)
+                        x = 0.65 * math.sin(math.pi * u) ** 2
+                        y = 0.16 * math.sin(2 * math.pi * u)
+                        yaw = 0.15 * math.sin(2 * math.pi * u)
+                        self.data.mocap_pos[self.fixture_id] = self.fixture_start + [x, y, 0]
+                        self.data.mocap_quat[self.fixture_id] = [math.cos(yaw / 2), 0, 0, math.sin(yaw / 2)]
+                    elif self.fixture_profile == 'varied':
                         # Bounded lateral, vertical and yaw motion; all return to zero.
                         envelope = math.sin(math.pi * smooth)
                         lateral = 0.18 * envelope * math.sin(2 * math.pi * smooth)

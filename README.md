@@ -146,6 +146,81 @@ same topics and clock. To inspect the headless container, replace `g1-sim` with
 `g1-map` in the `docker exec` command above.
 
 
+### Experimental sensor-driven graph SLAM and saved-map localization
+
+This separate experiment uses synchronized RGB-D and two simulated 3D LiDARs,
+geometry-only ICP odometry by default, and RTAB-Map graph optimization with
+visual loop candidates and ICP registration. `map → odom` is published by
+RTAB-Map and `odom → g1_tracking_link` by ICP; MuJoCo ground truth is published
+for inspection only and is **not** fed to odometry or the mapper. Existing
+truth-based RViz robot markers are disabled in this SLAM wrapper. `fused`
+selects the experimental IMU EKF instead (the EKF becomes the sole odometry TF
+publisher). This is loose fusion, not RGB-feature VO, tightly coupled VIO/LIO,
+or a validated real-robot system.
+
+The physical fixture externally moves the tethered robot along a small loop,
+starting after 5 simulated seconds and returning around 45 simulated seconds;
+it is **not autonomous walking**. An artificial high-contrast wall pattern is
+added in both modes to help visual matching. Sim time can run substantially
+slower than wall time. Loop detection, graph quality and relocalization are not
+guaranteed, and this new path has not yet been validated end to end in ROS.
+Combined multi-origin LiDAR clouds have no per-ray origins, so ray clearing is
+disabled; this does not produce a validated free-space/navigation map.
+
+Rebuild the current checkout, then start a fresh mapping run (choose a new name
+each time; the parent `/data` already exists):
+
+```sh
+docker --context default build --network=host -t autonomous-humanoid:local .
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --slam --slam-directory /data/slam-map-01 --map-viewer --host-ipc
+```
+
+`--host-ipc` is optional and reduces container isolation. The database is
+`/data/slam-map-01/map.db` in the persistent `g1-rtabmap` volume. Existing run
+directories are rejected rather than overwritten. In a second terminal:
+
+```sh
+docker --context default exec -it g1-sim /humanoid-entrypoint.sh bash
+ros2 topic echo /g1/slam/status --once --qos-durability transient_local
+ros2 topic echo /clock --once
+```
+
+Repeat the status command as the run progresses, including after the fixture
+returns. `graph_nodes` and `graph_loop_links_by_type` describe the latest graph;
+`info_samples_with_global_loop_id` and `info_samples_with_proximity_id` count
+messages with RTAB-Map reported IDs, while `unique_*_id_pairs` count distinct
+positive ID pairs. These are indicators, **not** independent proof of a correct
+loop closure. TF `*_ever_seen` fields are historical, not liveness guarantees;
+check the wall ages and ROS logs. If nodes or events remain zero, retain the
+logs rather than assuming success. Stop mapping with Ctrl+C and allow the
+process to exit normally before using the database (do not use a live map as a
+source). Run the same scene for localization, with a different new directory:
+
+```sh
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --slam --slam-directory /data/slam-loc-01 \
+  --localize-map /data/slam-map-01/map.db --map-viewer --host-ipc
+```
+
+The closed source database is checked and copied with SQLite backup into the
+new run directory; RTAB-Map opens the **copy** in localization mode and can
+write to it, leaving the source alone. The source must be a valid, nonempty
+RTAB-Map DB. `localization_event_ever_reported` only means an info message
+reported a loop/proximity ID during this run; it is not evidence of present or
+accurate localization. Stop gracefully again. For headless use:
+
+```sh
+docker --context default run --rm -it --name g1-sim -v g1-rtabmap:/data \
+  autonomous-humanoid:local ros2 launch g1_sim slam.launch.py run_directory:=/data/slam-map-02
+# Once stopped, a new run can use mode:=localization source_map:=/data/slam-map-02/map.db
+```
+
+Choose different directories for every attempt, including failed attempts. For
+the optional ROS/EGL smoke test in the rebuilt image, run
+`docker --context default run --rm -e G1_TEST_SLAM=1 autonomous-humanoid:local python3 -m unittest discover -s /workspace/tests -p test_slam_integration.py -v`.
+It checks graph/TF and source-map preservation, not closure or localization
+accuracy.
+
+
 ### Scripted mapping sweep (not walking)
 
 This optional test sweeps the G1's **base pose kinematically** 1.2 metres forward

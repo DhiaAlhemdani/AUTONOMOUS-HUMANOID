@@ -15,14 +15,29 @@ fixture_profile=straight
 imu_noise_profile=none
 imu_noise_seed=17
 noise_seed_set=false
+slam_directory=
+localization_map=
+slam_odometry=icp
+slam_option_set=false
 while (($#)); do
     case "$1" in
-        --mapping|--mapping-sweep)
+        --mapping|--mapping-sweep|--slam)
             if [[ "$mode" != standalone ]]; then
                 echo 'Choose only one mapping mode.' >&2
                 exit 1
             fi
             mode="$1" ;;
+        --slam-directory|--localize-map|--slam-odometry)
+            if (($# < 2)) || [[ -z "$2" ]]; then
+                echo "$1 requires a value." >&2
+                exit 1
+            fi
+            case "$1" in
+                --slam-directory) slam_directory="$2" ;;
+                --localize-map) localization_map="$2" ;;
+                --slam-odometry) slam_odometry="$2" ;;
+            esac
+            slam_option_set=true; shift ;;
         --map-viewer) map_viewer=true ;;
         --host-ipc) host_ipc=true ;;
         --multi-lidar) multi_lidar=true ;;
@@ -38,14 +53,29 @@ while (($#)); do
             fi
             imu_noise_seed="$2"; noise_seed_set=true; shift ;;
         *)
-            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep] [--map-viewer] [--host-ipc] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
+            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--map-viewer] [--host-ipc] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
             exit 1 ;;
     esac
     shift
 done
 if [[ "$mode" == standalone && "$map_viewer" == true ]]; then
-    echo '--map-viewer requires --mapping or --mapping-sweep.' >&2
+    echo '--map-viewer requires --mapping, --mapping-sweep or --slam.' >&2
     exit 1
+fi
+
+if [[ "$slam_option_set" == true && "$mode" != --slam ]]; then
+    echo 'SLAM options require --slam.' >&2
+    exit 1
+fi
+if [[ "$mode" == --slam ]]; then
+    if [[ -z "$slam_directory" || "$slam_directory" != /* || ( "$slam_odometry" != icp && "$slam_odometry" != fused ) ]]; then
+        echo '--slam requires an absolute --slam-directory and --slam-odometry icp or fused.' >&2
+        exit 1
+    fi
+    if [[ "$sensor_fusion" == true || "$multi_lidar" == true || "$evaluate_fusion" == true || "$fusion_ablation" == true ]]; then
+        echo '--slam configures sensors itself; do not combine with mapping fusion/ablation flags.' >&2
+        exit 1
+    fi
 fi
 
 if [[ ( "$fixture_profile" != straight || "$imu_noise_profile" != none || "$noise_seed_set" == true ) && "$fusion_ablation" != true ]]; then
@@ -105,6 +135,11 @@ case "$mode" in
         command=(ros2 launch g1_sim mapping.launch.py viewer:=true) ;;
     --mapping-sweep)
         command=(ros2 launch g1_sim mapping.launch.py viewer:=true motion_mode:=kinematic_sweep) ;;
+    --slam)
+        command=(ros2 launch g1_sim slam.launch.py viewer:=true "run_directory:=$slam_directory" "odometry:=$slam_odometry")
+        if [[ -n "$localization_map" ]]; then
+            command+=(mode:=localization "source_map:=$localization_map")
+        fi ;;
 esac
 if [[ "$multi_lidar" == true ]]; then
     command+=(multi_lidar:=true)

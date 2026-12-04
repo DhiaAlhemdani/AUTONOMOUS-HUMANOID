@@ -43,6 +43,27 @@ print(json.dumps(sys.argv[1:]))
         self.assertIn('motion_mode:=kinematic_sweep', args)
         self.assertIn('map_viewer:=true', args)
 
+    def test_slam_flags_and_isolated_run_directory(self):
+        result = self.run_viewer('--slam', '--slam-directory', '/data/run1', '--map-viewer')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = json.loads(result.stdout)
+        self.assertIn('slam.launch.py', args)
+        self.assertIn('run_directory:=/data/run1', args)
+        self.assertIn('odometry:=icp', args)
+        self.assertIn('g1-rtabmap:/data', args)
+        result = self.run_viewer('--slam', '--slam-directory', '/data/run2', '--localize-map',
+                                 '/data/run1/map.db', '--slam-odometry', 'fused')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = json.loads(result.stdout)
+        self.assertIn('mode:=localization', args)
+        self.assertIn('source_map:=/data/run1/map.db', args)
+        self.assertIn('odometry:=fused', args)
+        for opts in [('--slam',), ('--slam', '--slam-directory', 'relative'),
+                     ('--slam', '--slam-directory', '/data/a', '--sensor-fusion'),
+                     ('--mapping', '--localize-map', '/data/a'),
+                     ('--slam', '--slam-directory', '/data/a', '--slam-odometry', 'bad')]:
+            self.assertNotEqual(self.run_viewer(*opts).returncode, 0)
+
     def test_host_ipc_is_opt_in(self):
         result = self.run_viewer('--host-ipc', '--mapping-sweep', '--map-viewer')
         self.assertEqual(result.returncode, 0, result.stderr)

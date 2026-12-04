@@ -30,6 +30,8 @@ class G1SimNode(Node):
         self.declare_parameter('motion_mode', 'physics')
         self.declare_parameter('enable_multi_lidar', False)
         self.declare_parameter('sensor_fusion', False)
+        self.declare_parameter('fusion_odometry', 'fused')
+        self.declare_parameter('slam_landmarks', False)
         self.declare_parameter('fusion_ablation', False)
         self.declare_parameter('experiment_startup_barrier', False)
         self.declare_parameter('experiment_recording', False)
@@ -40,6 +42,9 @@ class G1SimNode(Node):
         motion_mode = self.get_parameter('motion_mode').value
         self.lidar_enabled = self.get_parameter('enable_multi_lidar').value
         self.sensor_fusion = self.get_parameter('sensor_fusion').value
+        self.fusion_odometry = self.get_parameter('fusion_odometry').value
+        if self.fusion_odometry not in ('fused', 'icp'):
+            raise ValueError('Unknown fusion odometry mode')
         self.fusion_ablation = self.get_parameter('fusion_ablation').value
         self.experiment_startup_barrier = self.get_parameter('experiment_startup_barrier').value
         self.experiment_recording = self.get_parameter('experiment_recording').value
@@ -53,12 +58,15 @@ class G1SimNode(Node):
                                   self.get_parameter('imu_noise_seed').value)
         if self.imu_noise.profile != 'none' and not self.sensor_fusion:
             raise ValueError('IMU noise experiment requires sensor_fusion')
+        if self.fusion_ablation and self.fusion_odometry != 'fused':
+            raise ValueError('Fusion ablation requires fused odometry')
         if self.fusion_ablation and not self.sensor_fusion:
             raise ValueError('Fusion ablation requires sensor_fusion')
         if self.sensor_fusion and (not self.sensors_enabled or not self.lidar_enabled or motion_mode not in ('physics', 'tethered_test')):
             raise ValueError('Sensor fusion requires sensors, multi-LiDAR and a physical mode; the kinematic sweep has no valid IMU')
         self.sim = G1Simulation(path, with_sensors=self.sensors_enabled, motion_mode=motion_mode,
-                                with_lidar=self.lidar_enabled, fixture_profile=self.fixture_profile)
+                                with_lidar=self.lidar_enabled, fixture_profile=self.fixture_profile,
+                                slam_landmarks=self.get_parameter('slam_landmarks').value)
         self.lidars = None
         if self.lidar_enabled:
             from .lidar import MultiLidar
@@ -102,17 +110,19 @@ class G1SimNode(Node):
             source_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                                     durability=DurabilityPolicy.TRANSIENT_LOCAL)
             self.source_pub = self.create_publisher(String, '/g1/odometry_source', source_qos)
-            self.source_pub.publish(String(data='sensor_fusion' if self.sensor_fusion else 'ground_truth'))
+            source = ('geometry_icp' if self.fusion_odometry == 'icp' else 'sensor_fusion') if self.sensor_fusion else 'ground_truth'
+            self.source_pub.publish(String(data=source))
             if self.sensor_fusion:
                 self.test_config_pub = self.create_publisher(String, '/g1/fusion/test_config', source_qos)
                 config = {'motion_mode': motion_mode, 'fixture_profile': self.fixture_profile,
+                          'slam_landmarks': self.get_parameter('slam_landmarks').value,
                           'imu_noise_profile': self.imu_noise.profile, 'imu_noise_seed': self.imu_noise.seed,
                           'gyro_noise_std_rad_s': self.imu_noise.gyro_sigma,
                           'accel_noise_std_m_s2': self.imu_noise.accel_sigma,
                           'gyro_covariance_diag': 0.0001, 'accel_covariance_diag': 0.01,
                           'noise_model': 'independent per-sample zero-mean Gaussian; no bias or random walk',
                           'covariance_note': 'fixed assumed covariance in both noise profiles',
-                          'fusion_ablation': self.fusion_ablation,
+                          'fusion_ablation': self.fusion_ablation, 'fusion_odometry': self.fusion_odometry,
                           'experiment_startup_barrier': self.experiment_startup_barrier,
                           'experiment_recording': self.experiment_recording}
                 self.test_config_pub.publish(String(data=json.dumps(config)))

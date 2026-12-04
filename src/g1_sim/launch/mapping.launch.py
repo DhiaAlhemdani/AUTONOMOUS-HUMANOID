@@ -17,14 +17,26 @@ def _start_nodes(context):
     motion = LaunchConfiguration('motion_mode').perform(context)
     lidar = LaunchConfiguration('multi_lidar').perform(context).lower() in ('true', '1')
     fusion = LaunchConfiguration('sensor_fusion').perform(context).lower() in ('true', '1')
+    fusion_odometry = LaunchConfiguration('fusion_odometry').perform(context)
+    slam_mode = LaunchConfiguration('slam_mode').perform(context)
+    slam_directory = LaunchConfiguration('slam_directory').perform(context)
+    localization_map = LaunchConfiguration('localization_map').perform(context)
+    if fusion_odometry not in ('fused', 'icp') or slam_mode not in ('off', 'mapping', 'localization'):
+        raise ValueError('Unknown SLAM or odometry mode')
+    if fusion_odometry == 'icp' and not fusion:
+        raise ValueError('ICP odometry requires sensor_fusion:=true')
+    if slam_mode != 'off' and (not fusion or not lidar or motion != 'tethered_test'):
+        raise ValueError('SLAM mode requires tethered_test, sensor_fusion and multi_lidar')
     if fusion and (motion not in ('physics', 'tethered_test') or not lidar):
         raise ValueError('sensor_fusion requires physics or tethered_test mode and multi_lidar:=true')
     evaluation = LaunchConfiguration('evaluate_fusion').perform(context).lower() in ('true', '1')
     ablation = LaunchConfiguration('fusion_ablation').perform(context).lower() in ('true', '1')
-    if ablation and not (fusion and evaluation and motion == 'tethered_test'):
+    if ablation and not (fusion and evaluation and motion == 'tethered_test' and fusion_odometry == 'fused' and slam_mode == 'off'):
         raise ValueError('fusion_ablation requires sensor_fusion, evaluate_fusion and tethered_test')
-    if evaluation and not fusion:
-        raise ValueError('evaluate_fusion requires sensor_fusion:=true')
+    if evaluation and slam_mode != 'off':
+        raise ValueError('Fusion evaluation is not supported in SLAM mode')
+    if evaluation and (not fusion or fusion_odometry != 'fused'):
+        raise ValueError('evaluate_fusion requires fused sensor_fusion')
     fixture_profile = LaunchConfiguration('fixture_profile').perform(context)
     noise_profile = LaunchConfiguration('imu_noise_profile').perform(context)
     try:
@@ -33,14 +45,23 @@ def _start_nodes(context):
         raise ValueError('imu_noise_seed must be an integer') from exc
     if not 0 <= noise_seed <= 4294967295:
         raise ValueError('imu_noise_seed must be between 0 and 4294967295')
-    if fixture_profile not in ('straight', 'varied') or noise_profile not in ('none', 'moderate'):
+    if fixture_profile not in ('straight', 'varied', 'loop') or noise_profile not in ('none', 'moderate'):
         raise ValueError('Unknown fixture or IMU noise profile')
-    if (fixture_profile != 'straight' or noise_profile != 'none') and not ablation:
+    if (fixture_profile == 'varied' or noise_profile != 'none') and not ablation:
         raise ValueError('Varied fixture and IMU noise profiles require fusion_ablation')
+    if fixture_profile == 'loop' and slam_mode == 'off':
+        raise ValueError('Loop fixture requires SLAM mode')
     recording_path = LaunchConfiguration('fusion_recording_path').perform(context)
     if recording_path and not ablation:
         raise ValueError('fusion_recording_path requires fusion_ablation')
     database = LaunchConfiguration('database_path').perform(context)
+    if slam_mode != 'off':
+        if database:
+            raise ValueError('SLAM mode uses slam_directory, not database_path')
+        from g1_sim.slam_database import prepare_slam_database
+        database = prepare_slam_database(slam_mode, slam_directory, localization_map)
+    elif slam_directory or localization_map:
+        raise ValueError('SLAM directory and localization map require SLAM mode')
     if not database:
         if fusion:
             database = f'/data/rtabmap_fusion_{uuid.uuid4().hex}.db'
@@ -56,6 +77,7 @@ def _start_nodes(context):
         parameters=[{'viewer': ParameterValue(LaunchConfiguration('viewer'), value_type=bool),
                      'enable_sensors': True, 'motion_mode': motion, 'use_sim_time': False,
                      'enable_multi_lidar': lidar, 'sensor_fusion': fusion, 'fusion_ablation': ablation,
+                     'fusion_odometry': fusion_odometry, 'slam_landmarks': slam_mode != 'off',
                      'experiment_startup_barrier': ablation, 'experiment_recording': bool(recording_path),
                      'fixture_profile': fixture_profile, 'imu_noise_profile': noise_profile, 'imu_noise_seed': noise_seed,
                      'publish_robot_visuals': ParameterValue(LaunchConfiguration('robot_visuals'), value_type=bool)}])
@@ -71,6 +93,15 @@ def _start_nodes(context):
         mapper_parameters['Grid/Sensor'] = ParameterValue('2', value_type=str)
         # A merged cloud has no per-point origins: never ray-clear from base_link.
         mapper_parameters['Grid/RayTracing'] = ParameterValue('false', value_type=str)
+    if slam_mode != 'off':
+        # Explicit graph SLAM/localization configuration; truth never enters RTAB-Map.
+        mapper_parameters.update({'publish_tf': True, 'latch': True,
+            'Mem/IncrementalMemory': ParameterValue('true' if slam_mode == 'mapping' else 'false', value_type=str),
+            'Mem/InitWMWithAllNodes': ParameterValue('true' if slam_mode == 'localization' else 'false', value_type=str),
+            'RGBD/ProximityBySpace': ParameterValue('true', value_type=str),
+            'Reg/Strategy': ParameterValue('1', value_type=str),
+            'Icp/VoxelSize': ParameterValue('0.08', value_type=str),
+            'Icp/MaxCorrespondenceDistance': ParameterValue('0.25', value_type=str)})
     if motion == 'kinematic_sweep' or lidar:
         # Retain 3D occupancy points for cloud_map.
         mapper_parameters['Grid/3D'] = ParameterValue('true', value_type=str)
@@ -100,7 +131,7 @@ def _start_nodes(context):
         icp = Node(
             package='rtabmap_odom', executable='icp_odometry', name='g1_geometry_odometry', output='screen',
             parameters=[{'use_sim_time': True, 'frame_id': 'g1_tracking_link',
-                         'odom_frame_id': 'odom', 'publish_tf': False,
+                         'odom_frame_id': 'odom', 'publish_tf': fusion_odometry == 'icp',
                          'publish_null_when_lost': False, 'wait_for_transform': 0.2,
                          'Icp/VoxelSize': ParameterValue('0.08', value_type=str),
                          'Icp/MaxCorrespondenceDistance': ParameterValue('0.25', value_type=str)}],
@@ -121,7 +152,7 @@ def _start_nodes(context):
                                          True, True, True],
                          'imu0_remove_gravitational_acceleration': True}],
             remappings=[('odometry/filtered', '/g1/fusion/odometry')])
-        fusion_nodes = [imu_filter, icp, ekf]
+        fusion_nodes = [imu_filter, icp, ekf] if fusion_odometry == 'fused' else [icp]
         if ablation:
             # Independent controls; none publishes TF or feeds the primary EKF/mapper.
             for mode in ('depth_only', 'lidar_only'):
@@ -179,6 +210,10 @@ def _start_nodes(context):
                 fusion_nodes.append(Node(package='robot_localization', executable='ekf_node',
                     name=f'g1_{mode}_ekf', output='screen', parameters=[params],
                     remappings=[('odometry/filtered', f'/g1/ablation/{mode}/odometry')]))
+    slam_monitor = ([Node(package='g1_sim', executable='g1_slam_monitor', name='g1_slam_monitor',
+                           output='screen', parameters=[{'mode': slam_mode, 'database_path': database,
+                                                         'odometry_mode': fusion_odometry}])]
+                    if slam_mode != 'off' else [])
     eval_command = ['ros2', 'run', 'g1_sim', 'g1_evaluate_fusion']
     if ablation:
         eval_command += ['--ablation', '--require-startup-ready', '--timeout', '600']
@@ -192,6 +227,7 @@ def _start_nodes(context):
         *recorder,
         simulator,
         *fusion_nodes,
+        *slam_monitor,
         mapper,
         map_viewer,
         *[RegisterEventHandler(OnProcessExit(
@@ -212,7 +248,7 @@ def generate_launch_description():
         DeclareLaunchArgument('map_viewer', default_value='false', description='Show RViz map viewer'),
         DeclareLaunchArgument('robot_visuals', default_value=LaunchConfiguration('map_viewer'),
                               description='Publish G1 visual markers (defaults to map_viewer)'),
-        DeclareLaunchArgument('fixture_profile', default_value='straight', choices=['straight', 'varied'],
+        DeclareLaunchArgument('fixture_profile', default_value='straight', choices=['straight', 'varied', 'loop'],
                               description='Scripted tether fixture trajectory'),
         DeclareLaunchArgument('imu_noise_profile', default_value='none', choices=['none', 'moderate'],
                               description='Add seeded measurement noise to IMU'),
@@ -223,6 +259,12 @@ def generate_launch_description():
                               description='Run parallel sensor and IMU controls during tethered evaluation'),
         DeclareLaunchArgument('evaluate_fusion', default_value='false', choices=['true', 'false'],
                               description='Record a time-aligned fusion comparison at startup'),
+        DeclareLaunchArgument('slam_mode', default_value='off', choices=['off', 'mapping', 'localization'],
+                              description='Graph SLAM or localization against a saved map'),
+        DeclareLaunchArgument('slam_directory', default_value='', description='New absolute directory for this SLAM run'),
+        DeclareLaunchArgument('localization_map', default_value='', description='Closed RTAB-Map database to copy for localization'),
+        DeclareLaunchArgument('fusion_odometry', default_value='fused', choices=['fused', 'icp'],
+                              description='Experimental IMU EKF or geometry-only ICP odometry'),
         DeclareLaunchArgument('sensor_fusion', default_value='false', choices=['true', 'false'],
                               description='Experimental depth/LiDAR ICP plus IMU EKF (physics only)'),
         DeclareLaunchArgument('multi_lidar', default_value='false', choices=['true', 'false'],
