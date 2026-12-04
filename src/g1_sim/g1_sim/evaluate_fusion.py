@@ -7,6 +7,7 @@ import time
 
 from .trajectory_analysis import analyze, compare_common, initialization_diagnostic
 from .attitude_gate import validate_gate_report
+from .startup_readiness import validate_startup_status
 
 
 def _pose_sample(msg, pose):
@@ -18,10 +19,13 @@ def _pose_sample(msg, pose):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--ablation', action='store_true', help='Collect parallel sensor and IMU controls')
+    parser.add_argument('--require-startup-ready', action='store_true', help='Require successful experiment startup barrier')
     parser.add_argument('--duration', type=float, default=27.0, help='Simulated seconds to record (default: 27)')
     parser.add_argument('--timeout', type=float, default=240.0, help='Maximum wall-clock seconds (default: 240)')
     parser.add_argument('--max-truth-gap', type=float, default=0.05, help='Maximum interpolation bracket in seconds')
     args = parser.parse_args()
+    if args.require_startup_ready and not args.ablation:
+        parser.error('--require-startup-ready requires --ablation')
     if not all(math.isfinite(v) and v > 0 for v in (args.duration, args.timeout, args.max_truth_gap)):
         parser.error('duration, timeout and max-truth-gap must be finite and positive')
 
@@ -45,7 +49,7 @@ def main():
         samples.update({key: [] for key in control_topics})
     frame_errors = {key: 0 for key in samples}
     imu_truth, imu_filtered = [], []
-    source, configuration, gate_status, gate_stamps = [], [], [], []
+    source, configuration, gate_status, gate_stamps, startup_status = [], [], [], [], []
 
     def truth_callback(msg):
         if msg.header.frame_id != 'ground_truth_world':
@@ -91,6 +95,14 @@ def main():
     node.create_subscription(String, '/g1/odometry_source', lambda msg: source.__setitem__(slice(None), [msg.data]), qos)
     node.create_subscription(String, '/g1/fusion/test_config', config_callback, qos)
     if args.ablation:
+        def startup_status_callback(msg):
+            try:
+                value = json.loads(msg.data)
+                if isinstance(value, dict):
+                    startup_status[:] = [value]
+            except (ValueError, TypeError):
+                pass
+        node.create_subscription(String, '/g1/fusion/startup_status', startup_status_callback, qos)
         def gate_status_callback(msg):
             try:
                 value = json.loads(msg.data)
@@ -116,12 +128,21 @@ def main():
                 break
         if not source:
             raise ValueError('No odometry-source announcement; start a current fusion run')
+        startup_error = validate_startup_status(args.require_startup_ready,
+                                                startup_status[-1] if startup_status else None,
+                                                configuration[-1] if configuration else None)
         result = {'complete_duration': completed, 'requested_duration_s': args.duration,
                   'wall_elapsed_s': time.monotonic() - start, 'source': source[-1],
                   'test_config': configuration[-1] if configuration else None,
                   'imu_orientation_received_samples': {'truth': len(imu_truth), 'filtered': len(imu_filtered)},
                   'received_samples': {key: len(value) for key, value in samples.items()},
                   'frame_rejections': frame_errors, 'max_truth_interpolation_gap_s': args.max_truth_gap,
+                  'startup_readiness': {'required': args.require_startup_ready, 'validation_error': startup_error,
+                                        'status': startup_status[-1] if startup_status else None,
+                                        'first_received_stamps_s': {key: value[0][0] if value else None
+                                                                    for key, value in samples.items()},
+                                        'first_filtered_imu_stamp_s': imu_filtered[0][0] if imu_filtered else None,
+                                        'first_imu_truth_stamp_s': imu_truth[0][0] if imu_truth else None},
                   'alignment': 'Each estimate independently aligned to truth at its first matched pose; no trajectory fitting.',
                   'limitations': ('Single-run ground-truth diagnostic; not loop-closure or general SLAM validation.' if args.ablation
                                   else 'Ground-truth simulation diagnostic, not sensor ablation or loop-closure validation.')}
@@ -181,6 +202,7 @@ def main():
                     result['ablation_individual'][key] = {'error': str(exc)}
         print(json.dumps(result, indent=2, allow_nan=False), flush=True)
         if (not completed or any('error' in result[k] for k in ('fused', 'icp')) or
+                startup_error is not None or
                 (args.ablation and (any('error' in item for item in result['common_time_ablation'].values()) or
                  gate_error is not None))):
             raise SystemExit(1)

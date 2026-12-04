@@ -174,11 +174,13 @@ class MappingIntegrationTest(unittest.TestCase):
                 node = Node('g1_fusion_pipeline_test')
                 data = {name: deque(maxlen=100) for name in ('imu', 'geometry', 'icp', 'ekf', 'map', 'truth', 'delayed')}
                 gate_status = deque(maxlen=1)
+                startup_status = deque(maxlen=1)
                 from std_msgs.msg import String
                 from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
                 import json
                 gate_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
                 node.create_subscription(String, '/g1/ablation/delayed_attitude/gate_status', gate_status.append, gate_qos)
+                node.create_subscription(String, '/g1/fusion/startup_status', startup_status.append, gate_qos)
                 for cls, topic, key in [(Imu, '/g1/fusion/imu', 'imu'),
                     (PointCloud2, '/g1/fusion/geometry', 'geometry'),
                     (Odometry, '/g1/fusion/icp_odom', 'icp'),
@@ -188,7 +190,7 @@ class MappingIntegrationTest(unittest.TestCase):
                     (PoseStamped, '/g1/ground_truth/base_pose', 'truth')]:
                     node.create_subscription(cls, topic, data[key].append, 10)
                 try:
-                    deadline = time.monotonic() + 180
+                    deadline = time.monotonic() + 240
                     while time.monotonic() < deadline and process.poll() is None:
                         rclpy.spin_once(node, timeout_sec=0.2)
                         if (all(data.values()) and len(data['icp']) >= 2 and data['truth'][-1].pose.position.x > 0.1
@@ -204,6 +206,9 @@ class MappingIntegrationTest(unittest.TestCase):
                         self.assertGreaterEqual(node.count_subscribers(topic), 2,
                                                 f'Estimator missing subscription to {topic}; log:\n{output}')
                     self.assertGreater(data['truth'][-1].pose.position.x, 0.1, output)
+                    self.assertTrue(startup_status, output)
+                    self.assertEqual(json.loads(startup_status[-1].data)['state'], 'ready', output)
+                    self.assertEqual(json.loads(startup_status[-1].data)['missing_links'], [], output)
                     self.assertTrue(gate_status, output)
                     status = json.loads(gate_status[-1].data)
                     self.assertGreater(status['published'], 0, output)

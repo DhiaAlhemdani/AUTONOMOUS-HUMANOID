@@ -286,10 +286,13 @@ class RosIntegrationTest(unittest.TestCase):
             source = node.create_publisher(String, '/g1/odometry_source', qos)
             source.publish(String(data='sensor_fusion'))
             config = node.create_publisher(String, '/g1/fusion/test_config', qos)
-            config.publish(String(data=json.dumps({'fixture_profile': 'varied', 'imu_noise_seed': 17})))
+            config.publish(String(data=json.dumps({'fixture_profile': 'varied', 'imu_noise_seed': 17,
+                                                   'experiment_startup_barrier': True})))
+            startup = node.create_publisher(String, '/g1/fusion/startup_status', qos)
+            startup.publish(String(data=json.dumps({'state': 'ready', 'missing_links': []})))
             gate_status = node.create_publisher(String, '/g1/ablation/delayed_attitude/gate_status', qos)
             process = subprocess.Popen(['ros2', 'run', 'g1_sim', 'g1_evaluate_fusion',
-                                        '--ablation', '--duration', '2', '--timeout', '30'],
+                                        '--ablation', '--require-startup-ready', '--duration', '2', '--timeout', '30'],
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             deadline = time.monotonic() + 25
             publishers = [truth, imu_truth, imu_filtered, gated_imu, fused, icp, *controls]
@@ -329,6 +332,9 @@ class RosIntegrationTest(unittest.TestCase):
             self.assertEqual(process.returncode, 0, stderr + stdout)
             report = json.loads(stdout)
             self.assertTrue(report['complete_duration'])
+            self.assertTrue(report['startup_readiness']['required'])
+            self.assertIsNone(report['startup_readiness']['validation_error'])
+            self.assertIsNotNone(report['startup_readiness']['first_filtered_imu_stamp_s'])
             self.assertGreater(report['fused']['matched_samples'], 2)
             self.assertGreater(report['icp']['matched_samples'], 2)
             self.assertLess(report['fused']['translation_error_m']['max'], 0.01)

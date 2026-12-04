@@ -33,5 +33,5 @@ class LaunchSourceTest(unittest.TestCase):
         ast.parse(source)
         for phrase in ("'fusion_ablation', default_value='false'", "('depth_only', 'lidar_only')",
                        "('no_imu', 'no_imu_attitude')", "'publish_tf': False",
-                       "eval_command += ['--ablation', '--timeout', '600']"):
+                       "eval_command += ['--ablation', '--require-startup-ready', '--timeout', '600']"):
             self.assertIn(phrase, source)

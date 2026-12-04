@@ -2,6 +2,7 @@
 
 import json
 import os
+import time
 from contextlib import nullcontext
 
 import numpy as np
@@ -30,6 +31,7 @@ class G1SimNode(Node):
         self.declare_parameter('enable_multi_lidar', False)
         self.declare_parameter('sensor_fusion', False)
         self.declare_parameter('fusion_ablation', False)
+        self.declare_parameter('experiment_startup_barrier', False)
         self.declare_parameter('fixture_profile', 'straight')
         self.declare_parameter('imu_noise_profile', 'none')
         self.declare_parameter('imu_noise_seed', 17)
@@ -38,6 +40,9 @@ class G1SimNode(Node):
         self.lidar_enabled = self.get_parameter('enable_multi_lidar').value
         self.sensor_fusion = self.get_parameter('sensor_fusion').value
         self.fusion_ablation = self.get_parameter('fusion_ablation').value
+        self.experiment_startup_barrier = self.get_parameter('experiment_startup_barrier').value
+        if self.experiment_startup_barrier and not self.fusion_ablation:
+            raise ValueError('Startup barrier requires fusion ablation')
         self.fixture_profile = self.get_parameter('fixture_profile').value
         from .imu_noise import ImuNoise
         self.imu_noise = ImuNoise(self.get_parameter('imu_noise_profile').value,
@@ -103,7 +108,8 @@ class G1SimNode(Node):
                           'gyro_covariance_diag': 0.0001, 'accel_covariance_diag': 0.01,
                           'noise_model': 'independent per-sample zero-mean Gaussian; no bias or random walk',
                           'covariance_note': 'fixed assumed covariance in both noise profiles',
-                          'fusion_ablation': self.fusion_ablation}
+                          'fusion_ablation': self.fusion_ablation,
+                          'experiment_startup_barrier': self.experiment_startup_barrier}
                 self.test_config_pub.publish(String(data=json.dumps(config)))
             self.rgb_pub = self.create_publisher(Image, '/g1/camera/rgb/image_raw', 10)
             self.depth_pub = self.create_publisher(Image, '/g1/camera/depth/image_raw', 10)
@@ -126,6 +132,16 @@ class G1SimNode(Node):
         self.clock_pub = self.create_publisher(Clock, '/clock', 10)
         self.create_subscription(
             JointState, '/g1_sim/joint_position_commands', self.on_command, 10)
+        self.startup_readiness = None
+        self._startup_last_check = self._startup_last_report = 0.0
+        if self.experiment_startup_barrier:
+            from .startup_readiness import StartupReadiness
+            self.startup_readiness = StartupReadiness()
+            startup_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                                     durability=DurabilityPolicy.TRANSIENT_LOCAL)
+            self.startup_status_pub = self.create_publisher(String, '/g1/fusion/startup_status', startup_qos)
+            self._publish_startup_status()
+            self.get_logger().info('Fusion experiment: waiting for required ROS graph endpoints before stepping simulation')
         self.create_timer(period, self.tick)
         self.get_logger().info(
             f'Loaded G1 with {len(self.sim.names)} joints from {path}. '
@@ -144,7 +160,36 @@ class G1SimNode(Node):
         except (ValueError, TypeError) as exc:
             self.get_logger().warning(f'Ignoring invalid position command: {exc}')
 
+    def _publish_startup_status(self):
+        self.startup_status_pub.publish(String(data=json.dumps(self.startup_readiness.status())))
+
+    def _startup_ready(self):
+        if self.startup_readiness is None or self.startup_readiness.state == 'ready':
+            return True
+        now = time.monotonic()
+        if now - self._startup_last_check < 0.25:
+            return False
+        self._startup_last_check = now
+        from rclpy.qos import qos_check_compatible, QoSCompatibility
+        from .startup_readiness import missing_links
+        def lookup(topic):
+            return self.get_publishers_info_by_topic(topic), self.get_subscriptions_info_by_topic(topic)
+        def compatible(pub, sub):
+            return qos_check_compatible(pub.qos_profile, sub.qos_profile)[0] != QoSCompatibility.ERROR
+        state = self.startup_readiness.update(now, missing_links(lookup, compatible))
+        if state != 'waiting' or now - self._startup_last_report >= 5.0:
+            self._publish_startup_status()
+            self._startup_last_report = now
+        if state == 'failed':
+            raise RuntimeError('Fusion experiment startup timeout; missing/incompatible links: ' +
+                               ', '.join(self.startup_readiness.missing))
+        if state == 'ready':
+            self.get_logger().info('Fusion experiment ROS graph ready; starting simulation')
+        return state == 'ready'
+
     def tick(self):
+        if not self._startup_ready():
+            return
         # The passive viewer runs on another thread; coordinate access to MjData.
         with self.viewer.lock() if self.viewer else nullcontext():
             self.sim.step(self.steps_per_tick)

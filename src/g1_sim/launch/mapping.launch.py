@@ -53,6 +53,7 @@ def _start_nodes(context):
         parameters=[{'viewer': ParameterValue(LaunchConfiguration('viewer'), value_type=bool),
                      'enable_sensors': True, 'motion_mode': motion, 'use_sim_time': False,
                      'enable_multi_lidar': lidar, 'sensor_fusion': fusion, 'fusion_ablation': ablation,
+                     'experiment_startup_barrier': ablation,
                      'fixture_profile': fixture_profile, 'imu_noise_profile': noise_profile, 'imu_noise_seed': noise_seed,
                      'publish_robot_visuals': ParameterValue(LaunchConfiguration('robot_visuals'), value_type=bool)}])
     mapper_parameters = {'use_sim_time': True, 'frame_id': 'base_link',
@@ -177,7 +178,7 @@ def _start_nodes(context):
                     remappings=[('odometry/filtered', f'/g1/ablation/{mode}/odometry')]))
     eval_command = ['ros2', 'run', 'g1_sim', 'g1_evaluate_fusion']
     if ablation:
-        eval_command += ['--ablation', '--timeout', '600']
+        eval_command += ['--ablation', '--require-startup-ready', '--timeout', '600']
     evaluator = ([ExecuteProcess(cmd=eval_command,
                                  name='g1_fusion_evaluation', output='screen')] if evaluation else [])
     return [

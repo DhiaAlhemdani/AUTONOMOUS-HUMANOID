@@ -53,6 +53,7 @@ class AblationLaunchLogicTest(unittest.TestCase):
         actions = self.launch._start_nodes(self.context)
         nodes = {a.kwargs['name']: a for a in actions if 'package' in a.kwargs}
         self.assertEqual(nodes['g1_sim'].kwargs['parameters'][0]['fusion_ablation'], True)
+        self.assertTrue(nodes['g1_sim'].kwargs['parameters'][0]['experiment_startup_barrier'])
         for mode in ('depth_only', 'lidar_only'):
             n = nodes[f'g1_{mode}_icp'].kwargs
             self.assertFalse(n['parameters'][0]['publish_tf'])
@@ -82,6 +83,15 @@ class AblationLaunchLogicTest(unittest.TestCase):
         self.assertTrue(no_attitude['imu0_remove_gravitational_acceleration'])
         evaluator = next(a for a in actions if a.kwargs.get('name') == 'g1_fusion_evaluation')
         self.assertIn('--ablation', evaluator.kwargs['cmd'])
+        self.assertIn('--require-startup-ready', evaluator.kwargs['cmd'])
+
+    def test_regular_fusion_does_not_wait_for_ablation_graph(self):
+        context = {**self.context, 'fusion_ablation': 'false'}
+        actions = self.launch._start_nodes(context)
+        sim = next(a for a in actions if a.kwargs.get('name') == 'g1_sim')
+        self.assertFalse(sim.kwargs['parameters'][0]['experiment_startup_barrier'])
+        evaluator = next(a for a in actions if a.kwargs.get('name') == 'g1_fusion_evaluation')
+        self.assertNotIn('--require-startup-ready', evaluator.kwargs['cmd'])
 
     def test_experiment_profiles_and_seed_reach_simulator(self):
         context = {**self.context, 'fixture_profile': 'varied', 'imu_noise_profile': 'moderate', 'imu_noise_seed': '19'}

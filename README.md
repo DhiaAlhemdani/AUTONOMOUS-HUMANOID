@@ -555,6 +555,25 @@ proof that the IMU has settled. Beginning attitude updates can itself cause a
 jump. The gate reuses the original stamped orientation without changing it;
 separate ROS subscriptions can still introduce callback timing differences.
 
+For ablation runs, the simulator now pauses **before the first physics step**
+until the named experiment publishers and subscribers, including the evaluator,
+appear in the root-namespace ROS graph with no known QoS incompatibility. The
+graph must remain complete for one wall-clock second; after 120 wall-clock
+seconds without readiness, the simulator exits with missing links in its log.
+This barrier applies only to `fusion_ablation:=true`, not ordinary mapping or
+fusion. Graph discovery is not confirmation that each callback received every
+message, that TF is available, or that an estimator is initialized. It does not
+make scheduling deterministic, and it is not recorded-input replay. A publisher
+or subscriber that later exits or loses messages is still possible.
+
+The report's `startup_readiness` records the barrier result and the first stamp
+observed for each estimator, truth, and filtered IMU. The evaluator requires the
+barrier status and simulator configuration for launch-driven ablations; missing,
+failed, or inconsistent readiness makes the evaluation fail. Compare the first
+stamps and coverage across runs before comparing RMSE. A timed-out or otherwise
+failed run may not reach a complete JSON report; inspect the full container log
+for the simulator's missing endpoint list.
+
 For a repeat of the previous noisy headless test, stop the old container,
 update, rebuild and run:
 
