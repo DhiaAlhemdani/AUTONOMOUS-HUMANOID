@@ -68,6 +68,53 @@ class RosIntegrationTest(unittest.TestCase):
                 sim_node.destroy_node()
             rclpy.shutdown()
 
+    def test_startup_barrier_publishes_clock_without_stepping_then_resumes(self):
+        from g1_sim.startup_readiness import BOOTSTRAP_CLOCK_NS, StartupReadiness
+        rclpy.init()
+        sim_node = client = None
+        executor = SingleThreadedExecutor()
+        try:
+            # Use the normal no-sensor simulator and install the barrier explicitly,
+            # so the startup/clock behavior can be exercised without EGL.
+            sim_node = G1SimNode()
+            sim_node.startup_readiness = StartupReadiness(settle_seconds=0.05, timeout_seconds=10)
+            sim_node.startup_status_pub = MagicMock()
+            client = Node('g1_bootstrap_clock_test')
+            clocks, joints = [], []
+            client.create_subscription(Clock, '/clock', clocks.append, 100)
+            client.create_subscription(JointState, '/joint_states', joints.append, 100)
+            executor.add_node(sim_node)
+            executor.add_node(client)
+            with patch('g1_sim.startup_readiness.missing_links', return_value=['missing:test']):
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and len(clocks) < 2:
+                    executor.spin_once(timeout_sec=0.05)
+                self.assertGreaterEqual(len(clocks), 2)
+                self.assertTrue(all(c.clock.sec == 0 and c.clock.nanosec == BOOTSTRAP_CLOCK_NS for c in clocks))
+                self.assertEqual(sim_node.sim.data.time, 0.0)
+                self.assertEqual(sim_node.tick_count, 0)
+                self.assertFalse(joints)
+            with patch('g1_sim.startup_readiness.missing_links', return_value=[]):
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and not joints:
+                    executor.spin_once(timeout_sec=0.05)
+                self.assertEqual(sim_node.startup_readiness.state, 'ready')
+                self.assertGreater(sim_node.sim.data.time, 0)
+                self.assertTrue(joints)
+                while time.monotonic() < deadline and not any(c.clock.nanosec > BOOTSTRAP_CLOCK_NS or c.clock.sec > 0 for c in clocks):
+                    executor.spin_once(timeout_sec=0.05)
+                stamps = [c.clock.sec * 1_000_000_000 + c.clock.nanosec for c in clocks]
+                self.assertGreater(stamps[-1], BOOTSTRAP_CLOCK_NS)
+                self.assertEqual(stamps, sorted(stamps))
+                self.assertEqual(sim_node.startup_readiness.status()['bootstrap_clock_ns'], 1)
+        finally:
+            executor.shutdown()
+            if client is not None:
+                client.destroy_node()
+            if sim_node is not None:
+                sim_node.destroy_node()
+            rclpy.shutdown()
+
     @unittest.skipUnless(os.environ.get('G1_TEST_RENDER') == '1', 'Needs EGL rendering')
     def test_sensor_topics_and_transforms(self):
         rclpy.init()

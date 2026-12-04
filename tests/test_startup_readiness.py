@@ -1,7 +1,7 @@
 import types
 import unittest
 
-from g1_sim.startup_readiness import (REQUIRED_LINKS, StartupReadiness, missing_links,
+from g1_sim.startup_readiness import (BOOTSTRAP_CLOCK_NS, REQUIRED_LINKS, StartupReadiness, missing_links,
                                       validate_startup_status)
 
 
@@ -39,6 +39,8 @@ class StartupReadinessTest(unittest.TestCase):
         self.assertEqual(gate.update(12, []), 'waiting')
         self.assertEqual(gate.update(12.99, []), 'waiting')
         self.assertEqual(gate.update(13, []), 'ready')
+        self.assertEqual(BOOTSTRAP_CLOCK_NS, 1)
+        self.assertEqual(gate.status()['bootstrap_clock_ns'], 1)
         self.assertEqual(gate.update(14, ['lost']), 'ready')
         failed = StartupReadiness(settle_seconds=1, timeout_seconds=5)
         failed.update(10, ['missing'])
@@ -60,3 +62,53 @@ class StartupReadinessTest(unittest.TestCase):
                             ({'state': 'ready', 'missing_links': ['bad']}, config),
                             (ready, None), (ready, {'experiment_startup_barrier': False})]:
             self.assertIsNotNone(validate_startup_status(True, status, cfg))
+
+
+class StartupNodeLogicTest(unittest.TestCase):
+    """Run the real readiness methods against fakes without installing ROS."""
+    def test_bootstrap_clock_unblocks_graph_without_physics_steps(self):
+        import ast
+        from pathlib import Path
+        from unittest.mock import MagicMock, patch
+        import sys
+
+        path = Path(__file__).resolve().parents[1] / 'src/g1_sim/g1_sim/node.py'
+        tree = ast.parse(path.read_text())
+        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'G1SimNode')
+        functions = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in ('_startup_ready', 'tick')]
+        module = ast.fix_missing_locations(ast.Module(body=functions, type_ignores=[]))
+        now = [10.0]
+        class Clock:
+            def __init__(self):
+                self.clock = types.SimpleNamespace(sec=0, nanosec=0)
+        qos = types.ModuleType('rclpy.qos')
+        qos.QoSCompatibility = types.SimpleNamespace(ERROR='error')
+        qos.qos_check_compatible = lambda pub, sub: ('ok', '')
+        ros = types.ModuleType('rclpy')
+        ros.qos = qos
+        env = {'__package__': 'g1_sim', 'time': types.SimpleNamespace(monotonic=lambda: now[0]), 'Clock': Clock}
+        exec(compile(module, str(path), 'exec'), env)
+        subject = types.SimpleNamespace(startup_readiness=StartupReadiness(settle_seconds=1, timeout_seconds=10),
+                                        _startup_last_check=0.0, _startup_last_report=0.0,
+                                        clock_pub=MagicMock(), get_logger=MagicMock(),
+                                        _publish_startup_status=MagicMock())
+        subject._startup_ready = lambda: env['_startup_ready'](subject)
+        with patch.dict(sys.modules, {'rclpy': ros, 'rclpy.qos': qos}), \
+             patch('g1_sim.startup_readiness.missing_links', return_value=['ekf']) as missing:
+            # No sim attribute is provided: tick would fail if it stepped physics.
+            env['tick'](subject)
+            self.assertEqual(subject.startup_readiness.state, 'waiting')
+            first_clock = subject.clock_pub.publish.call_args.args[0].clock
+            self.assertEqual((first_clock.sec, first_clock.nanosec), (0, 1))
+            now[0] = 10.25
+            env['tick'](subject)
+            self.assertEqual(subject.clock_pub.publish.call_count, 2)
+            missing.return_value = []
+            now[0] = 10.5
+            self.assertFalse(subject._startup_ready())
+            now[0] = 11.5
+            self.assertTrue(subject._startup_ready())
+            count = subject.clock_pub.publish.call_count
+            self.assertTrue(subject._startup_ready())
+            self.assertEqual(subject.clock_pub.publish.call_count, count)
+            self.assertEqual(subject.startup_readiness.state, 'ready')

@@ -170,6 +170,13 @@ class G1SimNode(Node):
         if now - self._startup_last_check < 0.25:
             return False
         self._startup_last_check = now
+        # robot_localization waits for nonzero ROS time before constructing its
+        # topic endpoints. Publish a stationary bootstrap clock so those
+        # endpoints can exist without stepping physics or publishing sensors.
+        from .startup_readiness import BOOTSTRAP_CLOCK_NS
+        bootstrap = Clock()
+        bootstrap.clock.sec, bootstrap.clock.nanosec = divmod(BOOTSTRAP_CLOCK_NS, 1_000_000_000)
+        self.clock_pub.publish(bootstrap)
         from rclpy.qos import qos_check_compatible, QoSCompatibility
         from .startup_readiness import missing_links
         def lookup(topic):

@@ -209,6 +209,7 @@ class MappingIntegrationTest(unittest.TestCase):
                     self.assertTrue(startup_status, output)
                     self.assertEqual(json.loads(startup_status[-1].data)['state'], 'ready', output)
                     self.assertEqual(json.loads(startup_status[-1].data)['missing_links'], [], output)
+                    self.assertEqual(json.loads(startup_status[-1].data)['bootstrap_clock_ns'], 1, output)
                     self.assertTrue(gate_status, output)
                     status = json.loads(gate_status[-1].data)
                     self.assertGreater(status['published'], 0, output)

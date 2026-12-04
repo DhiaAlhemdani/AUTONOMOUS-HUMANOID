@@ -557,8 +557,11 @@ separate ROS subscriptions can still introduce callback timing differences.
 
 For ablation runs, the simulator now pauses **before the first physics step**
 until the named experiment publishers and subscribers, including the evaluator,
-appear in the root-namespace ROS graph with no known QoS incompatibility. The
-graph must remain complete for one wall-clock second; after 120 wall-clock
+appear in the root-namespace ROS graph with no known QoS incompatibility. While
+waiting, it repeatedly publishes a fixed `/clock` value of one nanosecond so
+robot_localization can initialize and create those endpoints. Physics and sensor
+publication remain paused; the first normal clock follows the first physics step
+at 10 milliseconds in the pinned model. The graph must remain complete for one wall-clock second; after 120 wall-clock
 seconds without readiness, the simulator exits with missing links in its log.
 This barrier applies only to `fusion_ablation:=true`, not ordinary mapping or
 fusion. Graph discovery is not confirmation that each callback received every

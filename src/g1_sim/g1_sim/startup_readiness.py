@@ -6,6 +6,10 @@ time and sensor publication must start before such samples can exist.
 """
 import math
 
+# A nonzero ROS clock unblocks robot_localization initialization while MuJoCo
+# remains at t=0. The first physics tick is 10 ms in the pinned model.
+BOOTSTRAP_CLOCK_NS = 1
+
 # Each topic requires one publisher and the listed consumers. The nodes are named
 # explicitly in mapping.launch.py; exact names avoid mistaking an unrelated reader
 # for an experiment component.
@@ -88,6 +92,7 @@ class StartupReadiness:
     def status(self):
         return {'state': self.state, 'missing_links': self.missing, 'wall_elapsed_s': self.elapsed,
                 'settle_seconds': self.settle_seconds, 'timeout_seconds': self.timeout_seconds,
+                'bootstrap_clock_ns': BOOTSTRAP_CLOCK_NS,
                 'method': 'named root-namespace DDS graph endpoints with no known QoS incompatibility, stable for wall-time settle interval; not output or delivery verification'}
 
 
