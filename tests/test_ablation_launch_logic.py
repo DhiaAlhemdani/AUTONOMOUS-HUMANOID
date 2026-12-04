@@ -58,6 +58,16 @@ class AblationLaunchLogicTest(unittest.TestCase):
             self.assertFalse(n['parameters'][0]['publish_tf'])
             self.assertIn(('scan_cloud', f'/g1/ablation/{mode}/geometry'), n['remappings'])
             self.assertIn(('odom', f'/g1/ablation/{mode}/odometry'), n['remappings'])
+        gate = nodes['g1_attitude_gate'].kwargs
+        self.assertEqual(gate['parameters'][0]['delay_seconds'], 1.0)
+        delayed = nodes['g1_delayed_attitude_ekf'].kwargs['parameters'][0]
+        self.assertFalse(delayed['publish_tf'])
+        self.assertEqual(delayed['imu0'], '/g1/fusion/imu')
+        self.assertEqual(delayed['imu1'], '/g1/ablation/delayed_attitude/imu')
+        self.assertEqual(delayed['imu0_config'][3:6], [False, False, False])
+        self.assertEqual(delayed['imu1_config'][3:6], [True, True, False])
+        self.assertFalse(any(delayed['imu1_config'][6:]))
+        self.assertTrue(delayed['imu0_remove_gravitational_acceleration'])
         no_imu = nodes['g1_no_imu_ekf'].kwargs['parameters'][0]
         no_attitude = nodes['g1_no_imu_attitude_ekf'].kwargs['parameters'][0]
         primary = nodes['g1_fusion_ekf'].kwargs['parameters'][0]

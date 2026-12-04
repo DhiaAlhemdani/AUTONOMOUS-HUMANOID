@@ -167,15 +167,23 @@ class MappingIntegrationTest(unittest.TestCase):
                 process = subprocess.Popen(
                     ['ros2', 'launch', 'g1_sim', 'mapping.launch.py', 'viewer:=false',
                      'motion_mode:=tethered_test', 'multi_lidar:=true', 'sensor_fusion:=true',
+                     'evaluate_fusion:=true', 'fusion_ablation:=true',
                      'database_path:=' + os.path.join(directory, 'fusion.db')],
                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                 rclpy.init()
                 node = Node('g1_fusion_pipeline_test')
-                data = {name: deque(maxlen=100) for name in ('imu', 'geometry', 'icp', 'ekf', 'map', 'truth')}
+                data = {name: deque(maxlen=100) for name in ('imu', 'geometry', 'icp', 'ekf', 'map', 'truth', 'delayed')}
+                gate_status = deque(maxlen=1)
+                from std_msgs.msg import String
+                from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
+                import json
+                gate_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+                node.create_subscription(String, '/g1/ablation/delayed_attitude/gate_status', gate_status.append, gate_qos)
                 for cls, topic, key in [(Imu, '/g1/fusion/imu', 'imu'),
                     (PointCloud2, '/g1/fusion/geometry', 'geometry'),
                     (Odometry, '/g1/fusion/icp_odom', 'icp'),
                     (Odometry, '/g1/fusion/odometry', 'ekf'),
+                    (Odometry, '/g1/ablation/delayed_attitude/odometry', 'delayed'),
                     (Info, '/rtabmap/info', 'map'),
                     (PoseStamped, '/g1/ground_truth/base_pose', 'truth')]:
                     node.create_subscription(cls, topic, data[key].append, 10)
@@ -183,7 +191,8 @@ class MappingIntegrationTest(unittest.TestCase):
                     deadline = time.monotonic() + 180
                     while time.monotonic() < deadline and process.poll() is None:
                         rclpy.spin_once(node, timeout_sec=0.2)
-                        if all(data.values()) and len(data['icp']) >= 2 and data['truth'][-1].pose.position.x > 0.1:
+                        if (all(data.values()) and len(data['icp']) >= 2 and data['truth'][-1].pose.position.x > 0.1
+                                and gate_status and json.loads(gate_status[-1].data)['published'] > 0):
                             break
                     log.flush()
                     log.seek(0)
@@ -195,6 +204,11 @@ class MappingIntegrationTest(unittest.TestCase):
                         self.assertGreaterEqual(node.count_subscribers(topic), 2,
                                                 f'Estimator missing subscription to {topic}; log:\n{output}')
                     self.assertGreater(data['truth'][-1].pose.position.x, 0.1, output)
+                    self.assertTrue(gate_status, output)
+                    status = json.loads(gate_status[-1].data)
+                    self.assertGreater(status['published'], 0, output)
+                    self.assertGreaterEqual(status['first_forwarded_stamp_s'] + 1e-9, status['first_stamp_s'] + 1.0)
+                    self.assertEqual(data['delayed'][-1].child_frame_id, 'g1_tracking_link')
                     self.assertEqual(data['geometry'][-1].header.frame_id, 'g1_tracking_link')
                     self.assertEqual(data['ekf'][-1].header.frame_id, 'odom')
                     self.assertEqual(data['ekf'][-1].child_frame_id, 'g1_tracking_link')

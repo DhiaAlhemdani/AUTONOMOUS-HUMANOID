@@ -6,6 +6,7 @@ import sys
 import time
 
 from .trajectory_analysis import analyze, compare_common, initialization_diagnostic
+from .attitude_gate import validate_gate_report
 
 
 def _pose_sample(msg, pose):
@@ -38,12 +39,13 @@ def main():
     control_topics = {'depth_only': '/g1/ablation/depth_only/odometry',
                       'lidar_only': '/g1/ablation/lidar_only/odometry',
                       'no_imu': '/g1/ablation/no_imu/odometry',
-                      'no_imu_attitude': '/g1/ablation/no_imu_attitude/odometry'}
+                      'no_imu_attitude': '/g1/ablation/no_imu_attitude/odometry',
+                      'delayed_attitude': '/g1/ablation/delayed_attitude/odometry'}
     if args.ablation:
         samples.update({key: [] for key in control_topics})
     frame_errors = {key: 0 for key in samples}
     imu_truth, imu_filtered = [], []
-    source, configuration = [], []
+    source, configuration, gate_status, gate_stamps = [], [], [], []
 
     def truth_callback(msg):
         if msg.header.frame_id != 'ground_truth_world':
@@ -88,6 +90,19 @@ def main():
     qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
     node.create_subscription(String, '/g1/odometry_source', lambda msg: source.__setitem__(slice(None), [msg.data]), qos)
     node.create_subscription(String, '/g1/fusion/test_config', config_callback, qos)
+    if args.ablation:
+        def gate_status_callback(msg):
+            try:
+                value = json.loads(msg.data)
+                if isinstance(value, dict):
+                    gate_status[:] = [value]
+            except (ValueError, TypeError):
+                pass
+        def gated_imu_callback(msg):
+            if msg.header.frame_id == 'imu_link':
+                gate_stamps.append(msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9)
+        node.create_subscription(String, '/g1/ablation/delayed_attitude/gate_status', gate_status_callback, qos)
+        node.create_subscription(Imu, '/g1/ablation/delayed_attitude/imu', gated_imu_callback, 100)
     print(f'Recording up to {args.duration:g} simulation seconds (wall timeout {args.timeout:g} s)...', file=sys.stderr, flush=True)
     start = time.monotonic()
     try:
@@ -120,7 +135,7 @@ def main():
                         'icp': (samples['truth'], samples['icp']),
                         'filtered_imu_orientation': (imu_truth, imu_filtered)}
         if args.ablation:
-            init_streams.update({key: (samples['truth'], samples[key]) for key in ('no_imu', 'no_imu_attitude')})
+            init_streams.update({key: (samples['truth'], samples[key]) for key in ('no_imu', 'no_imu_attitude', 'delayed_attitude')})
         for key, (truth_data, estimate_data) in init_streams.items():
             try:
                 result['initialization_diagnostics'][key] = initialization_diagnostic(
@@ -128,8 +143,17 @@ def main():
             except ValueError as exc:
                 result['initialization_diagnostics'][key] = {'error': str(exc)}
         if args.ablation:
+            gate_info = gate_status[-1] if gate_status else None
+            gate_error = validate_gate_report(gate_info, gate_stamps, expected_delay=1.0)
+            result['attitude_gate'] = {
+                'status': gate_info, 'validation_error': gate_error,
+                'observed_forwarded_messages': len(gate_stamps),
+                'first_observed_stamp_s': gate_stamps[0] if gate_stamps else None,
+                'last_observed_stamp_s': gate_stamps[-1] if gate_stamps else None,
+                'method': 'Fixed one-simulation-second gate after first valid IMU stamp; no stillness detection. Gyro and acceleration are not gated.'}
             groups = {'geometry': ('icp', 'depth_only', 'lidar_only'),
-                      'imu': ('icp', 'fused', 'no_imu', 'no_imu_attitude')}
+                      'imu': ('icp', 'fused', 'no_imu', 'no_imu_attitude'),
+                      'imu_delayed': ('icp', 'fused', 'no_imu_attitude', 'delayed_attitude')}
             result['common_time_ablation'] = {}
             for group, keys in groups.items():
                 try:
@@ -137,6 +161,17 @@ def main():
                         samples['truth'], {key: samples[key] for key in keys}, max_truth_gap=args.max_truth_gap)
                 except ValueError as exc:
                     result['common_time_ablation'][group] = {'error': str(exc)}
+            if gate_error is None:
+                post_open = gate_info['first_forwarded_stamp_s']
+                post_keys = groups['imu_delayed']
+                try:
+                    result['common_time_ablation']['imu_delayed_post_gate'] = compare_common(
+                        samples['truth'], {key: [sample for sample in samples[key] if sample[0] >= post_open]
+                                           for key in post_keys}, max_truth_gap=args.max_truth_gap)
+                except ValueError as exc:
+                    result['common_time_ablation']['imu_delayed_post_gate'] = {'error': str(exc)}
+            else:
+                result['common_time_ablation']['imu_delayed_post_gate'] = {'error': gate_error}
             # Keep individual loss/coverage visible, even if a common comparison fails.
             result['ablation_individual'] = {}
             for key in control_topics:
@@ -146,7 +181,8 @@ def main():
                     result['ablation_individual'][key] = {'error': str(exc)}
         print(json.dumps(result, indent=2, allow_nan=False), flush=True)
         if (not completed or any('error' in result[k] for k in ('fused', 'icp')) or
-                (args.ablation and any('error' in item for item in result['common_time_ablation'].values()))):
+                (args.ablation and (any('error' in item for item in result['common_time_ablation'].values()) or
+                 gate_error is not None))):
             raise SystemExit(1)
     except (ValueError, RuntimeError) as exc:
         print(f'Fusion evaluation failed: {exc}', file=sys.stderr)

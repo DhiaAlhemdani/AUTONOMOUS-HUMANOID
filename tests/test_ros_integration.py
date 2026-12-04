@@ -276,21 +276,23 @@ class RosIntegrationTest(unittest.TestCase):
             truth = node.create_publisher(PoseStamped, '/g1/ground_truth/tracking_pose', 100)
             imu_truth = node.create_publisher(PoseStamped, '/g1/ground_truth/imu_pose', 100)
             imu_filtered = node.create_publisher(Imu, '/g1/fusion/imu', 100)
+            gated_imu = node.create_publisher(Imu, '/g1/ablation/delayed_attitude/imu', 100)
             fused = node.create_publisher(Odometry, '/g1/fusion/odometry', 100)
             icp = node.create_publisher(Odometry, '/g1/fusion/icp_odom', 100)
             controls = [node.create_publisher(Odometry, f'/g1/ablation/{name}/odometry', 100)
-                        for name in ('depth_only', 'lidar_only', 'no_imu', 'no_imu_attitude')]
+                        for name in ('depth_only', 'lidar_only', 'no_imu', 'no_imu_attitude', 'delayed_attitude')]
             qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                              reliability=ReliabilityPolicy.RELIABLE)
             source = node.create_publisher(String, '/g1/odometry_source', qos)
             source.publish(String(data='sensor_fusion'))
             config = node.create_publisher(String, '/g1/fusion/test_config', qos)
             config.publish(String(data=json.dumps({'fixture_profile': 'varied', 'imu_noise_seed': 17})))
+            gate_status = node.create_publisher(String, '/g1/ablation/delayed_attitude/gate_status', qos)
             process = subprocess.Popen(['ros2', 'run', 'g1_sim', 'g1_evaluate_fusion',
                                         '--ablation', '--duration', '2', '--timeout', '30'],
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             deadline = time.monotonic() + 25
-            publishers = [truth, imu_truth, imu_filtered, fused, icp, *controls]
+            publishers = [truth, imu_truth, imu_filtered, gated_imu, fused, icp, *controls]
             while time.monotonic() < deadline and any(pub.get_subscription_count() < 1 for pub in publishers):
                 rclpy.spin_once(node, timeout_sec=0.05)
             self.assertTrue(all(pub.get_subscription_count() >= 1 for pub in publishers))
@@ -314,6 +316,10 @@ class RosIntegrationTest(unittest.TestCase):
                 imu.orientation.w = 1.0
                 imu.orientation_covariance[0] = 0.01
                 imu_filtered.publish(imu)
+                if i >= 20:
+                    gate_status.publish(String(data=json.dumps({'first_stamp_s': 0.0, 'first_forwarded_stamp_s': 1.0,
+                                                                'delay_s': 1.0, 'failed': False})))
+                    gated_imu.publish(imu)
                 fused.publish(odom)
                 icp.publish(odom)
                 for publisher in controls:
@@ -331,11 +337,62 @@ class RosIntegrationTest(unittest.TestCase):
             self.assertNotIn('error', report['initialization_diagnostics']['filtered_imu_orientation'])
             self.assertGreater(report['common_time_ablation']['imu']['common_samples'], 2)
             self.assertGreater(report['common_time_ablation']['geometry']['common_samples'], 2)
+            self.assertIsNone(report['attitude_gate']['validation_error'])
+            self.assertGreater(report['common_time_ablation']['imu_delayed_post_gate']['common_samples'], 2)
         finally:
             if process is not None and process.poll() is None:
                 process.kill()
                 process.communicate()
             node.destroy_node()
+            rclpy.shutdown()
+
+    def test_attitude_gate_forwards_unchanged_after_sim_time_delay(self):
+        from g1_sim.attitude_gate_node import AttitudeGateNode
+        rclpy.init()
+        gate = client = None
+        executor = SingleThreadedExecutor()
+        try:
+            gate = AttitudeGateNode(parameter_overrides=[Parameter('delay_seconds', value=1.0)])
+            client = Node('gate_client')
+            received, statuses = [], []
+            client.create_subscription(Imu, '/g1/ablation/delayed_attitude/imu', received.append, 100)
+            qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+            client.create_subscription(String, '/g1/ablation/delayed_attitude/gate_status', statuses.append, qos)
+            executor.add_node(gate)
+            executor.add_node(client)
+            deadline = time.monotonic() + 10
+            while gate.imu_pub.get_subscription_count() < 1 and time.monotonic() < deadline:
+                executor.spin_once(timeout_sec=0.05)
+            self.assertGreater(gate.imu_pub.get_subscription_count(), 0)
+            imu = Imu()
+            imu.header.frame_id = 'imu_link'
+            imu.orientation.w = 1.0
+            imu.orientation_covariance[0] = 0.01
+            imu.angular_velocity.x = 0.42
+            imu.linear_acceleration.z = 9.81
+            imu.header.stamp.nanosec = 10_000_000
+            gate.callback(imu)
+            imu.header.stamp.nanosec = 900_000_000
+            gate.callback(imu)
+            self.assertEqual(gate.gate.published, 0)
+            imu.header.stamp.sec, imu.header.stamp.nanosec = 1, 10_000_000
+            gate.callback(imu)
+            deadline = time.monotonic() + 10
+            while not received and time.monotonic() < deadline:
+                executor.spin_once(timeout_sec=0.05)
+            self.assertEqual(gate.gate.published, 1)
+            self.assertTrue(received)
+            self.assertEqual(received[-1].header.stamp, imu.header.stamp)
+            self.assertAlmostEqual(received[-1].angular_velocity.x, .42)
+            self.assertAlmostEqual(received[-1].linear_acceleration.z, 9.81)
+            self.assertEqual(received[-1].orientation_covariance, imu.orientation_covariance)
+            self.assertAlmostEqual(gate.gate.status()['first_forwarded_stamp_s'], 1.01)
+        finally:
+            executor.shutdown()
+            if client is not None:
+                client.destroy_node()
+            if gate is not None:
+                gate.destroy_node()
             rclpy.shutdown()
 
     def test_optional_viewer_sync_and_close(self):

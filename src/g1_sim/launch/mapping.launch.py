@@ -131,6 +131,32 @@ def _start_nodes(context):
                     remappings=[('scan_cloud', f'/g1/ablation/{mode}/geometry'),
                                 ('odom', f'/g1/ablation/{mode}/odometry')])
                 fusion_nodes.append(control)
+            attitude_gate = Node(package='g1_sim', executable='g1_attitude_gate',
+                                 name='g1_attitude_gate', output='screen',
+                                 parameters=[{'use_sim_time': True, 'delay_seconds': 1.0}])
+            fusion_nodes.append(attitude_gate)
+            # imu0 provides gyro and acceleration continuously (including filtered
+            # orientation for gravity removal); imu1 supplies only gated attitude.
+            delayed_ekf = Node(
+                package='robot_localization', executable='ekf_node', name='g1_delayed_attitude_ekf', output='screen',
+                parameters=[{'use_sim_time': True, 'frequency': 50.0, 'sensor_timeout': 0.3,
+                             'two_d_mode': False, 'publish_tf': False,
+                             'map_frame': 'map', 'odom_frame': 'odom', 'world_frame': 'odom',
+                             'base_link_frame': 'g1_tracking_link', 'odom0': '/g1/fusion/icp_odom',
+                             'odom0_config': [True, True, True, True, True, True,
+                                              False, False, False, False, False, False,
+                                              False, False, False],
+                             'imu0': '/g1/fusion/imu',
+                             'imu0_config': [False, False, False, False, False, False,
+                                             False, False, False, True, True, True,
+                                             True, True, True],
+                             'imu0_remove_gravitational_acceleration': True,
+                             'imu1': '/g1/ablation/delayed_attitude/imu',
+                             'imu1_config': [False, False, False, True, True, False,
+                                             False, False, False, False, False, False,
+                                             False, False, False]}],
+                remappings=[('odometry/filtered', '/g1/ablation/delayed_attitude/odometry')])
+            fusion_nodes.append(delayed_ekf)
             for mode in ('no_imu', 'no_imu_attitude'):
                 params = {'use_sim_time': True, 'frequency': 50.0, 'sensor_timeout': 0.3,
                           'two_d_mode': False, 'publish_tf': False,

@@ -536,6 +536,56 @@ reported as an error instead of being treated as a zero error. Check common-time
 coverage and excluded samples before comparing the runs. More seeds and different
 motion/environment tests are still needed for conclusions.
 
+### Delayed IMU-attitude startup experiment
+
+Fusion ablation now also launches a **parallel delayed-attitude control EKF**.
+It shares the same combined-cloud ICP and filtered IMU measurements as the
+normal EKF. An experimental gate forwards IMU orientation to that control only
+after **one simulated second from its first valid IMU message**; it does not
+stop or restart the Madgwick filter. During that delay, gyro and acceleration
+are still fused, and the un-gated filtered orientation is still used for gravity
+removal. The normal fusion EKF and map are unchanged. The control EKF publishes
+no TF and does not influence the normal estimator or mapper.
+
+The gate accepts normalized, finite IMU orientation and increasing timestamps;
+a backwards timestamp closes it until restart. It reports input/output counts,
+first received and first forwarded timestamps, and failures. It is a **fixed
+delay**, not a stationary detector, an IMU calibration, a bias estimator or a
+proof that the IMU has settled. Beginning attitude updates can itself cause a
+jump. The gate reuses the original stamped orientation without changing it;
+separate ROS subscriptions can still introduce callback timing differences.
+
+For a repeat of the previous noisy headless test, stop the old container,
+update, rebuild and run:
+
+```sh
+docker --context default build --network=host -t autonomous-humanoid:local .
+docker --context default run --rm -it --name g1-sim -v g1-rtabmap:/data \
+  autonomous-humanoid:local ros2 launch g1_sim mapping.launch.py \
+  motion_mode:=tethered_test multi_lidar:=true sensor_fusion:=true \
+  evaluate_fusion:=true fusion_ablation:=true fixture_profile:=varied \
+  imu_noise_profile:=moderate imu_noise_seed:=17
+```
+
+Wait for the evaluator to finish, then **before stopping the container** save:
+
+```sh
+docker --context default logs g1-sim 2>&1 | grep 'g1_fusion_evaluation' > fusion-delayed-attitude.txt
+```
+
+In the report, `attitude_gate` shows whether the gate opened at the requested
+simulation-time delay and how many gated messages the evaluator observed. An
+invalid or missing gate causes the evaluator to report failure, not silently
+fall back to the normal IMU. `common_time_ablation.imu_delayed` compares the
+baseline, no-attitude control and delayed control at shared full-ICP timestamps;
+`imu_delayed_post_gate` aligns and compares them again using timestamps at or
+after opening. Post-gate alignment also changes the evaluation interval, so do
+not compare its RMSE directly with the full interval as if they were identical.
+Check excluded samples and tracking gaps, individual stream coverage, startup
+traces and the actual opening timestamp before interpreting results. This is a
+same-run comparison, not recorded-input replay, and does not prove accuracy for
+other noise seeds, motion, loop closure or full SLAM.
+
 ### Compare the live map with the known scene
 
 While the same sweep container is **still running**, wait for the completion
