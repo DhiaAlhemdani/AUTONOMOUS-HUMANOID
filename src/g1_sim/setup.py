@@ -23,6 +23,7 @@ setup(
     entry_points={'console_scripts': ['g1_sim = g1_sim.node:main',
                                       'g1_slam_monitor = g1_sim.slam_monitor:main',
                                       'g1_grid_visualization = g1_sim.grid_visualization_node:main',
+                                      'g1_control_panel = g1_sim.control_panel:main',
                                       'g1_evaluate_slam = g1_sim.evaluate_slam:main',
                                       'g1_seal_slam_calibration = g1_sim.seal_slam_calibration:main',
                                       'g1_evaluate_map = g1_sim.evaluate_map:main',

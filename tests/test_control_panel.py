@@ -1,0 +1,108 @@
+"""Exercise hold/release and disconnect behavior without ROS or a desktop."""
+import importlib.util
+from pathlib import Path
+import sys
+import types
+import unittest
+from unittest.mock import MagicMock, patch
+
+from g1_sim.control_state import HoldControl
+
+
+class HoldControlTest(unittest.TestCase):
+    def test_only_connected_hold_produces_bounded_commands(self):
+        state = HoldControl()
+        self.assertIsNone(state.command(.3, .2, True))
+        self.assertFalse(state.press('forward', False))
+        self.assertIsNone(state.command(.3, .2, True))
+        for name, expected in [('forward', (.5, 0., 0.)), ('backward', (-.5, 0., 0.)),
+                               ('left', (.5, 0., .2)), ('right', (.5, 0., -.2))]:
+            self.assertTrue(state.press(name, True))
+            self.assertEqual(state.command(99, 99, True), expected)
+        state.stop()
+        self.assertIsNone(state.command(.3, .1, True))
+        with self.assertRaises(ValueError):
+            state.press('unknown', True)
+
+    def test_disconnect_disarms_and_never_auto_resumes(self):
+        state = HoldControl()
+        state.press('forward', True)
+        self.assertIsNone(state.command(.2, .1, False))
+        self.assertIsNone(state.command(.2, .1, True))
+
+
+def fake_module(**entries):
+    return types.SimpleNamespace(**entries)
+
+
+class PanelInteractionTest(unittest.TestCase):
+    def setUp(self):
+        mods = {'tkinter': fake_module(ttk=fake_module()),
+                'rclpy': fake_module(spin_once=MagicMock()), 'rclpy.node': fake_module(Node=object),
+                'rclpy.qos': fake_module(QoSProfile=object, DurabilityPolicy=object, ReliabilityPolicy=object),
+                'geometry_msgs': fake_module(), 'geometry_msgs.msg': fake_module(Twist=object),
+                'std_msgs': fake_module(), 'std_msgs.msg': fake_module(String=object)}
+        self.modules = patch.dict(sys.modules, mods)
+        self.modules.start()
+        spec = importlib.util.spec_from_file_location('g1_sim.control_panel_test',
+                    Path(__file__).resolve().parents[1] / 'src/g1_sim/g1_sim/control_panel.py')
+        self.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.module)
+        self.node = MagicMock()
+        self.node.pub.get_subscription_count.return_value = 1
+        self.node.slam_status = None
+        self.node.status_received_at = None
+        self.panel = self.module.ControlPanel.__new__(self.module.ControlPanel)
+        self.panel.node = self.node
+        self.panel.root = MagicMock()
+        self.panel.state = HoldControl()
+        self.panel.speed = MagicMock(get=lambda: .25)
+        self.panel.yaw = MagicMock(get=lambda: .15)
+        self.panel.last_sent = 0.
+        self.panel.closed = False
+        for name in ('connection', 'output', 'speed_text', 'yaw_text', 'slam'):
+            setattr(self.panel, name, MagicMock())
+
+    def tearDown(self):
+        self.modules.stop()
+
+    def test_press_loop_release_and_idle_does_not_keep_publishing(self):
+        self.panel.press('left')
+        self.node.publish_command.assert_called_with((.25, 0., .15))
+        self.panel.last_sent = 0
+        self.panel.loop()
+        self.assertEqual(self.node.publish_command.call_count, 2)
+        self.panel.release()
+        self.node.publish_command.assert_called_with((0., 0., 0.))
+        self.panel.loop()
+        self.assertEqual(self.node.publish_command.call_count, 3)
+
+    def test_leave_focus_loss_disconnect_and_close_stop(self):
+        self.panel.press('forward')
+        self.panel.leave()
+        self.node.publish_command.assert_called_with((0., 0., 0.))
+        self.panel.press('forward')
+        self.panel.root.focus_get.return_value = None
+        self.panel.check_focus()
+        self.node.publish_command.assert_called_with((0., 0., 0.))
+        self.panel.press('forward')
+        self.node.pub.get_subscription_count.return_value = 0
+        self.panel.loop()
+        self.node.publish_command.assert_called_with((0., 0., 0.))
+        self.assertIsNone(self.panel.state.active)
+        self.node.pub.get_subscription_count.return_value = 1
+        self.panel.loop()
+        self.assertIsNone(self.panel.state.active)
+        self.panel.close()
+        self.node.publish_command.assert_called_with((0., 0., 0.))
+        self.panel.root.destroy.assert_called_once()
+
+    def test_disconnected_press_never_sends_motion(self):
+        self.node.pub.get_subscription_count.return_value = 0
+        self.panel.press('forward')
+        self.node.publish_command.assert_not_called()
+        self.assertIsNone(self.panel.state.active)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -120,6 +120,23 @@ print(json.dumps(sys.argv[1:]))
             with self.subTest(options=options):
                 self.assertNotEqual(self.run_viewer(*options).returncode, 0)
 
+    def test_walking_slam_control_panel_is_opt_in(self):
+        normal = self.run_viewer('--walking-slam', '--slam-directory', '/data/walk1')
+        self.assertEqual(normal.returncode, 0, normal.stderr)
+        self.assertNotIn('control_panel:=true', json.loads(normal.stdout))
+        for backend in ('--cpu', '--gpu'):
+            result = self.run_viewer(backend, '--walking-slam', '--slam-directory', '/data/walk2', '--control-panel')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('control_panel:=true', json.loads(result.stdout))
+        self.assertNotEqual(self.run_viewer('--control-panel').returncode, 0)
+        for backend, expected in (('--cpu', 'cpu'), ('--gpu', 'warp_cuda')):
+            standalone = self.run_viewer(backend, '--locomotion', '--control-panel')
+            self.assertEqual(standalone.returncode, 0, standalone.stderr)
+            args = json.loads(standalone.stdout)
+            self.assertIn('locomotion_panel.launch.py', args)
+            self.assertIn(f'physics_backend:={expected}', args)
+            self.assertNotIn('-p', args)
+
     def test_cpu_fallback_is_explicit_and_conflicting_flags_fail(self):
         result = self.run_viewer('--cpu')
         self.assertEqual(result.returncode, 0, result.stderr)

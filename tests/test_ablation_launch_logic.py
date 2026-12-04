@@ -100,6 +100,20 @@ class AblationLaunchLogicTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'fusion_recording_path'):
             self.launch._start_nodes({**context, 'fusion_ablation': 'false'})
 
+    def test_locomotion_panel_launch_uses_explicit_backend(self):
+        path = Path(__file__).resolve().parents[1] / 'src/g1_sim/launch/locomotion_panel.launch.py'
+        spec = importlib.util.spec_from_file_location('locomotion_panel_launch_test', path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with patch.dict(os.environ, {'G1_PHYSICS_BACKEND': 'warp_cuda'}, clear=True):
+            actions = mod.generate_launch_description().args[0]
+        default = next(a for a in actions if a.args and a.args[0] == 'physics_backend')
+        self.assertEqual(default.kwargs['default_value'], 'warp_cuda')
+        sim = next(a for a in actions if a.kwargs.get('executable') == 'g1_sim')
+        self.assertTrue(sim.kwargs['parameters'][0]['locomotion'])
+        self.assertEqual(sim.kwargs['parameters'][0]['physics_backend'].args[0], 'physics_backend')
+        self.assertTrue(any(a.kwargs.get('executable') == 'g1_control_panel' for a in actions))
+
     def test_mapping_default_follows_image_environment(self):
         for environment, expected in [({}, 'cpu'), ({'G1_PHYSICS_BACKEND': 'warp_cuda'}, 'warp_cuda')]:
             with patch.dict(os.environ, environment, clear=True):
@@ -126,6 +140,8 @@ class AblationLaunchLogicTest(unittest.TestCase):
         include = description.args[0][-1]
         args = dict(include.kwargs['launch_arguments'])
         self.assertEqual(args['robot_visuals'].args[0], 'map_viewer')
+        panel = next(a for a in description.args[0] if a.kwargs.get('executable') == 'g1_control_panel')
+        self.assertEqual(panel.kwargs['condition'].args[0].args[0], 'control_panel')
         display_node = next(a for a in description.args[0] if a.kwargs.get('executable') == 'g1_grid_visualization')
         self.assertEqual(display_node.kwargs['condition'].args[0].args[0], 'map_viewer')
         self.assertEqual(display_node.kwargs['parameters'][0]['assumed_floor_z_in_map'].args[0].args[0], 'visual_floor_z')

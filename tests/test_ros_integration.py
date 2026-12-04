@@ -591,6 +591,51 @@ class RosIntegrationTest(unittest.TestCase):
                 node.destroy_node()
             rclpy.shutdown()
 
+    @unittest.skipUnless(os.environ.get('DISPLAY'), 'Control panel test needs an X display (e.g. xvfb-run)')
+    def test_control_panel_publishes_hold_and_stop(self):
+        import tkinter as tk
+        from geometry_msgs.msg import Twist
+        from g1_sim.control_panel import ControlPanel, PanelNode
+        rclpy.init()
+        node = client = root = None
+        executor = SingleThreadedExecutor()
+        try:
+            node = PanelNode()
+            client = Node('g1_panel_listener_test')
+            received = []
+            client.create_subscription(Twist, '/g1/cmd_vel', received.append, 10)
+            executor.add_node(client)
+            root = tk.Tk()
+            panel = ControlPanel(root, node)
+            deadline = time.monotonic() + 10
+            while node.pub.get_subscription_count() == 0 and time.monotonic() < deadline:
+                executor.spin_once(timeout_sec=.05)
+            self.assertGreater(node.pub.get_subscription_count(), 0)
+            panel.press('left')
+            deadline = time.monotonic() + 10
+            while not received and time.monotonic() < deadline:
+                executor.spin_once(timeout_sec=.05)
+            self.assertTrue(received)
+            self.assertAlmostEqual(received[-1].linear.x, .25)
+            self.assertAlmostEqual(received[-1].angular.z, .15)
+            panel.release()
+            deadline = time.monotonic() + 10
+            while (not received or received[-1].linear.x != 0.) and time.monotonic() < deadline:
+                executor.spin_once(timeout_sec=.05)
+            self.assertEqual(received[-1].linear.x, 0.)
+            self.assertEqual(received[-1].angular.z, 0.)
+            panel.close()
+            root = None
+        finally:
+            executor.shutdown()
+            if root is not None:
+                root.destroy()
+            if client is not None:
+                client.destroy_node()
+            if node is not None:
+                node.destroy_node()
+            rclpy.shutdown()
+
     def test_optional_viewer_sync_and_close(self):
         rclpy.init()
         node = None

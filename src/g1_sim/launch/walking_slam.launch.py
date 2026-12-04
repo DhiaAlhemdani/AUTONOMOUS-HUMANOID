@@ -19,9 +19,12 @@ def generate_launch_description():
                               choices=['warp_cuda', 'cpu']),
         DeclareLaunchArgument('viewer', default_value='false'),
         DeclareLaunchArgument('map_viewer', default_value='false'),
+        DeclareLaunchArgument('control_panel', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('rviz_software', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('visual_floor_z', default_value='-0.834',
                               description='Assumed map-frame floor offset for RViz only, in metres'),
+        Node(package='g1_sim', executable='g1_control_panel', name='g1_control_panel',
+             output='screen', condition=IfCondition(LaunchConfiguration('control_panel'))),
         Node(package='g1_sim', executable='g1_grid_visualization', name='g1_grid_visualization',
              output='screen', parameters=[{'assumed_floor_z_in_map':
                  ParameterValue(LaunchConfiguration('visual_floor_z'), value_type=float)}],

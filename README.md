@@ -246,6 +246,46 @@ is described below; autonomous waypoints are not implemented. The scripted
 tethered SLAM/fusion and sweep modes remain separate CPU-only fixtures and
 require `--cpu`.
 
+### Simulation control panel
+
+An optional desktop panel publishes `/g1/cmd_vel` for the experimental
+locomotion controller. Rebuild both images as above after updating the checkout.
+For standalone walking, run:
+
+```sh
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --locomotion --control-panel
+```
+
+Or add `--control-panel` to a `--walking-slam` run (and use a **new** map
+folder):
+
+```sh
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --walking-slam \
+  --slam-directory /data/walking-slam-02 --map-viewer --control-panel
+```
+
+Hold a direction button with the mouse to move; release it, move the pointer
+out of the button, or focus another window to request zero velocity. Left/right
+are **forward-moving** turns, not in-place rotation. Speed and yaw sliders set
+bounded requested velocities; actual motion is not guaranteed. The panel also
+shows SLAM status when available. Status counts and subscriber detection do
+not confirm controller health, map quality, or localization accuracy.
+
+The panel only sends commands while a button is held; STOP and closing it send a
+zero command. If its stream is interrupted the simulator's default one-second
+watchdog requests zero. **This is not an emergency stop or safety controller.**
+It cannot override another `/g1/cmd_vel` publisher, and a delayed or lost stop
+may allow motion until the watchdog acts. Stop other velocity publishers before
+using the panel and keep watching the simulator. Closing the panel does not
+stop the simulation. This workflow requires a local X11/XWayland display; GPU
+physics remains the default, and `--cpu` is available explicitly.
+
+Direct ROS launch users can pass `control_panel:=true` to
+`walking_slam.launch.py`, or use `locomotion_panel.launch.py` for standalone
+locomotion. The panel can also be started separately inside an already running,
+rebuilt GUI container with `docker --context default exec -it g1-sim
+/humanoid-entrypoint.sh ros2 run g1_sim g1_control_panel`.
+
 ### Experimental GPU walking with sensor-driven mapping
 
 `--walking-slam` combines the velocity policy with untethered CUDA physics,

@@ -55,7 +55,7 @@ RUN git init -q /tmp/menagerie \
 
 # Keep the GUI dependency separate so existing Python and G1 model layers stay cached.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ros-jazzy-rviz2 ros-jazzy-visualization-msgs python3-yaml xvfb xauth \
+    ros-jazzy-rviz2 ros-jazzy-visualization-msgs python3-yaml python3-tk xvfb xauth \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /workspace

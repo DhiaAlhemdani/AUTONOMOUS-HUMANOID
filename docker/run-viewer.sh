@@ -6,6 +6,7 @@ set -euo pipefail
 # It is opt-in and applies only to this container.
 mode=standalone
 map_viewer=false
+control_panel=false
 host_ipc=false
 gpu=true
 backend_selected=
@@ -46,6 +47,7 @@ while (($#)); do
             slam_option_set=true; shift ;;
         --slam-evaluate) slam_evaluate=true; slam_option_set=true ;;
         --map-viewer) map_viewer=true ;;
+        --control-panel) control_panel=true ;;
         --host-ipc) host_ipc=true ;;
         --gpu|--cpu)
             if [[ -n "$backend_selected" && "$backend_selected" != "$1" ]]; then
@@ -68,13 +70,18 @@ while (($#)); do
             fi
             imu_noise_seed="$2"; noise_seed_set=true; shift ;;
         *)
-            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam|--walking-slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--slam-start origin|offset] [--slam-evaluate] [--map-viewer] [--host-ipc] [--gpu|--cpu] [--locomotion] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
+            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam|--walking-slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--slam-start origin|offset] [--slam-evaluate] [--map-viewer] [--control-panel] [--host-ipc] [--gpu|--cpu] [--locomotion] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
             exit 1 ;;
     esac
     shift
 done
 if [[ "$mode" == standalone && "$map_viewer" == true ]]; then
     echo '--map-viewer requires --mapping, --mapping-sweep or --slam.' >&2
+    exit 1
+fi
+
+if [[ "$control_panel" == true && "$mode" != --walking-slam && ( "$mode" != standalone || "$locomotion" != true ) ]]; then
+    echo '--control-panel requires --walking-slam or standalone --locomotion.' >&2
     exit 1
 fi
 
@@ -169,7 +176,11 @@ fi
 # Choose the requested scenario; backend selection follows below.
 case "$mode" in
     standalone)
-        command=(ros2 run g1_sim g1_sim --ros-args -p viewer:=true) ;;
+        if [[ "$control_panel" == true ]]; then
+            command=(ros2 launch g1_sim locomotion_panel.launch.py viewer:=true)
+        else
+            command=(ros2 run g1_sim g1_sim --ros-args -p viewer:=true)
+        fi ;;
     --mapping)
         command=(ros2 launch g1_sim mapping.launch.py viewer:=true) ;;
     --mapping-sweep)
@@ -182,7 +193,7 @@ case "$mode" in
             command+=(mode:=localization "source_map:=$localization_map")
         fi ;;
 esac
-if [[ "$locomotion" == true ]]; then
+if [[ "$locomotion" == true && "$control_panel" != true ]]; then
     command+=(-p locomotion:=true)
 fi
 if [[ "$multi_lidar" == true ]]; then
@@ -200,7 +211,10 @@ fi
 if [[ "$map_viewer" == true ]]; then
     command+=(map_viewer:=true)
 fi
-if [[ "$mode" == --walking-slam && "$gpu" != true ]]; then
+if [[ "$control_panel" == true && "$mode" == --walking-slam ]]; then
+    command+=(control_panel:=true)
+fi
+if [[ ( "$mode" == --walking-slam || ( "$mode" == standalone && "$control_panel" == true ) ) && "$gpu" != true ]]; then
     command+=(physics_backend:=cpu)
 fi
 image=autonomous-humanoid:local
@@ -211,7 +225,7 @@ if [[ "$gpu" == true ]]; then
     gpu_options+=(--gpus all -e NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics,display
                   -v g1-warp-cache:/var/cache/g1-warp)
     render_software=0
-    if [[ "$mode" == standalone ]]; then
+    if [[ "$mode" == standalone && "$control_panel" != true ]]; then
         command+=(-p physics_backend:=warp_cuda)
     else
         command+=(physics_backend:=warp_cuda)
