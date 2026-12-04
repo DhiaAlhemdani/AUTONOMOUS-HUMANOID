@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from g1_sim.slam_status import SlamStatus
+from g1_sim.icp_diagnostics import IcpDiagnostics
 
 
 def module(**items):
@@ -19,6 +20,7 @@ class SlamMonitorLogicTest(unittest.TestCase):
                  'rclpy.qos': module(QoSProfile=object, DurabilityPolicy=object, ReliabilityPolicy=object),
                  'rtabmap_msgs': module(), 'rtabmap_msgs.msg': module(Info=object, MapGraph=object, OdomInfo=object),
                  'std_msgs': module(), 'std_msgs.msg': module(String=object),
+                 'sensor_msgs': module(), 'sensor_msgs.msg': module(PointCloud2=object),
                  'tf2_msgs': module(), 'tf2_msgs.msg': module(TFMessage=object)}
         self.patcher = patch.dict(sys.modules, stubs)
         self.patcher.start()
@@ -29,12 +31,26 @@ class SlamMonitorLogicTest(unittest.TestCase):
         self.node = self.module.SlamMonitor.__new__(self.module.SlamMonitor)
         self.node.stats = SlamStatus('mapping', '/data/map.db', 'icp')
         self.node.last_icp_wall = None
+        self.node.icp_diagnostics = IcpDiagnostics()
         self.logger = MagicMock()
         self.node.get_logger = lambda: self.logger
         self.node.report = MagicMock()
 
     def tearDown(self):
         self.patcher.stop()
+
+    def test_cloud_and_tracking_tf_are_observed_without_an_estimate(self):
+        stamp = types.SimpleNamespace(sec=3, nanosec=500000000)
+        cloud = types.SimpleNamespace(header=types.SimpleNamespace(stamp=stamp, frame_id='g1_tracking_link'),
+                                      width=10, height=2)
+        tf = types.SimpleNamespace(header=types.SimpleNamespace(stamp=stamp, frame_id='odom'),
+                                   child_frame_id='g1_tracking_link')
+        with patch.object(self.module.time, 'monotonic', return_value=42.):
+            self.node.on_cloud(cloud)
+            self.node.on_tf(types.SimpleNamespace(transforms=[tf]))
+        self.assertEqual(self.node.icp_diagnostics.cloud['point_slots'], 20)
+        self.assertEqual(self.node.icp_diagnostics.tracking_tf['stamp_s'], 3.5)
+        self.assertTrue(self.node.stats.odom_tracking_seen)
 
     def test_warn_once_on_loss_and_warn_unverified_recovery(self):
         msg = types.SimpleNamespace(header=types.SimpleNamespace(stamp=types.SimpleNamespace(sec=719, nanosec=0)),
@@ -45,12 +61,13 @@ class SlamMonitorLogicTest(unittest.TestCase):
             msg.lost, msg.interval = True, 634.
             self.node.on_icp(msg)
             self.node.on_icp(msg)
-            self.assertEqual(self.logger.warn.call_count, 1)
+            self.assertEqual(self.logger.warn.call_count, 2)
+            self.assertIn('G1_ICP_LOSS_DIAGNOSTIC', self.logger.warn.call_args_list[0].args[0])
             self.assertIn('LOST', self.logger.warn.call_args.args[0])
             self.assertEqual(self.node.stats.icp_interval, 634.)
             msg.lost = False
             self.node.on_icp(msg)
-        self.assertEqual(self.logger.warn.call_count, 2)
+        self.assertEqual(self.logger.warn.call_count, 3)
         self.assertIn('not verified', self.logger.warn.call_args.args[0])
         self.assertEqual(self.node.report.call_count, 3)
 

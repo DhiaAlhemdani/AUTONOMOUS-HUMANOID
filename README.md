@@ -411,6 +411,18 @@ reset or inject simulator truth into SLAM. The mapper uses TF, not that null
 odometry topic, so the null message does not itself repair tracking, force a
 new submap, or guarantee safe map continuity.
 
+When ICP first reports loss (and at each later transition back to loss), the
+monitor logs one `G1_ICP_LOSS_DIAGNOSTIC` JSON line containing the last eight
+ICP information samples, the failed sample, and the latest observed geometry
+cloud and odometry TF metadata. This is observation only: the cloud and TF are
+received asynchronously and may not correspond to the failed registration.
+`received_wall_s` values use the monitor's monotonic clock, not simulation time;
+cloud point slots include invalid points. The additional best-effort cloud
+subscription has some overhead and may affect timing. RTAB-Map's own preceding
+warnings are needed for a rejection reason; the JSON does not provide one.
+Save the full console output from startup and stop motion as soon as loss is
+reported. Do not assume the snapshot identifies a cause by itself.
+
 The former `--icp-no-motion-guess` comparison is disabled: with RTAB-Map
 0.23.14, ICP registered initially but then repeatedly failed with a null guess.
 A null guess is not an identity (zero-motion) guess. Use the default motion

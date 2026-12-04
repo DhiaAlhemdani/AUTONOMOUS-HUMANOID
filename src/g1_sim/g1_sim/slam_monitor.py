@@ -7,9 +7,11 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
 from rtabmap_msgs.msg import Info, MapGraph, OdomInfo
 from std_msgs.msg import String
+from sensor_msgs.msg import PointCloud2
 from tf2_msgs.msg import TFMessage
 
 from .slam_status import SlamStatus
+from .icp_diagnostics import IcpDiagnostics
 
 
 def stamp_s(stamp):
@@ -25,6 +27,7 @@ class SlamMonitor(Node):
         self.stats = SlamStatus(self.get_parameter('mode').value, self.get_parameter('database_path').value,
                                 self.get_parameter('odometry_mode').value)
         self.last_info_wall = self.last_graph_wall = self.last_icp_wall = None
+        self.icp_diagnostics = IcpDiagnostics()
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
         self.pub = self.create_publisher(String, '/g1/slam/status', qos)
         self.create_subscription(Info, '/rtabmap/info', self.on_info, 50)
@@ -33,6 +36,9 @@ class SlamMonitor(Node):
         self.create_subscription(TFMessage, '/tf', self.on_tf, 100)
         if self.stats.odometry_mode == 'icp':
             self.create_subscription(OdomInfo, '/odom_info_lite', self.on_icp, 10)
+            # Best effort can match either reliable or best-effort sensor publishers.
+            cloud_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+            self.create_subscription(PointCloud2, '/g1/fusion/geometry', self.on_cloud, cloud_qos)
         self.create_timer(5.0, self.report)
         self.report()
 
@@ -49,6 +55,11 @@ class SlamMonitor(Node):
         previous = self.stats.icp_lost
         self.stats.observe_icp(stamp_s(msg.header.stamp), msg.lost, msg.interval)
         self.last_icp_wall = time.monotonic()
+        event = self.icp_diagnostics.observe_icp(
+            msg, stamp_s(msg.header.stamp), self.last_icp_wall,
+            previous is not True and self.stats.icp_lost)
+        if event is not None:
+            self.get_logger().warn('G1_ICP_LOSS_DIAGNOSTIC ' + json.dumps(event, allow_nan=False))
         if previous != self.stats.icp_lost:
             if self.stats.icp_lost:
                 self.get_logger().warn('ICP TRACKING LOST: map-frame robot pose unavailable; stop moving. No automatic odometry reset is performed.')
@@ -56,9 +67,15 @@ class SlamMonitor(Node):
                 self.get_logger().warn('ICP tracking resumed; continuity and map accuracy are not verified.')
             self.report()
 
+    def on_cloud(self, msg):
+        self.icp_diagnostics.observe_cloud(stamp_s(msg.header.stamp), time.monotonic(),
+                                           msg.header.frame_id, msg.width, msg.height)
+
     def on_tf(self, msg):
         for tf in msg.transforms:
             self.stats.observe_tf(tf.header.frame_id, tf.child_frame_id)
+            if (tf.header.frame_id, tf.child_frame_id) == ('odom', 'g1_tracking_link'):
+                self.icp_diagnostics.observe_tracking_tf(stamp_s(tf.header.stamp), time.monotonic())
 
     def report(self):
         now = time.monotonic()
