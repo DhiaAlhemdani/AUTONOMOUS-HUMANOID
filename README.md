@@ -221,6 +221,96 @@ It checks graph/TF and source-map preservation, not closure or localization
 accuracy.
 
 
+### Experimental absolute localization evaluation
+
+To measure localization rather than only count matches, make a **new mapping
+run** with evaluation enabled. The existing `/data/slam-map-01/map.db` cannot be
+used for this measurement: no independent map-to-world calibration was recorded
+when that map was built. Existing maps remain untouched.
+
+The evaluator listens to simulator truth and RTAB-Map's map-frame tracking pose;
+it never publishes either into SLAM. During mapping it records one synchronized
+truth/estimate pair before the fixture moves. After the mapping process has
+stopped, a separate command binds that calibration to the closed database's
+SHA-256. Localization compares map-frame poses transformed using **that mapping
+calibration**, with no alignment fitted to localization truth. This preserves
+initial offset error instead of hiding it. The metric assumes the saved map frame
+has stayed fixed since calibration; a changed map referential, early mapping
+error, or map deformation can bias it. One anchor is not survey-grade ground
+truth. RTAB-Map may publish poses before a match; event IDs and pose covariance
+are not proof of localization accuracy or continuing confidence.
+
+1. Rebuild and start a new mapping run (use a fresh directory on every attempt):
+
+```sh
+docker --context default build --network=host -t autonomous-humanoid:local .
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --slam \
+  --slam-directory /data/slam-eval-map-01 --slam-evaluate --map-viewer --host-ipc
+```
+
+Look for `SLAM calibration draft saved` in the launch output. Let the fixture
+complete its loop at roughly 45 **simulated** seconds. The status monitor's
+`last_info_stamp_s` provides an indication of simulated time. Ctrl+C and wait
+for RTAB-Map to finish saving and exit normally. If no calibration draft was
+saved before motion, this map cannot be used for this evaluation; use another
+new mapping directory and inspect logs. Don't seal a running map.
+
+2. After stopping mapping, bind the draft to the closed source map:
+
+```sh
+docker --context default run --rm -v g1-rtabmap:/data autonomous-humanoid:local \
+  ros2 run g1_sim g1_seal_slam_calibration /data/slam-eval-map-01/calibration-draft.json
+```
+
+This creates `calibration.json` exclusively next to the source database. It
+does not modify the database. Subsequent evaluated localization checks its hash
+and refuses a missing, unsealed, or changed source; never seal a live map or
+change the map afterward.
+
+3. Start localization with a new run directory and the offset start:
+
+```sh
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --slam \
+  --slam-directory /data/slam-eval-loc-01 --localize-map /data/slam-eval-map-01/map.db \
+  --slam-start offset --slam-evaluate --map-viewer --host-ipc
+```
+
+The fixture and robot begin 0.35 m forward and 0.25 m to the side (about
+0.43 m away) with unchanged orientation, then execute the same externally driven
+loop relative to that start. This is one controlled offset in an unchanged scene,
+not a kidnapped-robot or general relocalization benchmark. At 50 simulated
+seconds the evaluator writes `/data/slam-eval-loc-01/localization-evaluation.json`
+and logs `SLAM evaluation saved`. It can take many wall-clock minutes; timeout is
+1200 wall seconds. Stop the run gracefully after the report is saved.
+
+4. Read the report after stopping:
+
+```sh
+docker --context default run --rm -v g1-rtabmap:/data autonomous-humanoid:local \
+  cat /data/slam-eval-loc-01/localization-evaluation.json
+```
+
+`all_map_pose_errors` covers every matched pose, even before a reported match;
+`event_timestamp_errors` covers poses sharing an Info timestamp with a positive
+loop/proximity ID; `post_first_event_errors` includes subsequent outputs and
+is **not** a continuing-localization guarantee. `valid_for_analysis` only checks
+completion, coverage, gaps, frames and run configuration, not accuracy or success. Null event
+metrics mean no corresponding paired event, not zero error. Check sample counts,
+coverage, reported event timestamps, dropped/unmatched samples and logs before
+interpreting any RMSE. A partial run writes an incomplete report when possible;
+it is not silently treated as a valid full experiment.
+
+The optional end-to-end smoke test is:
+
+```sh
+docker --context default run --rm -e G1_TEST_SLAM_EVAL=1 autonomous-humanoid:local \
+  python3 -m unittest discover -s /workspace/tests -p test_slam_integration.py -v
+```
+
+This test and the live evaluator need ROS/EGL and are not validated in the
+development sandbox. Use only one simulator per ROS domain.
+
+
 ### Scripted mapping sweep (not walking)
 
 This optional test sweeps the G1's **base pose kinematically** 1.2 metres forward

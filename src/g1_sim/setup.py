@@ -21,6 +21,8 @@ setup(
     license='MIT',
     entry_points={'console_scripts': ['g1_sim = g1_sim.node:main',
                                       'g1_slam_monitor = g1_sim.slam_monitor:main',
+                                      'g1_evaluate_slam = g1_sim.evaluate_slam:main',
+                                      'g1_seal_slam_calibration = g1_sim.seal_slam_calibration:main',
                                       'g1_evaluate_map = g1_sim.evaluate_map:main',
                                       'g1_evaluate_fusion = g1_sim.evaluate_fusion:main',
                                       'g1_attitude_gate = g1_sim.attitude_gate_node:main',

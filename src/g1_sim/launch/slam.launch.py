@@ -17,6 +17,10 @@ def generate_launch_description():
                               description='ICP-only or experimental IMU-fused EKF odometry'),
         DeclareLaunchArgument('fixture', default_value='loop', choices=['straight', 'loop'],
                               description='Externally tethered physical test path'),
+        DeclareLaunchArgument('start', default_value='origin', choices=['origin', 'offset'],
+                              description='Localization fixture starting position'),
+        DeclareLaunchArgument('evaluate', default_value='false', choices=['true', 'false'],
+                              description='Independent ground-truth calibration/evaluation'),
         DeclareLaunchArgument('viewer', default_value='false'),
         DeclareLaunchArgument('map_viewer', default_value='false'),
         IncludeLaunchDescription(
@@ -27,6 +31,8 @@ def generate_launch_description():
                               'localization_map': LaunchConfiguration('source_map'),
                               'fusion_odometry': LaunchConfiguration('odometry'),
                               'fixture_profile': LaunchConfiguration('fixture'),
+                              'slam_start': LaunchConfiguration('start'),
+                              'evaluate_slam': LaunchConfiguration('evaluate'),
                               'viewer': LaunchConfiguration('viewer'),
                               # Existing visualization markers use simulator truth, not SLAM poses.
                               'robot_visuals': 'false',

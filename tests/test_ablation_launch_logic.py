@@ -47,7 +47,7 @@ class AblationLaunchLogicTest(unittest.TestCase):
                         'fusion_ablation': 'true', 'fixture_profile': 'straight',
                         'imu_noise_profile': 'none', 'imu_noise_seed': '17', 'database_path': '',
                         'fusion_recording_path': '', 'fusion_odometry': 'fused', 'slam_mode': 'off',
-                        'slam_directory': '', 'localization_map': ''}
+                        'slam_directory': '', 'localization_map': '', 'slam_start': 'origin', 'evaluate_slam': 'false'}
 
     def tearDown(self):
         self.patch.stop()
@@ -141,6 +141,41 @@ class AblationLaunchLogicTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.launch._start_nodes({**base, 'slam_directory': str(invalid_run), **changes})
                 self.assertFalse(invalid_run.exists())
+
+    def test_slam_evaluation_requires_bound_calibration_and_keeps_truth_separate(self):
+        import tempfile
+        from g1_sim.slam_evaluation import calibration_from_pair, seal_calibration, write_new_json
+        with tempfile.TemporaryDirectory() as tmp:
+            source_dir = Path(tmp) / 'map'
+            source_dir.mkdir()
+            source = source_dir / 'map.db'
+            import sqlite3
+            with sqlite3.connect(source) as db:
+                db.executescript('CREATE TABLE Admin(version TEXT); CREATE TABLE Node(id INTEGER); '
+                                 'CREATE TABLE Data(id INTEGER); INSERT INTO Node VALUES (1);')
+            context = {**self.context, 'fusion_ablation': 'false', 'evaluate_fusion': 'false',
+                       'slam_mode': 'localization', 'fixture_profile': 'loop', 'fusion_odometry': 'icp',
+                       'slam_start': 'offset', 'evaluate_slam': 'true',
+                       'slam_directory': str(Path(tmp) / 'new'), 'localization_map': str(source)}
+            with self.assertRaises(FileNotFoundError):
+                self.launch._start_nodes(context)
+            self.assertFalse(Path(context['slam_directory']).exists())
+            draft = calibration_from_pair(1., ((0, 0, 0), (1, 0, 0, 0)),
+                                           ((0, 0, 0), (1, 0, 0, 0)), source)
+            write_new_json(source_dir / 'calibration-draft.json', draft)
+            seal_calibration(source_dir / 'calibration-draft.json')
+            actions = self.launch._start_nodes(context)
+            evaluator = next(a for a in actions if a.kwargs.get('name') == 'g1_slam_evaluation')
+            self.assertIn('--calibration', evaluator.kwargs['cmd'])
+            sim = next(a for a in actions if a.kwargs.get('name') == 'g1_sim')
+            self.assertEqual(sim.kwargs['parameters'][0]['slam_start'], 'offset')
+            mapper = next(a for a in actions if a.kwargs.get('name') == 'rtabmap')
+            self.assertEqual(mapper.kwargs['parameters'][0]['RGBD/OptimizeFromGraphEnd'].args[0], 'false')
+            self.assertNotIn('ground_truth', str(mapper.kwargs))
+            invalid = {**context, 'slam_mode': 'mapping', 'slam_directory': str(Path(tmp) / 'bad')}
+            with self.assertRaisesRegex(ValueError, 'Offset start'):
+                self.launch._start_nodes(invalid)
+            self.assertFalse(Path(invalid['slam_directory']).exists())
 
     def test_slam_localization_parameters_and_copy(self):
         import sqlite3

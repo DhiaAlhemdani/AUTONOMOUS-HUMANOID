@@ -58,6 +58,13 @@ print(json.dumps(sys.argv[1:]))
         self.assertIn('mode:=localization', args)
         self.assertIn('source_map:=/data/run1/map.db', args)
         self.assertIn('odometry:=fused', args)
+        result = self.run_viewer('--slam', '--slam-directory', '/data/run3', '--localize-map',
+                                 '/data/run1/map.db', '--slam-start', 'offset', '--slam-evaluate')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = json.loads(result.stdout)
+        self.assertIn('start:=offset', args)
+        self.assertIn('evaluate:=true', args)
+        self.assertNotEqual(self.run_viewer('--slam', '--slam-directory', '/data/run4', '--slam-start', 'offset').returncode, 0)
         for opts in [('--slam',), ('--slam', '--slam-directory', 'relative'),
                      ('--slam', '--slam-directory', '/data/a', '--sensor-fusion'),
                      ('--mapping', '--localize-map', '/data/a'),

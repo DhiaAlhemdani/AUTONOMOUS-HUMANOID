@@ -15,7 +15,7 @@ class G1Simulation:
     SWEEP_DISTANCE = 1.2  # metres in world +X
 
     def __init__(self, model_path, *, with_sensors=False, motion_mode='physics', with_lidar=False,
-                 fixture_profile='straight', slam_landmarks=False):
+                 fixture_profile='straight', slam_landmarks=False, slam_start='origin'):
         if motion_mode not in ('physics', 'kinematic_sweep', 'tethered_test'):
             raise ValueError(f'Unknown simulation motion_mode: {motion_mode}')
         if fixture_profile not in ('straight', 'varied', 'loop'):
@@ -23,6 +23,10 @@ class G1Simulation:
         if fixture_profile != 'straight' and motion_mode != 'tethered_test':
             raise ValueError('Non-straight fixture profile requires tethered_test')
         self.fixture_profile = fixture_profile
+        if slam_start not in ('origin', 'offset'):
+            raise ValueError('Unknown SLAM start')
+        if slam_start != 'origin' and (motion_mode != 'tethered_test' or not slam_landmarks):
+            raise ValueError('Offset start requires the SLAM tethered scene')
         if slam_landmarks and not with_sensors:
             raise ValueError('SLAM landmarks require the sensor scene')
         if motion_mode == 'tethered_test' and not with_sensors:
@@ -65,6 +69,14 @@ class G1Simulation:
         if key < 0:
             raise ValueError('The model must have a stand keyframe')
         mujoco.mj_resetDataKeyframe(self.model, self.data, key)
+        if slam_start == 'offset':
+            base = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, 'floating_base_joint')
+            fixture = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, 'g1_test_fixture')
+            if base < 0 or fixture < 0 or self.model.jnt_type[base] != mujoco.mjtJoint.mjJNT_FREE:
+                raise ValueError('Offset start requires a free base and fixture')
+            delta = np.array([0.35, -0.25, 0.0])
+            self.data.qpos[self.model.jnt_qposadr[base]:self.model.jnt_qposadr[base] + 3] += delta
+            self.data.mocap_pos[self.model.body_mocapid[fixture]] += delta
         mujoco.mj_forward(self.model, self.data)
         self._sweep_start_qpos = self.data.qpos.copy()
         base_joint = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, 'floating_base_joint')

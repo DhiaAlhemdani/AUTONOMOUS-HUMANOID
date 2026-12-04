@@ -1,6 +1,7 @@
 """Mapping with optional experimental geometric RGB-D/LiDAR/IMU fusion."""
 
 import uuid
+from pathlib import Path
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, EmitEvent, ExecuteProcess, LogInfo, OpaqueFunction, RegisterEventHandler
@@ -20,6 +21,12 @@ def _start_nodes(context):
     fusion_odometry = LaunchConfiguration('fusion_odometry').perform(context)
     slam_mode = LaunchConfiguration('slam_mode').perform(context)
     slam_directory = LaunchConfiguration('slam_directory').perform(context)
+    slam_start = LaunchConfiguration('slam_start').perform(context)
+    evaluate_slam = LaunchConfiguration('evaluate_slam').perform(context).lower() in ('true', '1')
+    if slam_start not in ('origin', 'offset') or (slam_start == 'offset' and slam_mode != 'localization'):
+        raise ValueError('Offset start requires SLAM localization mode')
+    if evaluate_slam and slam_mode == 'off':
+        raise ValueError('SLAM evaluation requires SLAM mode')
     localization_map = LaunchConfiguration('localization_map').perform(context)
     if fusion_odometry not in ('fused', 'icp') or slam_mode not in ('off', 'mapping', 'localization'):
         raise ValueError('Unknown SLAM or odometry mode')
@@ -55,6 +62,11 @@ def _start_nodes(context):
     if recording_path and not ablation:
         raise ValueError('fusion_recording_path requires fusion_ablation')
     database = LaunchConfiguration('database_path').perform(context)
+    calibration = ''
+    if evaluate_slam and slam_mode == 'localization':
+        from g1_sim.slam_evaluation import validate_calibration
+        calibration = str(Path(localization_map).resolve().parent / 'calibration.json')
+        validate_calibration(calibration, localization_map)
     if slam_mode != 'off':
         if database:
             raise ValueError('SLAM mode uses slam_directory, not database_path')
@@ -77,7 +89,7 @@ def _start_nodes(context):
         parameters=[{'viewer': ParameterValue(LaunchConfiguration('viewer'), value_type=bool),
                      'enable_sensors': True, 'motion_mode': motion, 'use_sim_time': False,
                      'enable_multi_lidar': lidar, 'sensor_fusion': fusion, 'fusion_ablation': ablation,
-                     'fusion_odometry': fusion_odometry, 'slam_landmarks': slam_mode != 'off',
+                     'fusion_odometry': fusion_odometry, 'slam_landmarks': slam_mode != 'off', 'slam_start': slam_start,
                      'experiment_startup_barrier': ablation, 'experiment_recording': bool(recording_path),
                      'fixture_profile': fixture_profile, 'imu_noise_profile': noise_profile, 'imu_noise_seed': noise_seed,
                      'publish_robot_visuals': ParameterValue(LaunchConfiguration('robot_visuals'), value_type=bool)}])
@@ -95,10 +107,15 @@ def _start_nodes(context):
         mapper_parameters['Grid/RayTracing'] = ParameterValue('false', value_type=str)
     if slam_mode != 'off':
         # Explicit graph SLAM/localization configuration; truth never enters RTAB-Map.
-        mapper_parameters.update({'publish_tf': True, 'latch': True,
+        mapper_parameters.update({'publish_tf': True, 'latch': True, 'pub_loc_pose_only_when_localizing': False,
             'Mem/IncrementalMemory': ParameterValue('true' if slam_mode == 'mapping' else 'false', value_type=str),
             'Mem/InitWMWithAllNodes': ParameterValue('true' if slam_mode == 'localization' else 'false', value_type=str),
             'RGBD/ProximityBySpace': ParameterValue('true', value_type=str),
+            # Preserve the oldest graph referential when possible; evaluation
+            # still explicitly states its fixed-frame assumption.
+            'RGBD/OptimizeFromGraphEnd': ParameterValue('false', value_type=str),
+            'Rtabmap/TimeThr': ParameterValue('0', value_type=str),
+            'Rtabmap/MemoryThr': ParameterValue('0', value_type=str),
             'Reg/Strategy': ParameterValue('1', value_type=str),
             'Icp/VoxelSize': ParameterValue('0.08', value_type=str),
             'Icp/MaxCorrespondenceDistance': ParameterValue('0.25', value_type=str)})
@@ -214,6 +231,13 @@ def _start_nodes(context):
                            output='screen', parameters=[{'mode': slam_mode, 'database_path': database,
                                                          'odometry_mode': fusion_odometry}])]
                     if slam_mode != 'off' else [])
+    slam_eval_command = ['ros2', 'run', 'g1_sim', 'g1_evaluate_slam',
+                         '--mode', slam_mode, '--directory', slam_directory,
+                         '--start', slam_start, '--odometry', fusion_odometry]
+    if slam_mode == 'localization':
+        slam_eval_command += ['--source-map', localization_map, '--calibration', calibration]
+    slam_evaluator = ([ExecuteProcess(cmd=slam_eval_command, name='g1_slam_evaluation', output='screen')]
+                      if evaluate_slam else [])
     eval_command = ['ros2', 'run', 'g1_sim', 'g1_evaluate_fusion']
     if ablation:
         eval_command += ['--ablation', '--require-startup-ready', '--timeout', '600']
@@ -224,6 +248,7 @@ def _start_nodes(context):
     return [
         LogInfo(msg=f'RTAB-Map database: {database}; multi-LiDAR: {lidar}; sensor fusion: {fusion}'),
         *evaluator,
+        *slam_evaluator,
         *recorder,
         simulator,
         *fusion_nodes,
@@ -259,6 +284,8 @@ def generate_launch_description():
                               description='Run parallel sensor and IMU controls during tethered evaluation'),
         DeclareLaunchArgument('evaluate_fusion', default_value='false', choices=['true', 'false'],
                               description='Record a time-aligned fusion comparison at startup'),
+        DeclareLaunchArgument('slam_start', default_value='origin', choices=['origin', 'offset']),
+        DeclareLaunchArgument('evaluate_slam', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('slam_mode', default_value='off', choices=['off', 'mapping', 'localization'],
                               description='Graph SLAM or localization against a saved map'),
         DeclareLaunchArgument('slam_directory', default_value='', description='New absolute directory for this SLAM run'),

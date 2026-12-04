@@ -32,6 +32,7 @@ class G1SimNode(Node):
         self.declare_parameter('sensor_fusion', False)
         self.declare_parameter('fusion_odometry', 'fused')
         self.declare_parameter('slam_landmarks', False)
+        self.declare_parameter('slam_start', 'origin')
         self.declare_parameter('fusion_ablation', False)
         self.declare_parameter('experiment_startup_barrier', False)
         self.declare_parameter('experiment_recording', False)
@@ -66,7 +67,8 @@ class G1SimNode(Node):
             raise ValueError('Sensor fusion requires sensors, multi-LiDAR and a physical mode; the kinematic sweep has no valid IMU')
         self.sim = G1Simulation(path, with_sensors=self.sensors_enabled, motion_mode=motion_mode,
                                 with_lidar=self.lidar_enabled, fixture_profile=self.fixture_profile,
-                                slam_landmarks=self.get_parameter('slam_landmarks').value)
+                                slam_landmarks=self.get_parameter('slam_landmarks').value,
+                                slam_start=self.get_parameter('slam_start').value)
         self.lidars = None
         if self.lidar_enabled:
             from .lidar import MultiLidar
@@ -116,6 +118,7 @@ class G1SimNode(Node):
                 self.test_config_pub = self.create_publisher(String, '/g1/fusion/test_config', source_qos)
                 config = {'motion_mode': motion_mode, 'fixture_profile': self.fixture_profile,
                           'slam_landmarks': self.get_parameter('slam_landmarks').value,
+                          'slam_start': self.get_parameter('slam_start').value,
                           'imu_noise_profile': self.imu_noise.profile, 'imu_noise_seed': self.imu_noise.seed,
                           'gyro_noise_std_rad_s': self.imu_noise.gyro_sigma,
                           'accel_noise_std_m_s2': self.imu_noise.accel_sigma,

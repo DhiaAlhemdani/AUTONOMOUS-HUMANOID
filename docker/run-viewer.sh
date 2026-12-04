@@ -19,6 +19,8 @@ slam_directory=
 localization_map=
 slam_odometry=icp
 slam_option_set=false
+slam_start=origin
+slam_evaluate=false
 while (($#)); do
     case "$1" in
         --mapping|--mapping-sweep|--slam)
@@ -27,7 +29,7 @@ while (($#)); do
                 exit 1
             fi
             mode="$1" ;;
-        --slam-directory|--localize-map|--slam-odometry)
+        --slam-directory|--localize-map|--slam-odometry|--slam-start)
             if (($# < 2)) || [[ -z "$2" ]]; then
                 echo "$1 requires a value." >&2
                 exit 1
@@ -36,8 +38,10 @@ while (($#)); do
                 --slam-directory) slam_directory="$2" ;;
                 --localize-map) localization_map="$2" ;;
                 --slam-odometry) slam_odometry="$2" ;;
+                --slam-start) slam_start="$2" ;;
             esac
             slam_option_set=true; shift ;;
+        --slam-evaluate) slam_evaluate=true; slam_option_set=true ;;
         --map-viewer) map_viewer=true ;;
         --host-ipc) host_ipc=true ;;
         --multi-lidar) multi_lidar=true ;;
@@ -53,7 +57,7 @@ while (($#)); do
             fi
             imu_noise_seed="$2"; noise_seed_set=true; shift ;;
         *)
-            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--map-viewer] [--host-ipc] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
+            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--slam-start origin|offset] [--slam-evaluate] [--map-viewer] [--host-ipc] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
             exit 1 ;;
     esac
     shift
@@ -70,6 +74,10 @@ fi
 if [[ "$mode" == --slam ]]; then
     if [[ -z "$slam_directory" || "$slam_directory" != /* || ( "$slam_odometry" != icp && "$slam_odometry" != fused ) ]]; then
         echo '--slam requires an absolute --slam-directory and --slam-odometry icp or fused.' >&2
+        exit 1
+    fi
+    if [[ ( "$slam_start" != origin && "$slam_start" != offset ) || ( "$slam_start" == offset && -z "$localization_map" ) ]]; then
+        echo '--slam-start must be origin, or offset with --localize-map.' >&2
         exit 1
     fi
     if [[ "$sensor_fusion" == true || "$multi_lidar" == true || "$evaluate_fusion" == true || "$fusion_ablation" == true ]]; then
@@ -136,7 +144,7 @@ case "$mode" in
     --mapping-sweep)
         command=(ros2 launch g1_sim mapping.launch.py viewer:=true motion_mode:=kinematic_sweep) ;;
     --slam)
-        command=(ros2 launch g1_sim slam.launch.py viewer:=true "run_directory:=$slam_directory" "odometry:=$slam_odometry")
+        command=(ros2 launch g1_sim slam.launch.py viewer:=true "run_directory:=$slam_directory" "odometry:=$slam_odometry" "start:=$slam_start" "evaluate:=$slam_evaluate")
         if [[ -n "$localization_map" ]]; then
             command+=(mode:=localization "source_map:=$localization_map")
         fi ;;

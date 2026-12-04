@@ -81,6 +81,21 @@ class FixtureProfileTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'sensor scene'):
             G1Simulation(MODEL_PATH, slam_landmarks=True)
 
+    def test_offset_slam_start_translates_fixture_and_robot_without_impulse(self):
+        sims = [G1Simulation(MODEL_PATH, with_sensors=True, with_lidar=True, motion_mode='tethered_test',
+                             fixture_profile='loop', slam_landmarks=True, slam_start=start)
+                for start in ('origin', 'offset')]
+        origin, offset = sims
+        delta = np.array([.35, -.25, 0.])
+        np.testing.assert_allclose(offset.data.body('pelvis').xpos - origin.data.body('pelvis').xpos, delta)
+        np.testing.assert_allclose(offset.fixture_start - origin.fixture_start, delta)
+        origin.step(2500)
+        offset.step(2500)
+        np.testing.assert_allclose(offset.data.body('pelvis').xpos - origin.data.body('pelvis').xpos, delta, atol=1e-5)
+        self.assertTrue(np.isfinite(offset.data.qvel).all())
+        with self.assertRaisesRegex(ValueError, 'Offset start'):
+            G1Simulation(MODEL_PATH, slam_start='offset')
+
     def test_varied_fixture_changes_lateral_and_yaw_without_teleporting_body(self):
         sims = [G1Simulation(MODEL_PATH, with_sensors=True, motion_mode='tethered_test', fixture_profile=profile)
                 for profile in ('straight', 'varied')]
