@@ -3,6 +3,9 @@ import os
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.conditions import IfCondition
+from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.substitutions import FindPackageShare
@@ -17,6 +20,12 @@ def generate_launch_description():
         DeclareLaunchArgument('viewer', default_value='false'),
         DeclareLaunchArgument('map_viewer', default_value='false'),
         DeclareLaunchArgument('rviz_software', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('visual_floor_z', default_value='-0.834',
+                              description='Assumed map-frame floor offset for RViz only, in metres'),
+        Node(package='g1_sim', executable='g1_grid_visualization', name='g1_grid_visualization',
+             output='screen', parameters=[{'assumed_floor_z_in_map':
+                 ParameterValue(LaunchConfiguration('visual_floor_z'), value_type=float)}],
+             condition=IfCondition(LaunchConfiguration('map_viewer'))),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(PathJoinSubstitution([FindPackageShare('g1_sim'), 'launch', 'mapping.launch.py'])),
             launch_arguments={'motion_mode': 'physics', 'locomotion': 'true',
@@ -27,8 +36,9 @@ def generate_launch_description():
                               'evaluate_slam': 'false',
                               'slam_directory': LaunchConfiguration('run_directory'),
                               'viewer': LaunchConfiguration('viewer'),
-                              # Never publish ground-truth RViz robot markers in SLAM.
-                              'robot_visuals': 'false',
+                              # Body meshes are relative to the tracking link; TF supplies SLAM pose.
+                              'robot_visuals': LaunchConfiguration('map_viewer'),
+                              'rviz_config': 'walking_slam.rviz',
                               'map_viewer': LaunchConfiguration('map_viewer'),
                               'rviz_software': LaunchConfiguration('rviz_software')}.items()),
     ])

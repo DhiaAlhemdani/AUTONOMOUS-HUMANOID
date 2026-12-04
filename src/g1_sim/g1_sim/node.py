@@ -296,12 +296,16 @@ class G1SimNode(Node):
         markers = MarkerArray()
         for geom, uri, rgba, scale, position, quat in visuals:
             marker = Marker()
-            marker.header.stamp = stamp
             if self.sensor_fusion:
                 from .fusion_geometry import relative_pose
                 position, quat = relative_pose(torso_pose, (position, quat))
                 marker.header.frame_id = 'g1_tracking_link'
+                # Visualization only: use the latest estimated TF. Its update can
+                # lag behind the current joint sample, so it is not time-aligned
+                # ground truth and should not be used for evaluation.
+                marker.frame_locked = True
             else:
+                marker.header.stamp = stamp
                 marker.header.frame_id = 'odom'
             marker.ns = 'g1_visual'
             marker.id = geom

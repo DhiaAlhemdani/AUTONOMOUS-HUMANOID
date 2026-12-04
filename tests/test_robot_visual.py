@@ -51,6 +51,26 @@ class RobotVisualTest(unittest.TestCase):
         np.testing.assert_allclose(rotation_matrix(after[5]), sim.data.xmat[body].reshape(3, 3), atol=1e-9)
         self.assertGreater(np.linalg.norm(rotation_matrix(before[5]) - rotation_matrix(after[5])), 0.1)
 
+    def test_tracking_relative_meshes_do_not_follow_world_pose(self):
+        from g1_sim.fusion_geometry import relative_pose, rotation
+        sim = G1Simulation(MODEL_PATH, with_sensors=True, with_lidar=True, locomotion=True)
+        visuals = RobotVisuals(sim, MODEL_PATH)
+        torso_id = mujoco.mj_name2id(sim.model, mujoco.mjtObj.mjOBJ_BODY, 'torso_link')
+        def relative_meshes():
+            torso = (sim.data.xpos[torso_id].copy(), sim.data.xquat[torso_id].copy())
+            return {geom: relative_pose(torso, (position, quaternion))
+                    for geom, _, _, _, position, quaternion in visuals.snapshot()}
+        before = relative_meshes()
+        base = sim._base_qpos_index
+        sim.data.qpos[base:base + 3] += [4., -2., .7]
+        sim.data.qpos[base + 3:base + 7] = [np.cos(.4), 0, 0, np.sin(.4)]
+        mujoco.mj_forward(sim.model, sim.data)
+        after = relative_meshes()
+        self.assertEqual(set(before), set(after))
+        for geom in before:
+            np.testing.assert_allclose(after[geom][0], before[geom][0], atol=1e-8)
+            np.testing.assert_allclose(rotation(after[geom][1]), rotation(before[geom][1]), atol=1e-8)
+
     def test_scene_reference_matches_mujoco_geoms(self):
         from g1_sim.scene import MAPPING_BOXES
         sim = G1Simulation(MODEL_PATH, with_sensors=True)

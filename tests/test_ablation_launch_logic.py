@@ -125,12 +125,18 @@ class AblationLaunchLogicTest(unittest.TestCase):
         description = walking.generate_launch_description()
         include = description.args[0][-1]
         args = dict(include.kwargs['launch_arguments'])
+        self.assertEqual(args['robot_visuals'].args[0], 'map_viewer')
+        display_node = next(a for a in description.args[0] if a.kwargs.get('executable') == 'g1_grid_visualization')
+        self.assertEqual(display_node.kwargs['condition'].args[0].args[0], 'map_viewer')
+        self.assertEqual(display_node.kwargs['parameters'][0]['assumed_floor_z_in_map'].args[0].args[0], 'visual_floor_z')
+        floor_arg = next(a for a in description.args[0] if a.args and a.args[0] == 'visual_floor_z')
+        self.assertEqual(floor_arg.kwargs['default_value'], '-0.834')
         declaration = next(a for a in description.args[0] if a.args and a.args[0] == 'rviz_software')
         self.assertEqual(declaration.kwargs['default_value'], 'true')
         self.assertEqual(args['rviz_software'].args[0], 'rviz_software')
         for key, value in {'motion_mode': 'physics', 'locomotion': 'true', 'sensor_fusion': 'true',
                            'multi_lidar': 'true', 'slam_mode': 'mapping', 'fusion_odometry': 'icp',
-                           'robot_visuals': 'false', 'fixture_profile': 'straight', 'evaluate_slam': 'false'}.items():
+                           'rviz_config': 'walking_slam.rviz', 'fixture_profile': 'straight', 'evaluate_slam': 'false'}.items():
             self.assertEqual(args[key], value)
 
     def test_walking_slam_mapping_graph_uses_sensor_icp_not_ground_truth(self):

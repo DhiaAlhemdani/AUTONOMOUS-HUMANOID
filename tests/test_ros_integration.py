@@ -262,9 +262,12 @@ class RosIntegrationTest(unittest.TestCase):
         try:
             node = G1SimNode(parameter_overrides=[Parameter('enable_sensors', value=True),
                 Parameter('enable_multi_lidar', value=True), Parameter('sensor_fusion', value=True),
-                Parameter('motion_mode', value='tethered_test'), Parameter('fusion_ablation', value=True)])
+                Parameter('motion_mode', value='tethered_test'), Parameter('fusion_ablation', value=True),
+                Parameter('publish_robot_visuals', value=True)])
             client = Node('g1_fusion_sensor_test')
-            clouds, transforms, imu, poses, depth_clouds, lidar_clouds = [], [], [], [], [], []
+            clouds, transforms, imu, poses, depth_clouds, lidar_clouds, markers = [], [], [], [], [], [], []
+            visual_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+            client.create_subscription(MarkerArray, '/g1/visual_markers', markers.append, visual_qos)
             client.create_subscription(PointCloud2, '/g1/fusion/geometry', clouds.append, 10)
             client.create_subscription(PointCloud2, '/g1/ablation/depth_only/geometry', depth_clouds.append, 10)
             client.create_subscription(PointCloud2, '/g1/ablation/lidar_only/geometry', lidar_clouds.append, 10)
@@ -274,9 +277,13 @@ class RosIntegrationTest(unittest.TestCase):
             executor.add_node(node)
             executor.add_node(client)
             deadline = time.monotonic() + 20
-            while not all([clouds, transforms, imu, poses, depth_clouds, lidar_clouds]) and time.monotonic() < deadline:
+            while not all([clouds, transforms, imu, poses, depth_clouds, lidar_clouds, markers]) and time.monotonic() < deadline:
                 executor.spin_once(timeout_sec=0.1)
-            self.assertTrue(all([clouds, transforms, imu, poses, depth_clouds, lidar_clouds]))
+            self.assertTrue(all([clouds, transforms, imu, poses, depth_clouds, lidar_clouds, markers]))
+            self.assertTrue(markers[-1].markers)
+            self.assertTrue(all(marker.header.frame_id == 'g1_tracking_link' for marker in markers[-1].markers))
+            self.assertTrue(all(marker.frame_locked and marker.header.stamp.sec == 0 and marker.header.stamp.nanosec == 0
+                                for marker in markers[-1].markers))
             matching = [(a, b, c) for a in clouds for b in depth_clouds for c in lidar_clouds
                         if a.header.stamp == b.header.stamp == c.header.stamp]
             self.assertTrue(matching, 'No synchronized baseline and control clouds')
@@ -544,6 +551,44 @@ class RosIntegrationTest(unittest.TestCase):
                 client.destroy_node()
             if gate is not None:
                 gate.destroy_node()
+            rclpy.shutdown()
+
+    def test_display_grid_relay_preserves_original_occupancy(self):
+        from nav_msgs.msg import OccupancyGrid
+        from g1_sim.grid_visualization_node import GridVisualization
+        rclpy.init()
+        node = client = None
+        executor = SingleThreadedExecutor()
+        try:
+            node = GridVisualization()
+            client = Node('g1_display_grid_test')
+            qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                             reliability=ReliabilityPolicy.RELIABLE)
+            pub = client.create_publisher(OccupancyGrid, '/rtabmap/map', qos)
+            seen = []
+            client.create_subscription(OccupancyGrid, '/g1/visualization/occupancy_grid', seen.append, qos)
+            executor.add_node(node)
+            executor.add_node(client)
+            msg = OccupancyGrid()
+            msg.header.frame_id = 'map'
+            msg.info.width, msg.info.height, msg.info.resolution = 2, 2, .05
+            msg.info.origin.orientation.w = 1.
+            msg.data = [-1, 0, 20, 100]
+            deadline = time.monotonic() + 15
+            while not seen and time.monotonic() < deadline:
+                pub.publish(msg)
+                executor.spin_once(timeout_sec=.1)
+            self.assertTrue(seen, 'No display-only map received')
+            self.assertAlmostEqual(seen[-1].info.origin.position.z, -.834)
+            self.assertAlmostEqual(msg.info.origin.position.z, 0.)
+            self.assertEqual(list(seen[-1].data), list(msg.data))
+            self.assertEqual(seen[-1].header.frame_id, 'map')
+        finally:
+            executor.shutdown()
+            if client is not None:
+                client.destroy_node()
+            if node is not None:
+                node.destroy_node()
             rclpy.shutdown()
 
     def test_optional_viewer_sync_and_close(self):

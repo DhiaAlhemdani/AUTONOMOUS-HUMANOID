@@ -148,7 +148,7 @@ def _start_nodes(context):
         rviz_env.update({'LIBGL_ALWAYS_SOFTWARE': '1', '__GLX_VENDOR_LIBRARY_NAME': 'mesa'})
     map_viewer = Node(
         package='rviz2', executable='rviz2', name='g1_map_viewer', output='screen',
-        arguments=['-d', PathJoinSubstitution([FindPackageShare('g1_sim'), 'rviz', 'mapping.rviz'])],
+        arguments=['-d', PathJoinSubstitution([FindPackageShare('g1_sim'), 'rviz', LaunchConfiguration('rviz_config')])],
         parameters=[{'use_sim_time': True}],
         additional_env=rviz_env,
         condition=IfCondition(LaunchConfiguration('map_viewer')))
@@ -290,6 +290,7 @@ def generate_launch_description():
                               description='Experimental untethered walking policy'),
         DeclareLaunchArgument('viewer', default_value='false', description='Show MuJoCo viewer'),
         DeclareLaunchArgument('map_viewer', default_value='false', description='Show RViz map viewer'),
+        DeclareLaunchArgument('rviz_config', default_value='mapping.rviz', choices=['mapping.rviz', 'walking_slam.rviz']),
         DeclareLaunchArgument('rviz_software', default_value='false', choices=['true', 'false'],
                               description='Use Mesa software GL for RViz only'),
         DeclareLaunchArgument('robot_visuals', default_value=LaunchConfiguration('map_viewer'),

@@ -277,6 +277,18 @@ reduces container isolation. Watch the viewer and the `G1_SLAM_STATUS`
 logs; wait until info/graph samples arrive before commanding motion. Nonzero
 counts or an RViz map show data flow, **not** SLAM accuracy or loop closure.
 
+The walking-SLAM RViz configuration displays the G1 meshes in
+`g1_tracking_link`, positioned using the latest estimated SLAM/ICP TF. Mesh
+articulation is exact simulator kinematics; the latest TF and joint samples may
+not be time-aligned, so the display is not an accuracy measurement. A
+visualization-only grid is published on `/g1/visualization/occupancy_grid` by
+copying `/rtabmap/map` and shifting its height by -0.834 m, the nominal starting
+torso height above the flat simulated floor. This assumes the map origin is at
+the initial torso pose; it is **not** a measured ground plane and may drift or
+be wrong after graph optimization. The original `/rtabmap/map` and its cells are
+unchanged. Do not use the shifted copy for navigation. Direct launch users can
+adjust the display-only offset with `visual_floor_z:=...`.
+
 In a second terminal, use the same `/g1/cmd_vel` commands described above. Start
 with short, slow forward movements and stop publishing to request zero velocity.
 Watch the simulated robot: the scene contains collidable boxes and a wall, and
