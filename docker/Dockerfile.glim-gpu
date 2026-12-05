@@ -1,0 +1,75 @@
+# syntax=docker/dockerfile:1
+# The base overlay provides the pinned CPU GTSAM build and ROS dependencies.
+# NVIDIA's development image provides the CUDA toolkit; this is not the Warp
+# physics backend. This image adds actual CUDA GLIM and gtsam_points modules.
+ARG CUDA_IMAGE=nvidia/cuda:12.6.3-devel-ubuntu24.04
+ARG GLIM_CPU_IMAGE=autonomous-humanoid:glim
+FROM ${CUDA_IMAGE} AS cuda_toolkit
+FROM ${GLIM_CPU_IMAGE}
+
+ARG GTSAM_POINTS_REV=00f9fca52b8a24abce3d7ce04f290f135a7615e6
+ARG GLIM_REV=241484f0cbc7886649d4c2566c5518f7e6fcd8d9
+ARG GLIM_ROS_REV=dc567a1d17c69a6deb8e2f275d0d5c90af6990b0
+# RTX 2060 is compute capability 7.5. Override for other GPUs, e.g. 86 or 89.
+# Both native code and PTX are emitted by CMake for the specified architecture.
+ARG GLIM_CUDA_ARCHITECTURES=75
+ARG GLIM_BUILD_JOBS=1
+COPY --from=cuda_toolkit /usr/local/cuda-12.6 /usr/local/cuda-12.6
+RUN ln -sfn /usr/local/cuda-12.6 /usr/local/cuda
+ENV PATH=/usr/local/cuda/bin:${PATH} CUDA_HOME=/usr/local/cuda
+
+# Install CUDA-enabled points into GLIM's isolated GTSAM prefix, without
+# modifying the CPU image or the ROS-supplied GTSAM.
+RUN git init -q /tmp/gtsam_points_gpu \
+    && git -C /tmp/gtsam_points_gpu remote add origin https://github.com/koide3/gtsam_points.git \
+    && git -C /tmp/gtsam_points_gpu fetch -q --depth 1 origin "$GTSAM_POINTS_REV" \
+    && git -C /tmp/gtsam_points_gpu checkout -q --detach FETCH_HEAD \
+    && cmake -S /tmp/gtsam_points_gpu -B /tmp/gtsam-points-gpu-build -DCMAKE_BUILD_TYPE=Release \
+       -DCMAKE_INSTALL_PREFIX=/opt/glim-deps -DGTSAM_DIR=/opt/glim-deps/lib/cmake/GTSAM \
+       -DGTSAM_UNSTABLE_DIR=/opt/glim-deps/lib/cmake/GTSAM_UNSTABLE \
+       -DBUILD_WITH_CUDA=ON -DBUILD_WITH_TBB=OFF -DBUILD_WITH_OPENMP=ON \
+       -DBUILD_WITH_MARCH_NATIVE=OFF -DCMAKE_CXX_FLAGS=-I/opt/glim-deps/include \
+       -DCMAKE_CUDA_FLAGS=-I/opt/glim-deps/include -DCMAKE_CUDA_ARCHITECTURES="$GLIM_CUDA_ARCHITECTURES" \
+    && cmake --build /tmp/gtsam-points-gpu-build --parallel "$GLIM_BUILD_JOBS" \
+    && cmake --install /tmp/gtsam-points-gpu-build \
+    && test -f /opt/glim-deps/lib/libgtsam_points_cuda.so \
+    && grep -Eq '^set\(GTSAM_POINTS_USE_CUDA 1\)' /opt/glim-deps/lib/cmake/gtsam_points/gtsam_points-config.cmake \
+    && rm -rf /tmp/gtsam_points_gpu /tmp/gtsam-points-gpu-build
+
+# Rebuild both GLIM and its ROS wrapper with CUDA enabled: the ROS wrapper
+# registers GPU nonlinear-factor linearization when BUILD_WITH_CUDA is ON.
+RUN mkdir -p /opt/glim_gpu_ws/src \
+    && git init -q /opt/glim_gpu_ws/src/glim \
+    && git -C /opt/glim_gpu_ws/src/glim remote add origin https://github.com/koide3/glim.git \
+    && git -C /opt/glim_gpu_ws/src/glim fetch -q --depth 1 origin "$GLIM_REV" \
+    && git -C /opt/glim_gpu_ws/src/glim checkout -q --detach FETCH_HEAD \
+    && git init -q /opt/glim_gpu_ws/src/glim_ros2 \
+    && git -C /opt/glim_gpu_ws/src/glim_ros2 remote add origin https://github.com/koide3/glim_ros2.git \
+    && git -C /opt/glim_gpu_ws/src/glim_ros2 fetch -q --depth 1 origin "$GLIM_ROS_REV" \
+    && git -C /opt/glim_gpu_ws/src/glim_ros2 checkout -q --detach FETCH_HEAD \
+    && CMAKE_BUILD_PARALLEL_LEVEL="$GLIM_BUILD_JOBS" bash -c 'source /opt/ros/jazzy/setup.bash && source /workspace/install/setup.bash && export LD_LIBRARY_PATH=/opt/glim-deps/lib:/usr/local/cuda/lib64:${LD_LIBRARY_PATH:-} && cd /opt/glim_gpu_ws && colcon build --merge-install --packages-select glim glim_ros --parallel-workers 1 --cmake-args -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DBUILD_WITH_CUDA=ON -DBUILD_WITH_VIEWER=OFF -DBUILD_WITH_OPENCV=OFF -DBUILD_WITH_CV_BRIDGE=OFF -DGTSAM_DIR=/opt/glim-deps/lib/cmake/GTSAM -DGTSAM_UNSTABLE_DIR=/opt/glim-deps/lib/cmake/GTSAM_UNSTABLE -Dgtsam_points_DIR=/opt/glim-deps/lib/cmake/gtsam_points -DCMAKE_CXX_FLAGS=-I/opt/glim-deps/include' \
+    && grep -q BUILD_GTSAM_POINTS_GPU /opt/glim_gpu_ws/build/glim_ros/compile_commands.json \
+    && test -f /opt/glim_gpu_ws/install/lib/libodometry_estimation_gpu.so \
+    && test -f /opt/glim_gpu_ws/install/lib/libsub_mapping.so \
+    && test -f /opt/glim_gpu_ws/install/lib/libglobal_mapping.so \
+    && test -f /opt/glim_gpu_ws/install/lib/librviz_viewer.so \
+    && test -x /opt/glim_gpu_ws/install/lib/glim_ros/glim_rosnode \
+    && bash -c 'source /opt/ros/jazzy/setup.bash && source /workspace/install/setup.bash && source /opt/glim_gpu_ws/install/setup.bash && export LD_LIBRARY_PATH=/opt/glim-deps/lib:/usr/local/cuda/lib64:${LD_LIBRARY_PATH:-} && verify-glim-linkage /opt/glim-deps/lib /opt/glim_gpu_ws/install/lib/glim_ros/glim_rosnode /opt/glim_gpu_ws/install/lib/libodometry_estimation_gpu.so /opt/glim_gpu_ws/install/lib/libsub_mapping.so /opt/glim_gpu_ws/install/lib/libglobal_mapping.so /opt/glim_gpu_ws/install/lib/librviz_viewer.so' \
+    && rm -rf /opt/glim_gpu_ws/src /opt/glim_gpu_ws/build /opt/glim_gpu_ws/log
+
+# Build a small real-kernel preflight. It runs at launch, not at build time,
+# because docker build does not normally have access to the host GPU.
+COPY tools/glim_gpu_probe /tmp/glim-gpu-probe
+RUN cmake -S /tmp/glim-gpu-probe -B /tmp/glim-gpu-probe-build \
+       -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES="$GLIM_CUDA_ARCHITECTURES" \
+    && cmake --build /tmp/glim-gpu-probe-build --parallel "$GLIM_BUILD_JOBS" \
+    && install /tmp/glim-gpu-probe-build/g1_glim_gpu_probe /usr/local/bin/g1_glim_gpu_probe \
+    && rm -rf /tmp/glim-gpu-probe /tmp/glim-gpu-probe-build
+
+COPY src/g1_sim/glim_config/ /workspace/install/share/g1_sim/glim_gpu_config/
+COPY src/g1_sim/glim_gpu_config/config.json /workspace/install/share/g1_sim/glim_gpu_config/config.json
+COPY src/g1_sim/launch/glim_slam.launch.py /workspace/install/share/g1_sim/launch/glim_slam.launch.py
+COPY tests/test_glim_integration.py /workspace/tests/test_glim_integration.py
+COPY docker/glim-gpu-entrypoint.sh /glim-gpu-entrypoint.sh
+ENTRYPOINT ["/glim-gpu-entrypoint.sh"]
+CMD ["bash"]

@@ -13,6 +13,8 @@ cuda_graph=false
 physics_profiling=false
 icp_smooth_guess=false
 use_kiss_icp=false
+glim_backend=cpu
+glim_backend_set=false
 kiss_registration_diagnostics=false
 kiss_record_scans=false
 icp_evaluate=false
@@ -41,7 +43,7 @@ while (($#)); do
                 exit 1
             fi
             mode="$1" ;;
-        --slam-directory|--localize-map|--slam-odometry|--slam-start)
+        --slam-directory|--localize-map|--slam-odometry|--slam-start|--glim-backend)
             if (($# < 2)) || [[ -z "$2" ]]; then
                 echo "$1 requires a value." >&2
                 exit 1
@@ -51,8 +53,9 @@ while (($#)); do
                 --localize-map) localization_map="$2" ;;
                 --slam-odometry) slam_odometry="$2" ;;
                 --slam-start) slam_start="$2" ;;
+                --glim-backend) glim_backend="$2"; glim_backend_set=true ;;
             esac
-            slam_option_set=true; shift ;;
+            if [[ "$1" != --glim-backend ]]; then slam_option_set=true; fi; shift ;;
         --slam-evaluate) slam_evaluate=true; slam_option_set=true ;;
         --map-viewer) map_viewer=true ;;
         --control-panel) control_panel=true ;;
@@ -89,7 +92,7 @@ while (($#)); do
             fi
             imu_noise_seed="$2"; noise_seed_set=true; shift ;;
         *)
-            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam|--walking-slam|--glim-slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--slam-start origin|offset] [--slam-evaluate] [--map-viewer] [--control-panel] [--host-ipc] [--gpu|--cpu] [--cuda-graph] [--physics-profile] [--icp-smooth-guess] [--kiss-icp] [--kiss-registration-diagnostics] [--kiss-record-scans] [--icp-evaluate] [--icp-lidar-comparison] [--locomotion] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
+            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam|--walking-slam|--glim-slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--glim-backend cpu|gpu] [--slam-start origin|offset] [--slam-evaluate] [--map-viewer] [--control-panel] [--host-ipc] [--gpu|--cpu] [--cuda-graph] [--physics-profile] [--icp-smooth-guess] [--kiss-icp] [--kiss-registration-diagnostics] [--kiss-record-scans] [--icp-evaluate] [--icp-lidar-comparison] [--locomotion] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
             exit 1 ;;
     esac
     shift
@@ -148,6 +151,14 @@ fi
 
 if [[ "$slam_option_set" == true && "$mode" != --slam && "$mode" != --walking-slam && "$mode" != --glim-slam ]]; then
     echo 'SLAM options require --slam or --walking-slam.' >&2
+    exit 1
+fi
+if [[ "$glim_backend" != cpu && "$glim_backend" != gpu ]]; then
+    echo '--glim-backend must be cpu or gpu.' >&2
+    exit 1
+fi
+if [[ "$glim_backend_set" == true && "$mode" != --glim-slam ]]; then
+    echo '--glim-backend requires --glim-slam.' >&2
     exit 1
 fi
 if [[ "$mode" == --glim-slam ]]; then
@@ -247,7 +258,7 @@ case "$mode" in
     --mapping-sweep)
         command=(ros2 launch g1_sim mapping.launch.py viewer:=true motion_mode:=kinematic_sweep) ;;
     --glim-slam)
-        command=(ros2 launch g1_sim glim_slam.launch.py viewer:=true "run_directory:=$slam_directory") ;;
+        command=(ros2 launch g1_sim glim_slam.launch.py viewer:=true "run_directory:=$slam_directory" "glim_backend:=$glim_backend") ;;
     --walking-slam)
         command=(ros2 launch g1_sim walking_slam.launch.py viewer:=true "run_directory:=$slam_directory") ;;
     --slam)
@@ -313,13 +324,17 @@ if [[ ( "$mode" == --walking-slam || "$mode" == --glim-slam || ( "$mode" == stan
     command+=(physics_backend:=cpu)
 fi
 image=autonomous-humanoid:sim
-if [[ "$mode" == --glim-slam ]]; then image=autonomous-humanoid:glim; fi
+if [[ "$mode" == --glim-slam ]]; then
+    if [[ "$glim_backend" == gpu ]]; then image=autonomous-humanoid:glim-gpu; else image=autonomous-humanoid:glim; fi
+fi
 gpu_options=()
 render_software=1
 physics_backend=cpu
+if [[ "$gpu" == true || ( "$mode" == --glim-slam && "$glim_backend" == gpu ) ]]; then
+    gpu_options+=(--gpus all -e NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics,display)
+fi
 if [[ "$gpu" == true ]]; then
-    gpu_options+=(--gpus all -e NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics,display
-                  -v g1-warp-cache:/var/cache/g1-warp)
+    gpu_options+=(-v g1-warp-cache:/var/cache/g1-warp)
     render_software=0
     physics_backend=warp_cuda
     if [[ "$mode" == standalone && "$control_panel" != true ]]; then

@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -57,6 +58,25 @@ class GlimAdapterTest(unittest.TestCase):
         self.assertTrue(load_config('config_sub_mapping_cpu.json')['sub_mapping']['enable_imu'])
         self.assertTrue(load_config('config_global_mapping_cpu.json')['global_mapping']['enable_imu'])
 
+    def test_gpu_profile_uses_cuda_odometry_and_global_registration(self):
+        global_config = json.loads((ROOT / 'src/g1_sim/glim_gpu_config/config.json').read_text())['global']
+        self.assertEqual(global_config['config_odometry'], 'config_odometry_gpu.json')
+        self.assertEqual(global_config['config_sub_mapping'], 'config_sub_mapping_gpu.json')
+        self.assertEqual(global_config['config_global_mapping'], 'config_global_mapping_gpu.json')
+        self.assertEqual(load_config('config_odometry_gpu.json')['odometry_estimation']['so_name'], 'libodometry_estimation_gpu.so')
+        self.assertEqual(load_config('config_sub_mapping_gpu.json')['sub_mapping']['registration_error_factor_type'], 'VGICP_GPU')
+        self.assertEqual(load_config('config_global_mapping_gpu.json')['global_mapping']['registration_error_factor_type'], 'VGICP_GPU')
+
+    def test_gpu_image_builds_all_cuda_components(self):
+        docker = (ROOT / 'docker/Dockerfile.glim-gpu').read_text()
+        self.assertIn('nvidia/cuda:12.6.3-devel-ubuntu24.04', docker)
+        self.assertGreaterEqual(docker.count('-DBUILD_WITH_CUDA=ON'), 2)
+        self.assertIn('BUILD_GTSAM_POINTS_GPU', docker)
+        self.assertIn('libodometry_estimation_gpu.so', docker)
+        self.assertIn('g1_glim_gpu_probe', docker)
+        self.assertIn('GLIM_CUDA_ARCHITECTURES=75', docker)
+        self.assertIn('GTSAM_DIR=/opt/glim-deps/lib/cmake/GTSAM', docker)
+
     def test_pinned_simulated_imu_mount(self):
         model = os.environ.get('G1_MODEL_PATH')
         if not model:
@@ -81,7 +101,7 @@ class GlimAdapterTest(unittest.TestCase):
             spec = importlib.util.spec_from_file_location('test_glim_launch', path)
             launch = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(launch)
-            context = {'physics_backend': 'cpu', 'run_directory': str(Path(tmp) / 'run')}
+            context = {'physics_backend': 'cpu', 'glim_backend': 'cpu', 'run_directory': str(Path(tmp) / 'run')}
             with patch('g1_sim.glim_extrinsics.validate_model_extrinsics'):
                 nodes = {n.kwargs['name']: n for n in launch._start(context) if 'name' in n.kwargs}
                 self.assertEqual(nodes['g1_glim_cloud_adapter'].kwargs['executable'], 'g1_glim_cloud_adapter')
@@ -100,6 +120,21 @@ class GlimAdapterTest(unittest.TestCase):
                     with self.assertRaisesRegex(LookupError, 'missing'):
                         launch._start({**context, 'run_directory': str(Path(tmp) / 'absent')})
                     self.assertFalse((Path(tmp) / 'absent').exists())
+                gpu_context = {**context, 'glim_backend': 'gpu', 'run_directory': str(Path(tmp) / 'gpu')}
+                with patch('os.path.isfile', return_value=False):
+                    with self.assertRaisesRegex(RuntimeError, 'GPU GLIM module not found'):
+                        launch._start(gpu_context)
+                    self.assertFalse((Path(tmp) / 'gpu').exists())
+                with patch('os.path.isfile', return_value=True), patch('subprocess.run', side_effect=subprocess.CalledProcessError(1, 'probe', stderr='no device')):
+                    with self.assertRaisesRegex(RuntimeError, 'no device'):
+                        launch._start(gpu_context)
+                    self.assertFalse((Path(tmp) / 'gpu').exists())
+                with patch('os.path.isfile', return_value=True), patch('subprocess.run', return_value=types.SimpleNamespace(stdout='G1_GLIM_CUDA_PROBE kernel=ok')) as probe:
+                    gpu_nodes = {n.kwargs['name']: n for n in launch._start(gpu_context) if 'name' in n.kwargs}
+                    gpu_params = gpu_nodes['glim_ros'].kwargs['parameters'][0]
+                    self.assertIn('glim_gpu_config', gpu_params['config_path'].args[0])
+                    self.assertIn('/usr/local/cuda/lib64', gpu_nodes['glim_ros'].kwargs['additional_env']['LD_LIBRARY_PATH'])
+                    self.assertEqual(probe.call_args.args[0], ['/usr/local/bin/g1_glim_gpu_probe'])
 
 
 if __name__ == '__main__':

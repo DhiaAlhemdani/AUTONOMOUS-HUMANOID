@@ -24,9 +24,11 @@ class GlimIntegrationTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             output_dir = os.path.join(tmp, 'run')
+            glim_backend = os.environ.get('G1_TEST_GLIM_BACKEND', 'cpu')
+            self.assertIn(glim_backend, ('cpu', 'gpu'))
             with open(os.path.join(tmp, 'launch.log'), 'w+') as log:
                 process = subprocess.Popen(['ros2', 'launch', 'g1_sim', 'glim_slam.launch.py',
-                    'viewer:=false', 'physics_backend:=cpu', 'run_directory:=' + output_dir],
+                    'viewer:=false', 'physics_backend:=cpu', 'glim_backend:=' + glim_backend, 'run_directory:=' + output_dir],
                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                 rclpy.init()
                 node = Node('g1_glim_integration_test')
@@ -59,6 +61,9 @@ class GlimIntegrationTest(unittest.TestCase):
                     log.flush()
                     log.seek(0)
                     output = log.read()[-16000:]
+                    if glim_backend == 'gpu':
+                        self.assertIn('G1_GLIM_CUDA_PROBE', output)
+                        self.assertIn('libodometry_estimation_gpu.so', output)
                     self.assertTrue(scans and scans[-1].width > 0, 'No GLIM scan\n' + output)
                     scan = scans[-1]
                     self.assertEqual(scan.header.frame_id, 'g1_tracking_link')

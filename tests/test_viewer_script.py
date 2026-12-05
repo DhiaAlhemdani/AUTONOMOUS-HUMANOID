@@ -324,3 +324,28 @@ print(json.dumps(sys.argv[1:]))
                         ('--glim-slam', '--slam-directory', '/data/a', '--slam-evaluate'),
                         ('--glim-slam', '--slam-directory', '/data/a', '--kiss-icp')]:
             self.assertNotEqual(self.run_viewer(*options).returncode, 0)
+
+    def test_glim_gpu_backend_is_independent_of_physics_backend(self):
+        # CPU physics still passes an NVIDIA GPU through for GLIM CUDA work.
+        result = self.run_viewer('--cpu', '--glim-slam', '--glim-backend', 'gpu',
+                                 '--slam-directory', '/data/gpu', '--map-viewer')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = json.loads(result.stdout)
+        for value in ('--gpus', 'autonomous-humanoid:glim-gpu', 'glim_backend:=gpu',
+                      'physics_backend:=cpu', 'LIBGL_ALWAYS_SOFTWARE=1'):
+            self.assertIn(value, args)
+        self.assertNotIn('g1-warp-cache:/var/cache/g1-warp', args)
+        result = self.run_viewer('--gpu', '--glim-slam', '--glim-backend', 'gpu',
+                                 '--slam-directory', '/data/gpu')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = json.loads(result.stdout)
+        for value in ('--gpus', 'autonomous-humanoid:glim-gpu', 'glim_backend:=gpu',
+                      'physics_backend:=warp_cuda', 'g1-warp-cache:/var/cache/g1-warp'):
+            self.assertIn(value, args)
+        result = self.run_viewer('--gpu', '--glim-slam', '--glim-backend', 'cpu',
+                                 '--slam-directory', '/data/cpu')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('autonomous-humanoid:glim', json.loads(result.stdout))
+        self.assertIn('glim_backend:=cpu', json.loads(result.stdout))
+        self.assertNotEqual(self.run_viewer('--glim-backend', 'gpu').returncode, 0)
+        self.assertNotEqual(self.run_viewer('--glim-slam', '--glim-backend', 'bad', '--slam-directory', '/data/x').returncode, 0)

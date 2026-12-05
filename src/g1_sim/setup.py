@@ -15,6 +15,9 @@ setup(
         ('share/' + package_name + '/rviz', glob('rviz/*.rviz')),
         ('share/' + package_name + '/glim_config', glob('glim_config/*.json')),
         ('share/' + package_name + '/glim_config', ['glim_config/GLIM_LICENSE.txt']),
+        ('share/' + package_name + '/glim_gpu_config',
+         [p for p in glob('glim_config/*.json') if not p.endswith('/config.json')]
+         + ['glim_gpu_config/config.json', 'glim_config/GLIM_LICENSE.txt']),
     ],
     install_requires=['setuptools'],
     zip_safe=True,

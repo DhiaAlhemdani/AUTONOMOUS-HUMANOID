@@ -11,8 +11,9 @@ The optional image `docker/Dockerfile.glim` builds upstream GTSAM 4.3a0
 (`3ad4b4c3cb28394c9597f48fa02dad361c8450e3`, including unstable),
 gtsam_points v1.2.0 (`00f9fca52b8a24abce3d7ce04f290f135a7615e6`),
 GLIM v1.2.0 (`241484f0cbc7886649d4c2566c5518f7e6fcd8d9`), and its ROS 2
-wrapper v1.2.0 (`dc567a1d17c69a6deb8e2f275d0d5c90af6990b0`). CPU-only
-GLIM, local submapping, global mapping and the ROS TF/map extension are built.
+wrapper v1.2.0 (`dc567a1d17c69a6deb8e2f275d0d5c90af6990b0`). The overlay
+is configured to build CPU GLIM, submapping, global mapping and the ROS TF/map
+extension.
 The build copies its GTSAM and gtsam_points into `/opt/glim-deps` and pins
 CMake and GLIM's runtime loader to that prefix: ROS Jazzy may also provide an
 incompatible `libgtsam.so.4`. Other simulator nodes keep their ROS library path.
@@ -22,30 +23,45 @@ experiments remain available unchanged.
 
 ## Build and run
 
-The following commands are for a Docker host with ROS GUI/X11 access. The build
-can take considerable time and disk space. `GLIM_BUILD_JOBS` defaults to one to
-limit memory use. The GLIM image is separate from the ordinary simulation
-image; rebuild both after changing simulator code. The CPU option below applies
-to simulator physics as well as the GLIM CPU stack. Use a new run directory for
-every run. Do not run another SLAM/TF authority in the same ROS domain.
+GLIM SLAM and MuJoCo physics have **independent** backend selections:
+`--glim-backend gpu` requests CUDA GLIM; `--gpu` requests Warp GPU physics.
+`--gpu` alone does not turn on GPU GLIM. The default GLIM backend remains CPU.
+`--cpu --glim-backend gpu` also works: it passes a GPU through to GLIM while
+running physics on the CPU. No GPU-to-CPU SLAM fallback is performed.
+
+The optional `docker/Dockerfile.glim-gpu` builds pinned CUDA-enabled
+`gtsam_points`, GLIM, and its ROS wrapper on top of the CPU overlay. CUDA
+Toolkit 12.6.3 comes from NVIDIA's development image. The default CUDA
+architecture is **75**, for the previously tested RTX 2060; other GPUs may need
+`--build-arg GLIM_CUDA_ARCHITECTURES=86` (or their own compute capability).
+CMake generates native code and PTX for the selected architecture; compilation
+can take considerable time and disk space. The host needs a compatible NVIDIA
+driver and NVIDIA Container Toolkit. The tag used for the CUDA image is not
+pinned by digest. Simulation only; do not use for hardware.
+
+From the repository directory on a Docker host with X11 access:
 
 ```bash
 docker --context default build --network=host -t autonomous-humanoid:sim .
 docker --context default build --network=host -f docker/Dockerfile.glim -t autonomous-humanoid:glim .
-docker/run-viewer.sh --cpu --glim-slam --slam-directory /data/glim-$(date +%Y%m%d-%H%M%S) --map-viewer --control-panel
-# In a second terminal while the viewer is running, use this only if not using the control panel:
-# docker exec -it g1-sim /glim-entrypoint.sh ros2 topic pub -r 5 /g1/cmd_vel geometry_msgs/msg/Twist '{linear: {x: 0.25}}'
-# Optional live smoke test, in the built GLIM image (can take several minutes):
-docker run --rm -e G1_TEST_GLIM=1 autonomous-humanoid:glim python3 -m unittest discover -s /workspace/tests -p test_glim_integration.py -v
+docker --context default build --network=host -f docker/Dockerfile.glim-gpu -t autonomous-humanoid:glim-gpu .
+docker/run-viewer.sh --gpu --glim-slam --glim-backend gpu --slam-directory /data/glim-gpu-$(date +%Y%m%d-%H%M%S) --map-viewer --control-panel
+# Optional GPU SLAM live smoke test with CPU simulator physics (after the viewer exits):
+docker run --rm --gpus all -e NVIDIA_DRIVER_CAPABILITIES=compute,utility -e G1_TEST_GLIM=1 -e G1_TEST_GLIM_BACKEND=gpu autonomous-humanoid:glim-gpu python3 -m unittest discover -s /workspace/tests -p test_glim_integration.py -v
 ```
 
-Allow several seconds of simulation time for IMU initialization before commanding
-motion. Use Ctrl+C and allow GLIM time to flush its results. Outputs are saved to
-`dump/` within the new directory in the persistent `g1-rtabmap` Docker volume.
-The occupancy-like reference grid in RViz is **not a measured occupancy map**;
-the GLIM global point cloud may appear only after submaps are produced. The
-control panel or continuous `/g1/cmd_vel` stream moves the simulated robot;
-the controller's command timeout is not a hardware safety feature.
+Before reserving the run directory, GPU mode requires the upstream GPU
+odometry module and executes a small CUDA kernel; it fails rather than silently
+using CPU GLIM. Look for `G1_GLIM_CUDA_PROBE ... kernel=ok` and upstream's
+`load libodometry_estimation_gpu.so` in the logs. The probe demonstrates CUDA
+availability, not accuracy or successful mapping. Allow several seconds of
+simulation time for IMU initialization before commanding motion. Use Ctrl+C and
+allow GLIM time to flush its results. Outputs are saved to `dump/` in the new
+directory within the persistent `g1-rtabmap` Docker volume. The RViz reference
+grid is **not a measured occupancy map**; the global point cloud may appear
+only after submaps are produced. The controller's command timeout is not a
+hardware safety feature. Do not run another SLAM/TF authority in the same ROS
+domain.
 
 ## Data and validation
 
@@ -60,10 +76,15 @@ output directory only. GLIM publishes `map -> odom -> g1_tracking_link`;
 the simulator supplies tracking-to-sensor TF and does not publish ground-truth
 world TF. Do not run KISS or RTAB-Map concurrently.
 
-**Status:** pinned GTSAM, gtsam_points and GLIM core were built natively in
+**Status:** the new GPU image, CUDA build, kernel probe, ROS wrapper and live
+GPU SLAM have **not** been built or run here: this workspace has no Docker,
+ROS, CUDA toolkit or NVIDIA GPU. Only configuration and selection logic have
+been checked for the GPU path.
+
+Previously, pinned GTSAM, gtsam_points and GLIM CPU core were built natively in
 this workspace. A native smoke test loaded all three CPU modules and
 preprocessed one recorded simulator scan (2,119 input and output points, all
-relative times zero). This does not run SLAM or validate accuracy. The image
+relative times zero). This does not run SLAM or validate accuracy. The CPU image
 build, ROS wrapper and live test have not been executed here because Docker
 and ROS are unavailable. The linkage guard was tested natively with a competing
 same-SONAME library; the bridge and launch contract have ROS-free tests. The
