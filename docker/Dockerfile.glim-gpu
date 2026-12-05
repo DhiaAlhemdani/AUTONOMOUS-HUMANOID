@@ -68,8 +68,9 @@ RUN cmake -S /tmp/glim-gpu-probe -B /tmp/glim-gpu-probe-build \
 
 COPY src/g1_sim/glim_config/ /workspace/install/share/g1_sim/glim_gpu_config/
 COPY src/g1_sim/glim_gpu_config/config.json /workspace/install/share/g1_sim/glim_gpu_config/config.json
-COPY src/g1_sim/launch/glim_slam.launch.py /workspace/install/share/g1_sim/launch/glim_slam.launch.py
+COPY tools/glim_diagnostics /workspace/tools/glim_diagnostics
 COPY tests/test_glim_integration.py /workspace/tests/test_glim_integration.py
+COPY src/g1_sim/launch/glim_slam.launch.py /workspace/install/share/g1_sim/launch/glim_slam.launch.py
 COPY docker/glim-gpu-entrypoint.sh /glim-gpu-entrypoint.sh
 ENTRYPOINT ["/glim-gpu-entrypoint.sh"]
 CMD ["bash"]

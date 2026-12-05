@@ -1,5 +1,7 @@
 """Opt-in live smoke test; this is not an accuracy or loop-closure test."""
 import os
+import importlib.util
+from pathlib import Path
 import signal
 import subprocess
 import tempfile
@@ -26,9 +28,18 @@ class GlimIntegrationTest(unittest.TestCase):
             output_dir = os.path.join(tmp, 'run')
             glim_backend = os.environ.get('G1_TEST_GLIM_BACKEND', 'cpu')
             self.assertIn(glim_backend, ('cpu', 'gpu'))
-            with open(os.path.join(tmp, 'launch.log'), 'w+') as log:
+            physics = os.environ.get('G1_TEST_GLIM_PHYSICS', 'cpu')
+            self.assertIn(physics, ('cpu', 'warp_cuda'))
+            cuda_graph = os.environ.get('G1_TEST_GLIM_CUDA_GRAPH', 'false')
+            self.assertIn(cuda_graph, ('true', 'false'))
+            self.assertFalse(cuda_graph == 'true' and physics != 'warp_cuda')
+            debug = os.environ.get('G1_TEST_GLIM_DEBUG', 'false')
+            self.assertIn(debug, ('true', 'false'))
+            log_path = os.path.join(tmp, 'launch.log')
+            with open(log_path, 'w') as log:
                 process = subprocess.Popen(['ros2', 'launch', 'g1_sim', 'glim_slam.launch.py',
-                    'viewer:=false', 'physics_backend:=cpu', 'glim_backend:=' + glim_backend, 'run_directory:=' + output_dir],
+                    'viewer:=false', 'physics_backend:=' + physics, 'cuda_graph:=' + cuda_graph,
+                    'glim_debug:=' + debug, 'glim_backend:=' + glim_backend, 'run_directory:=' + output_dir],
                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                 rclpy.init()
                 node = Node('g1_glim_integration_test')
@@ -58,9 +69,35 @@ class GlimIntegrationTest(unittest.TestCase):
                         tf_ok = tf.can_transform('map', 'g1_tracking_link', Time())
                         if scans and imus and odom and maps and maps[-1].width * maps[-1].height and tf_ok:
                             break
-                    log.flush()
-                    log.seek(0)
-                    output = log.read()[-16000:]
+                    # Use a separate descriptor: seeking the child stdout descriptor
+                    # would move its write offset and corrupt an in-progress trace.
+                    diagnostic_path = Path(__file__).resolve().parent.parent / 'tools/glim_diagnostics/summarize.py'
+                    size = os.path.getsize(log_path)
+                    with open(log_path, 'rb') as reader:
+                        startup = reader.read(min(size, 16000)).decode('utf-8', 'replace')
+                        reader.seek(max(0, size - 16000))
+                        tail = reader.read(min(size, 16000)).decode('utf-8', 'replace')
+                        if diagnostic_path.is_file():
+                            spec = importlib.util.spec_from_file_location('glim_diagnostic_summary', diagnostic_path)
+                            module = importlib.util.module_from_spec(spec)
+                            spec.loader.exec_module(module)
+                            summary = module.Summary()
+                            reader.seek(0)
+                            remaining = size
+                            while remaining:
+                                line = reader.readline(remaining)
+                                if not line:
+                                    break
+                                remaining -= len(line)
+                                summary.consume(line.decode('utf-8', 'replace'))
+                            detail = '\nStage summary: ' + str(summary.result())
+                        else:
+                            detail = '\nStage summary unavailable'
+                    observed = (f'\nRecent samples (max 10): scans={len(scans)}, imu={len(imus)}, odom={len(odom)}, '
+                                f'map_messages={len(maps)}, map_points={maps[-1].width * maps[-1].height if maps else 0}, '
+                                f'latest_clock_sec={clocks[-1].clock.sec if clocks else None}, tf_ok={tf_ok}')
+                    output = startup + '\n... log tail ...\n' + tail + detail + observed
+                    print(detail + observed, flush=True)
                     if glim_backend == 'gpu':
                         self.assertIn('G1_GLIM_CUDA_PROBE', output)
                         self.assertIn('libodometry_estimation_gpu.so', output)

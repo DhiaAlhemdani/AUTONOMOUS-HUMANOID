@@ -98,3 +98,55 @@ nonempty odometry/map, TF, and shutdown dump, but does not establish trajectory
 or loop-closure accuracy. The profile, CPU performance, shutdown persistence,
 map geometry and behavior during tracking loss must be checked on the target
 host; simulator truth must be used only for separate evaluation.
+
+## Diagnosing an empty global map
+
+The raw live cloud and `/glim_ros/aligned_points` are not the global map. The
+latter demonstrates that GLIM emitted an odometry frame, but does not prove
+map construction or accuracy. The pinned upstream submapper receives only
+marginalized odometry frames (the GPU profile has a five-second smoothing lag).
+After its first keyframe, it accepts a frame only if it has **more than 500**
+points and overlap with the last keyframe is below 0.6. It normally creates a
+submap at 15 keyframes. The upstream RViz extension publishes `/glim_ros/map`
+on a global submap update if a subscriber exists and its 10-second throttle
+permits it; it is not a periodic timer. A green RViz status with zero points is
+not evidence of a map. Point counts and movement alone do not tell us how many
+keyframes were accepted. These parameters have not been validated on G1.
+
+For a reproducible headless check, the existing live integration test can run
+both Warp physics and GPU GLIM, subscribe to each stage and command slow forward
+motion. This is a **test**, not proof of trajectory or loop-closure accuracy;
+it may fail or collide with scenery. It waits up to 300 wall-clock seconds for
+an actual non-empty global map and prints the stage summary on failure. No
+interactive viewer is needed. After rebuilding the GPU overlay to pick up this
+launch and test update, run:
+
+```bash
+docker --context default run --rm --gpus all \
+  -e NVIDIA_DRIVER_CAPABILITIES=compute,utility \
+  -e G1_TEST_GLIM=1 -e G1_TEST_GLIM_BACKEND=gpu \
+  -e G1_TEST_GLIM_PHYSICS=warp_cuda -e G1_TEST_GLIM_CUDA_GRAPH=true \
+  -e G1_TEST_GLIM_DEBUG=true autonomous-humanoid:glim-gpu \
+  python3 -m unittest discover -s /workspace/tests -p test_glim_integration.py -v
+```
+
+`G1_TEST_GLIM_DEBUG=true` enables upstream GLIM's **very verbose trace logging**,
+including a non-rotating `/tmp/glim_log.log`. It affects performance and disk
+usage; use only in short disposable diagnostic containers. The summary counts
+preprocessing, submap input, keyframe and global insertion log events. It is
+based on pinned upstream log strings, and an incomplete log cannot prove an
+absent stage; submap creation can also be forced during shutdown. A publication
+attempt is not proof that RViz received nonempty map data. The live test's
+separate map subscription checks the latter.
+
+For a short interactive capture, add `--glim-debug` to the viewer command,
+then **while the container is running**, summarize its logs from another
+terminal:
+
+```bash
+docker --context default logs g1-sim 2>&1 | python3 tools/glim_diagnostics/summarize.py
+```
+
+Stop the diagnostic viewer promptly with Ctrl+C to limit trace logs. The
+summary reports only what was present in that capture. Do not rely on changing
+`debug` with `ros2 param set` during a run: upstream reads it on startup.

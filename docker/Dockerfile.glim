@@ -90,6 +90,8 @@ RUN python3 -c 'import struct; f=open("/tmp/glim-scan.bin", "wb"); [f.write(stru
 
 # Keep the overlay launch in sync even when the existing simulation base image
 # was built before a launch-only update. This preserves cached dependency layers.
+COPY tools/glim_diagnostics /workspace/tools/glim_diagnostics
+COPY tests/test_glim_integration.py /workspace/tests/test_glim_integration.py
 COPY src/g1_sim/launch/glim_slam.launch.py /workspace/install/share/g1_sim/launch/glim_slam.launch.py
 COPY docker/glim-entrypoint.sh /glim-entrypoint.sh
 ENTRYPOINT ["/glim-entrypoint.sh"]

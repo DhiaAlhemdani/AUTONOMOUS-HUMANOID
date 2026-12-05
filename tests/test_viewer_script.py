@@ -352,6 +352,11 @@ print(json.dumps(sys.argv[1:]))
         self.assertEqual(graph.returncode, 0, graph.stderr)
         self.assertIn('cuda_graph:=true', json.loads(graph.stdout))
         self.assertIn('glim_backend:=gpu', json.loads(graph.stdout))
+        debug = self.run_viewer('--gpu', '--glim-slam', '--glim-backend', 'gpu',
+                                '--slam-directory', '/data/gpu-debug', '--glim-debug')
+        self.assertEqual(debug.returncode, 0, debug.stderr)
+        self.assertIn('glim_debug:=true', json.loads(debug.stdout))
+        self.assertNotEqual(self.run_viewer('--glim-debug').returncode, 0)
         self.assertNotEqual(self.run_viewer('--cpu', '--glim-slam', '--glim-backend', 'gpu',
                                             '--slam-directory', '/data/no-graph', '--cuda-graph').returncode, 0)
         self.assertNotEqual(self.run_viewer('--glim-backend', 'gpu').returncode, 0)

@@ -67,6 +67,7 @@ def _start(context):
              additional_env={'LD_LIBRARY_PATH': glim_lib_path},
              sigterm_timeout='60', sigkill_timeout='10',
              parameters=[{'use_sim_time': True,
+                          'debug': ParameterValue(LaunchConfiguration('glim_debug'), value_type=bool),
                           'config_path': PathJoinSubstitution([FindPackageShare('g1_sim'), 'glim_gpu_config' if glim_backend == 'gpu' else 'glim_config']),
                           'dump_path': os.path.join(directory, 'dump')}])
     return [
@@ -91,6 +92,7 @@ def generate_launch_description():
         DeclareLaunchArgument('physics_backend', default_value=os.environ.get('G1_PHYSICS_BACKEND', 'cpu'),
                               choices=['cpu', 'warp_cuda']),
         DeclareLaunchArgument('cuda_graph', default_value='false', choices=['true', 'false']),
+        DeclareLaunchArgument('glim_debug', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('glim_backend', default_value='cpu', choices=['cpu', 'gpu']),
         DeclareLaunchArgument('viewer', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('map_viewer', default_value='false', choices=['true', 'false']),
