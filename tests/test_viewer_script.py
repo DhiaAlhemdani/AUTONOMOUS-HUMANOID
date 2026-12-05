@@ -347,5 +347,12 @@ print(json.dumps(sys.argv[1:]))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('autonomous-humanoid:glim', json.loads(result.stdout))
         self.assertIn('glim_backend:=cpu', json.loads(result.stdout))
+        graph = self.run_viewer('--gpu', '--glim-slam', '--glim-backend', 'gpu',
+                                '--slam-directory', '/data/gpu-graph', '--cuda-graph')
+        self.assertEqual(graph.returncode, 0, graph.stderr)
+        self.assertIn('cuda_graph:=true', json.loads(graph.stdout))
+        self.assertIn('glim_backend:=gpu', json.loads(graph.stdout))
+        self.assertNotEqual(self.run_viewer('--cpu', '--glim-slam', '--glim-backend', 'gpu',
+                                            '--slam-directory', '/data/no-graph', '--cuda-graph').returncode, 0)
         self.assertNotEqual(self.run_viewer('--glim-backend', 'gpu').returncode, 0)
         self.assertNotEqual(self.run_viewer('--glim-slam', '--glim-backend', 'bad', '--slam-directory', '/data/x').returncode, 0)

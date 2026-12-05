@@ -28,6 +28,9 @@ GLIM SLAM and MuJoCo physics have **independent** backend selections:
 `--gpu` alone does not turn on GPU GLIM. The default GLIM backend remains CPU.
 `--cpu --glim-backend gpu` also works: it passes a GPU through to GLIM while
 running physics on the CPU. No GPU-to-CPU SLAM fallback is performed.
+The optional `--cuda-graph` flag enables graph replay for **Warp physics only**;
+it requires `--gpu`, is experimental with GLIM, and does not change the SLAM
+backend or fix an empty map. Failed capture does not silently fall back.
 
 The optional `docker/Dockerfile.glim-gpu` builds pinned CUDA-enabled
 `gtsam_points`, GLIM, and its ROS wrapper on top of the CPU overlay. CUDA

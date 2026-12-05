@@ -101,7 +101,7 @@ class GlimAdapterTest(unittest.TestCase):
             spec = importlib.util.spec_from_file_location('test_glim_launch', path)
             launch = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(launch)
-            context = {'physics_backend': 'cpu', 'glim_backend': 'cpu', 'run_directory': str(Path(tmp) / 'run')}
+            context = {'physics_backend': 'cpu', 'cuda_graph': 'false', 'glim_backend': 'cpu', 'run_directory': str(Path(tmp) / 'run')}
             with patch('g1_sim.glim_extrinsics.validate_model_extrinsics'):
                 nodes = {n.kwargs['name']: n for n in launch._start(context) if 'name' in n.kwargs}
                 self.assertEqual(nodes['g1_glim_cloud_adapter'].kwargs['executable'], 'g1_glim_cloud_adapter')
@@ -112,6 +112,8 @@ class GlimAdapterTest(unittest.TestCase):
                 self.assertEqual(nodes['glim_ros'].kwargs['parameters'][0]['dump_path'], str(Path(tmp) / 'run/dump'))
                 sim = nodes['g1_sim'].kwargs['parameters'][0]
                 self.assertEqual(sim['fusion_odometry'], 'external')
+                self.assertEqual(sim['cuda_graph'].args[0].args[0], 'cuda_graph')
+                self.assertIs(sim['cuda_graph'].kwargs['value_type'], bool)
                 self.assertFalse(sim['enable_rgbd'])
                 self.assertTrue(sim['enable_sensors'])
                 with self.assertRaises(FileExistsError):
@@ -120,6 +122,15 @@ class GlimAdapterTest(unittest.TestCase):
                     with self.assertRaisesRegex(LookupError, 'missing'):
                         launch._start({**context, 'run_directory': str(Path(tmp) / 'absent')})
                     self.assertFalse((Path(tmp) / 'absent').exists())
+                bad_graph = {**context, 'cuda_graph': 'true', 'run_directory': str(Path(tmp) / 'bad-graph')}
+                with self.assertRaisesRegex(ValueError, 'requires warp_cuda'):
+                    launch._start(bad_graph)
+                self.assertFalse((Path(tmp) / 'bad-graph').exists())
+                graph_context = {**context, 'cuda_graph': 'true', 'physics_backend': 'warp_cuda',
+                                 'run_directory': str(Path(tmp) / 'graph')}
+                graph_nodes = {n.kwargs['name']: n for n in launch._start(graph_context) if 'name' in n.kwargs}
+                self.assertEqual(graph_nodes['g1_sim'].kwargs['parameters'][0]['physics_backend'], 'warp_cuda')
+                self.assertEqual(graph_nodes['g1_sim'].kwargs['parameters'][0]['cuda_graph'].args[0].perform(graph_context), 'true')
                 gpu_context = {**context, 'glim_backend': 'gpu', 'run_directory': str(Path(tmp) / 'gpu')}
                 with patch('os.path.isfile', return_value=False):
                     with self.assertRaisesRegex(RuntimeError, 'GPU GLIM module not found'):
@@ -135,6 +146,11 @@ class GlimAdapterTest(unittest.TestCase):
                     self.assertIn('glim_gpu_config', gpu_params['config_path'].args[0])
                     self.assertIn('/usr/local/cuda/lib64', gpu_nodes['glim_ros'].kwargs['additional_env']['LD_LIBRARY_PATH'])
                     self.assertEqual(probe.call_args.args[0], ['/usr/local/bin/g1_glim_gpu_probe'])
+                    combined_context = {**gpu_context, 'cuda_graph': 'true', 'physics_backend': 'warp_cuda',
+                                        'run_directory': str(Path(tmp) / 'gpu-graph')}
+                    combined = {n.kwargs['name']: n for n in launch._start(combined_context) if 'name' in n.kwargs}
+                    self.assertEqual(combined['g1_sim'].kwargs['parameters'][0]['cuda_graph'].args[0].perform(combined_context), 'true')
+                    self.assertIn('glim_gpu_config', combined['glim_ros'].kwargs['parameters'][0]['config_path'].args[0])
 
 
 if __name__ == '__main__':

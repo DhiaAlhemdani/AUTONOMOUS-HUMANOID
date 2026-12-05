@@ -23,6 +23,11 @@ def _start(context):
     backend = LaunchConfiguration('physics_backend').perform(context)
     if backend not in ('cpu', 'warp_cuda'):
         raise ValueError('Invalid simulator physics backend')
+    cuda_graph = LaunchConfiguration('cuda_graph').perform(context)
+    if cuda_graph not in ('true', 'false'):
+        raise ValueError('Invalid CUDA graph selection')
+    if cuda_graph == 'true' and backend != 'warp_cuda':
+        raise ValueError('CUDA graph mode requires warp_cuda physics')
     glim_backend = LaunchConfiguration('glim_backend').perform(context)
     if glim_backend not in ('cpu', 'gpu'):
         raise ValueError('Invalid GLIM backend')
@@ -48,6 +53,7 @@ def _start(context):
              parameters=[{'enable_sensors': True, 'enable_rgbd': False, 'enable_multi_lidar': True,
                           'sensor_fusion': True, 'fusion_odometry': 'external',
                           'motion_mode': 'physics', 'locomotion': True, 'physics_backend': backend,
+                          'cuda_graph': ParameterValue(LaunchConfiguration('cuda_graph'), value_type=bool),
                           'slam_landmarks': True,
                           'viewer': ParameterValue(LaunchConfiguration('viewer'), value_type=bool),
                           'publish_robot_visuals': ParameterValue(LaunchConfiguration('map_viewer'), value_type=bool)}])
@@ -84,6 +90,7 @@ def generate_launch_description():
         DeclareLaunchArgument('run_directory', description='New absolute output directory'),
         DeclareLaunchArgument('physics_backend', default_value=os.environ.get('G1_PHYSICS_BACKEND', 'cpu'),
                               choices=['cpu', 'warp_cuda']),
+        DeclareLaunchArgument('cuda_graph', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('glim_backend', default_value='cpu', choices=['cpu', 'gpu']),
         DeclareLaunchArgument('viewer', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('map_viewer', default_value='false', choices=['true', 'false']),
