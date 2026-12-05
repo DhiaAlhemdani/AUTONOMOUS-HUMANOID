@@ -61,8 +61,11 @@ using CPU GLIM. Look for `G1_GLIM_CUDA_PROBE ... kernel=ok` and upstream's
 `load libodometry_estimation_gpu.so` in the logs. The probe demonstrates CUDA
 availability, not accuracy or successful mapping. Allow several seconds of
 simulation time for IMU initialization before commanding motion. Use Ctrl+C and
-allow GLIM time to flush its results. Outputs are saved to `dump/` in the new
-directory within the persistent `g1-rtabmap` Docker volume. The RViz reference
+allow GLIM time to flush its results. The intended output is `dump/` in the new
+directory within the persistent `g1-rtabmap` Docker volume. **Persistence has
+not yet been verified**: a target-host smoke test produced a map but did not
+create the expected dump. Check the directory and shutdown logs before relying
+on saved output. The RViz reference
 grid is **not a measured occupancy map**; the global point cloud may appear
 only after submaps are produced. The controller's command timeout is not a
 hardware safety feature. Do not run another SLAM/TF authority in the same ROS
@@ -81,10 +84,11 @@ output directory only. GLIM publishes `map -> odom -> g1_tracking_link`;
 the simulator supplies tracking-to-sensor TF and does not publish ground-truth
 world TF. Do not run KISS or RTAB-Map concurrently.
 
-**Status:** the new GPU image, CUDA build, kernel probe, ROS wrapper and live
-GPU SLAM have **not** been built or run here: this workspace has no Docker,
-ROS, CUDA toolkit or NVIDIA GPU. Only configuration and selection logic have
-been checked for the GPU path.
+**Status:** a target-host GPU test loaded CUDA odometry, formed a submap and
+received a 4,114-point `/glim_ros/map`. The test did not find a shutdown dump,
+so persistence remains unresolved. This workspace has no Docker, ROS, CUDA
+toolkit or NVIDIA GPU; the GPU path cannot be run here. A single map message
+does not validate its geometry, trajectory accuracy or loop closure.
 
 Previously, pinned GTSAM, gtsam_points and GLIM CPU core were built natively in
 this workspace. A native smoke test loaded all three CPU modules and
@@ -136,7 +140,9 @@ both Warp physics and GPU GLIM, subscribe to each stage and command forward moti
 measures simulated ground-truth and GLIM odometry displacement separately for
 diagnostics; no truth is supplied to SLAM. This is a **test**, not proof of trajectory or loop-closure accuracy;
 it may fail or collide with scenery. It waits up to 300 wall-clock seconds for
-an actual non-empty global map and prints the stage summary on failure. No
+an actual non-empty global map and prints the stage summary. It then sends one
+SIGINT to noninteractive ROS launch (which forwards it to the nodes), prints
+shutdown diagnostics, and requires a serialized graph and first submap. No
 interactive viewer is needed. After rebuilding the GPU overlay to pick up this
 launch and test update, run:
 

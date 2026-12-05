@@ -125,18 +125,23 @@ class LiveTestStartupContract(unittest.TestCase):
             output = next(arg.split(':=', 1)[1] for arg in command if arg.startswith('run_directory:='))
             dump = Path(output) / 'dump'
             dump.mkdir(parents=True)
-            (dump / 'fixture').write_text('fake data')
+            for name in ('graph.bin', 'values.bin', 'graph.txt'):
+                (dump / name).write_text('fake data')
+            (dump / '000000').mkdir()
             return process
         test = live.GlimIntegrationTest('test_live_cloud_imu_odometry_tf_map_and_dump')
         with patch.dict(sys.modules, modules), patch.dict('os.environ', {'G1_TEST_GLIM_BACKEND': 'cpu', 'G1_TEST_GLIM_PHYSICS': 'cpu',
                                        'G1_TEST_GLIM_CUDA_GRAPH': 'false', 'G1_TEST_GLIM_DEBUG': 'false'}), \
-             patch.object(live.subprocess, 'Popen', side_effect=launch), \
+             patch.object(live.subprocess, 'Popen', side_effect=launch) as popen, \
              patch.object(live.os, 'killpg') as kill, redirect_stdout(io.StringIO()):
             test.test_live_cloud_imu_odometry_tf_map_and_dump()
+        self.assertEqual(popen.call_args.kwargs['stdin'], live.subprocess.DEVNULL)
+        self.assertTrue(popen.call_args.kwargs['start_new_session'])
         self.assertEqual(len(callbacks), 6)
         sent = [call.args[0].linear.x for call in node.create_publisher.return_value.publish.call_args_list]
         self.assertEqual(sent, [0.4, 0.0])
-        kill.assert_called_once_with(12345, signal.SIGINT)
+        kill.assert_not_called()
+        process.send_signal.assert_called_once_with(signal.SIGINT)
         process.wait.assert_called_once_with(timeout=90)
         rclpy.shutdown.assert_called_once()
 
@@ -154,7 +159,8 @@ class LiveTestStartupContract(unittest.TestCase):
                 test.test_live_cloud_imu_odometry_tf_map_and_dump()
         node.destroy_node.assert_called_once()
         rclpy.shutdown.assert_called_once()
-        kill.assert_called_once_with(12345, signal.SIGINT)
+        kill.assert_not_called()
+        process.send_signal.assert_called_once_with(signal.SIGINT)
         process.wait.assert_called_once_with(timeout=90)
 
 

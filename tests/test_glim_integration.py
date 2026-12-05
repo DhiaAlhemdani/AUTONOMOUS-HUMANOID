@@ -38,6 +38,45 @@ class MotionStats:
         self.max_distance_m = max(self.max_distance_m, math.dist(self.first, xyz))
 
 
+def stop_launch(process, timeout=90):
+    """Signal noninteractive ROS launch once; it forwards SIGINT to its children."""
+    if process.poll() is None:
+        try:
+            process.send_signal(signal.SIGINT)
+        except ProcessLookupError:
+            pass  # Parent exited between poll and signal.
+    try:
+        return process.wait(timeout=timeout), False
+    except subprocess.TimeoutExpired:
+        # Last resort for a hung launch and descendants started in its new session.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        return process.wait(), True
+
+
+def shutdown_report(log_path, start_offset, returncode, forced):
+    """Capture shutdown diagnostics separately from pre-shutdown trace output."""
+    from collections import deque
+    selected = deque(maxlen=80)
+    tail = deque(maxlen=40)
+    with open(log_path, 'rb') as stream:
+        stream.seek(start_offset)
+        for raw in stream:
+            line = raw.decode('utf-8', 'replace').rstrip()
+            tail.append(line[-2000:])
+            lower = line.lower()
+            if any(term in lower for term in (
+                'waiting for', 'saving', 'saved', 'dump', 'error', 'critical',
+                'warning', '[warn]', 'process has died', 'process has finished',
+                'escalating', 'sigint', 'sigterm', 'sigkill', 'exception', 'traceback')):
+                selected.append(line[-2000:])
+    return (f'Launch exit code: {returncode}; forced process-group kill: {forced}\n'
+            + ('\n'.join(selected) if selected else '(No matching shutdown log messages)')
+            + '\nShutdown log tail:\n' + ('\n'.join(tail) if tail else '(empty)'))
+
+
 @unittest.skipUnless(os.environ.get('G1_TEST_GLIM') == '1', 'Needs the GLIM overlay, ROS and simulator')
 class GlimIntegrationTest(unittest.TestCase):
     def test_live_cloud_imu_odometry_tf_map_and_dump(self):
@@ -69,7 +108,7 @@ class GlimIntegrationTest(unittest.TestCase):
                 process = subprocess.Popen(['ros2', 'launch', 'g1_sim', 'glim_slam.launch.py',
                     'viewer:=false', 'physics_backend:=' + physics, 'cuda_graph:=' + cuda_graph,
                     'glim_debug:=' + debug, 'glim_backend:=' + glim_backend, 'run_directory:=' + output_dir],
-                    stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                    stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
                 node = velocity = listener = None
                 initialized = False
                 try:
@@ -167,15 +206,20 @@ class GlimIntegrationTest(unittest.TestCase):
                         if initialized:
                             rclpy.shutdown()
                     finally:
-                        # Also reap the child when ROS initialization or subscription setup fails.
-                        if process.poll() is None:
-                            os.killpg(process.pid, signal.SIGINT)
-                        try:
-                            process.wait(timeout=90)
-                        except subprocess.TimeoutExpired:
-                            os.killpg(process.pid, signal.SIGKILL)
-                            process.wait()
-                            self.fail('GLIM did not shut down and save within 90 seconds')
+                        # stdin=DEVNULL makes ros2 launch noninteractive, so it
+                        # forwards our single parent-only SIGINT to its children.
+                        # Group SIGINT would signal those children twice.
+                        shutdown_offset = os.path.getsize(log_path)
+                        returncode, forced = stop_launch(process)
+                        shutdown_detail = shutdown_report(log_path, shutdown_offset, returncode, forced)
+                        print('\nShutdown diagnostics:\n' + shutdown_detail, flush=True)
+                        if forced:
+                            self.fail('GLIM did not shut down within 90 seconds\n' + shutdown_detail)
                 self.assertTrue(os.path.isdir(os.path.join(output_dir, 'dump')),
-                                'GLIM did not save a dump')
-                self.assertTrue(os.listdir(os.path.join(output_dir, 'dump')), 'GLIM dump is empty')
+                                'GLIM did not save a dump\n' + shutdown_detail)
+                dump = Path(output_dir) / 'dump'
+                for name in ('graph.bin', 'values.bin', 'graph.txt'):
+                    self.assertTrue((dump / name).is_file() and (dump / name).stat().st_size > 0,
+                                    f'Missing or empty GLIM {name}\n' + shutdown_detail)
+                self.assertTrue((dump / '000000').is_dir(),
+                                'Missing first GLIM submap directory\n' + shutdown_detail)
