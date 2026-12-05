@@ -65,6 +65,11 @@ class GlimAdapterTest(unittest.TestCase):
         self.assertEqual(global_config['config_global_mapping'], 'config_global_mapping_gpu.json')
         self.assertEqual(load_config('config_odometry_gpu.json')['odometry_estimation']['so_name'], 'libodometry_estimation_gpu.so')
         self.assertEqual(load_config('config_sub_mapping_gpu.json')['sub_mapping']['registration_error_factor_type'], 'VGICP_GPU')
+        submap = load_config('config_sub_mapping_gpu.json')['sub_mapping']
+        self.assertEqual(submap['keyframe_update_strategy'], 'DISPLACEMENT')
+        self.assertEqual(submap['max_num_keyframes'], 3)
+        self.assertEqual(submap['keyframe_update_interval_trans'], 0.15)
+        self.assertEqual(submap['keyframe_update_interval_rot'], 0.25)
         self.assertEqual(load_config('config_global_mapping_gpu.json')['global_mapping']['registration_error_factor_type'], 'VGICP_GPU')
 
     def test_gpu_image_builds_all_cuda_components(self):

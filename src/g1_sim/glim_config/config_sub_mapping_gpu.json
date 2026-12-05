@@ -32,12 +32,14 @@
     // General settings
     "enable_imu": true,
     "enable_optimization": false,
+    // Experimental small-scene GPU profile: short displacement-based submaps.
+    // This can increase global optimization cost and amplify odometry drift.
     // Keyframe update strategy
-    "max_num_keyframes": 15,
-    "keyframe_update_strategy": "OVERLAP",
+    "max_num_keyframes": 3,
+    "keyframe_update_strategy": "DISPLACEMENT",
     "keyframe_update_min_points": 500,
-    "keyframe_update_interval_rot": 3.14,
-    "keyframe_update_interval_trans": 1.0,
+    "keyframe_update_interval_rot": 0.25,
+    "keyframe_update_interval_trans": 0.15,
     "max_keyframe_overlap": 0.6,
     // Relative pose factors
     "create_between_factors": false,

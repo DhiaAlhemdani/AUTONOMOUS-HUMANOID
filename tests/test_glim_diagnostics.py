@@ -1,6 +1,7 @@
 """Regression tests for interpreting the pinned upstream GLIM trace strings."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -62,6 +63,22 @@ class GlimSummaryTest(unittest.TestCase):
         self.assertIn('no submap creation', s.result()['interpretation'])
         s.consume('[glim_rosnode-3] [submap] [debug] create_submap')
         self.assertIn('no global insertion', s.result()['interpretation'])
+
+
+class NativeMotionProbeTest(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get('G1_MODEL_PATH'), 'Set G1_MODEL_PATH to pinned Menagerie scene')
+    def test_overlap_proxy_and_commanded_motion_on_pinned_cpu_scene(self):
+        path = PATH.with_name('motion_probe.py')
+        spec = importlib.util.spec_from_file_location('glim_motion_probe', path)
+        probe = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(probe)
+        slow = probe.run(os.environ['G1_MODEL_PATH'], 0.25)
+        forward = probe.run(os.environ['G1_MODEL_PATH'], 0.4)
+        self.assertLess(slow['max_base_displacement_m'], 0.8)
+        self.assertGreater(forward['max_base_displacement_m'], 1.0)
+        self.assertLess(len(slow['approx_overlap_keyframe_times_s']), 15)
+        self.assertLess(len(forward['approx_overlap_keyframe_times_s']), 15)
+        self.assertGreaterEqual(len(slow['truth_displacement_keyframe_times_s']), 3)
 
 
 if __name__ == '__main__':

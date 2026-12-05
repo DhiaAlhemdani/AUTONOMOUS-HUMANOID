@@ -30,7 +30,7 @@ def fake_ros(node):
     for name in ('geometry_msgs', 'nav_msgs', 'sensor_msgs', 'rosgraph_msgs'):
         module(name)
     msg = type('Message', (), {})
-    module('geometry_msgs.msg', Twist=msg)
+    module('geometry_msgs.msg', Twist=msg, PoseStamped=msg)
     module('nav_msgs.msg', Odometry=msg)
     module('sensor_msgs.msg', Imu=msg, PointCloud2=msg)
     module('rosgraph_msgs.msg', Clock=msg)
@@ -52,6 +52,16 @@ class LiveTestStartupContract(unittest.TestCase):
         callback(3)
         self.assertEqual(list(values), [2, 3])
 
+    def test_motion_stats_ignore_nonfinite_and_measure_displacement(self):
+        motion = live.MotionStats()
+        motion.update(types.SimpleNamespace(x=float('nan'), y=0, z=0))
+        self.assertEqual(motion.count, 0)
+        motion.update(types.SimpleNamespace(x=1, y=2, z=3))
+        motion.update(types.SimpleNamespace(x=1.3, y=2.4, z=3))
+        self.assertEqual(motion.count, 2)
+        self.assertAlmostEqual(motion.max_distance_m, 0.5)
+        self.assertEqual(motion.min_z, 3)
+
     def test_all_real_subscription_setup_callbacks_pass_signature_validation(self):
         node = MagicMock()
         topics = []
@@ -68,7 +78,8 @@ class LiveTestStartupContract(unittest.TestCase):
              patch.object(live.subprocess, 'Popen', return_value=process), redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(AssertionError, 'No GLIM scan'):
                 test.test_live_cloud_imu_odometry_tf_map_and_dump()
-        self.assertEqual(topics, ['/clock', '/g1/glim/points', '/g1/imu', '/glim_ros/odom', '/glim_ros/map'])
+        self.assertEqual(topics, ['/clock', '/g1/glim/points', '/g1/imu', '/glim_ros/odom',
+                                  '/g1/ground_truth/tracking_pose', '/glim_ros/map'])
         node.destroy_node.assert_called_once()
         rclpy.shutdown.assert_called_once()
         process.wait.assert_called_once_with(timeout=90)
@@ -91,7 +102,10 @@ class LiveTestStartupContract(unittest.TestCase):
         tf = MagicMock()
         tf.can_transform.return_value = True
         modules['tf2_ros'].Buffer = lambda: tf
+        spin_count = 0
         def spin(*_args, **_kwargs):
+            nonlocal spin_count
+            spin_count += 1
             fields = [types.SimpleNamespace(name=n, offset=i * 4) for i, n in enumerate(('x', 'y', 'z', 'time'))]
             scan = types.SimpleNamespace(width=1, point_step=16, data=bytes(16), fields=fields,
                                          header=types.SimpleNamespace(frame_id='g1_tracking_link'))
@@ -99,8 +113,13 @@ class LiveTestStartupContract(unittest.TestCase):
             callbacks['/clock'](types.SimpleNamespace(clock=types.SimpleNamespace(sec=6)))
             callbacks['/g1/glim/points'](scan)
             callbacks['/g1/imu'](object())
-            callbacks['/glim_ros/odom'](object())
-            callbacks['/glim_ros/map'](point_map)
+            position0 = types.SimpleNamespace(x=0., y=0., z=1.)
+            position1 = types.SimpleNamespace(x=.4, y=0., z=1.)
+            position = position0 if spin_count == 1 else position1
+            callbacks['/glim_ros/odom'](types.SimpleNamespace(pose=types.SimpleNamespace(pose=types.SimpleNamespace(position=position))))
+            callbacks['/g1/ground_truth/tracking_pose'](types.SimpleNamespace(pose=types.SimpleNamespace(position=position)))
+            if spin_count > 1:
+                callbacks['/glim_ros/map'](point_map)
         rclpy.spin_once.side_effect = spin
         def launch(command, **_kwargs):
             output = next(arg.split(':=', 1)[1] for arg in command if arg.startswith('run_directory:='))
@@ -114,7 +133,9 @@ class LiveTestStartupContract(unittest.TestCase):
              patch.object(live.subprocess, 'Popen', side_effect=launch), \
              patch.object(live.os, 'killpg') as kill, redirect_stdout(io.StringIO()):
             test.test_live_cloud_imu_odometry_tf_map_and_dump()
-        self.assertEqual(len(callbacks), 5)
+        self.assertEqual(len(callbacks), 6)
+        sent = [call.args[0].linear.x for call in node.create_publisher.return_value.publish.call_args_list]
+        self.assertEqual(sent, [0.4, 0.0])
         kill.assert_called_once_with(12345, signal.SIGINT)
         process.wait.assert_called_once_with(timeout=90)
         rclpy.shutdown.assert_called_once()

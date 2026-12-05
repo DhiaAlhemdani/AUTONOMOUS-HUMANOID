@@ -105,17 +105,36 @@ The raw live cloud and `/glim_ros/aligned_points` are not the global map. The
 latter demonstrates that GLIM emitted an odometry frame, but does not prove
 map construction or accuracy. The pinned upstream submapper receives only
 marginalized odometry frames (the GPU profile has a five-second smoothing lag).
-After its first keyframe, it accepts a frame only if it has **more than 500**
-points and overlap with the last keyframe is below 0.6. It normally creates a
-submap at 15 keyframes. The upstream RViz extension publishes `/glim_ros/map`
-on a global submap update if a subscriber exists and its 10-second throttle
-permits it; it is not a periodic timer. A green RViz status with zero points is
-not evidence of a map. Point counts and movement alone do not tell us how many
-keyframes were accepted. These parameters have not been validated on G1.
+The earlier GPU profile required overlap below 0.6 and 15 keyframes. On the
+RTX 2060 run, 917 submap input frames yielded only one keyframe, so no submap
+was created. The GPU profile now uses a smaller **three-keyframe** submap with
+estimated displacement thresholds of 0.15 m or 0.25 rad; after the first
+keyframe, a frame must also contain **more than 500** points. This is an
+experimental scene-specific setting: it can produce many small submaps, costs
+more global optimization, and may react to odometry drift. It is not validated
+for accuracy. The CPU GLIM profile retains the original 15-keyframe overlap
+strategy. The upstream RViz extension publishes `/glim_ros/map` on a global
+submap update if a subscriber exists and its 10-second throttle permits it; it
+is not a periodic timer. A green RViz status with zero points is not evidence
+of a map. A stationary robot still may not produce a completed submap.
+
+A ROS-free CPU diagnostic using the pinned Menagerie model found that a 0.25
+m/s forward command moved the robot only 0.52 m in 20 simulated seconds; a
+0.4 m/s command reached 3.80 m. An approximate occupied-voxel overlap probe
+using simulator truth saw respectively one and two accepted overlap keyframes,
+not enough for the original 15-frame submap. The diagnostic is not GLIM and
+cannot predict the GPU result or establish SLAM quality; ground truth was used
+only for offline analysis, never as a SLAM input. Reproduce with the pinned
+model and the repository Python dependencies:
+
+```bash
+PYTHONPATH=src/g1_sim python3 tools/glim_diagnostics/motion_probe.py /path/to/unitree_g1/scene.xml
+```
 
 For a reproducible headless check, the existing live integration test can run
-both Warp physics and GPU GLIM, subscribe to each stage and command slow forward
-motion. This is a **test**, not proof of trajectory or loop-closure accuracy;
+both Warp physics and GPU GLIM, subscribe to each stage and command forward motion at 0.4 m/s. It also
+measures simulated ground-truth and GLIM odometry displacement separately for
+diagnostics; no truth is supplied to SLAM. This is a **test**, not proof of trajectory or loop-closure accuracy;
 it may fail or collide with scenery. It waits up to 300 wall-clock seconds for
 an actual non-empty global map and prints the stage summary on failure. No
 interactive viewer is needed. After rebuilding the GPU overlay to pick up this
