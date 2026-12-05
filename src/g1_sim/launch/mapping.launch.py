@@ -27,6 +27,9 @@ def _start_nodes(context):
     fusion = LaunchConfiguration('sensor_fusion').perform(context).lower() in ('true', '1')
     fusion_odometry = LaunchConfiguration('fusion_odometry').perform(context)
     kiss_diagnostics = LaunchConfiguration('kiss_registration_diagnostics').perform(context).lower() in ('true', '1')
+    kiss_record = LaunchConfiguration('kiss_record_scans').perform(context).lower() in ('true', '1')
+    if kiss_record and fusion_odometry != 'kiss':
+        raise ValueError('KISS scan recording requires KISS-ICP')
     slam_mode = LaunchConfiguration('slam_mode').perform(context)
     slam_directory = LaunchConfiguration('slam_directory').perform(context)
     slam_start = LaunchConfiguration('slam_start').perform(context)
@@ -279,6 +282,9 @@ def _start_nodes(context):
     eval_command = ['ros2', 'run', 'g1_sim', 'g1_evaluate_fusion']
     if ablation:
         eval_command += ['--ablation', '--require-startup-ready', '--timeout', '600']
+    kiss_recorder = ([ExecuteProcess(cmd=['ros2', 'run', 'g1_sim', 'g1_record_kiss', '--output',
+                                         str(Path(slam_directory) / 'kiss-scans.sqlite')],
+                                     name='g1_kiss_recorder', output='screen')] if kiss_record else [])
     recorder = ([ExecuteProcess(cmd=['ros2', 'run', 'g1_sim', 'g1_record_fusion', '--output', recording_path],
                                 name='g1_fusion_recorder', output='screen')] if recording_path else [])
     evaluator = ([ExecuteProcess(cmd=eval_command,
@@ -288,6 +294,9 @@ def _start_nodes(context):
         *evaluator,
         *slam_evaluator,
         *recorder,
+        *kiss_recorder,
+        *[RegisterEventHandler(OnProcessExit(target_action=node,
+            on_exit=[EmitEvent(event=Shutdown(reason="KISS recording stopped"))])) for node in kiss_recorder],
         simulator,
         *fusion_nodes,
         *slam_monitor,
@@ -344,6 +353,7 @@ def generate_launch_description():
         DeclareLaunchArgument('slam_directory', default_value='', description='New absolute directory for this SLAM run'),
         DeclareLaunchArgument('localization_map', default_value='', description='Closed RTAB-Map database to copy for localization'),
         DeclareLaunchArgument('kiss_registration_diagnostics', default_value='false', choices=['true', 'false']),
+        DeclareLaunchArgument('kiss_record_scans', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('fusion_odometry', default_value='fused', choices=['fused', 'icp', 'kiss'],
                               description='Experimental IMU EKF or geometry-only ICP odometry'),
         DeclareLaunchArgument('sensor_fusion', default_value='false', choices=['true', 'false'],

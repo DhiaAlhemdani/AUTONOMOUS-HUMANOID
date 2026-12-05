@@ -174,6 +174,15 @@ print(json.dumps(sys.argv[1:]))
                      ('--walking-slam', '--slam-directory', '/data/kiss', '--kiss-icp', '--icp-lidar-comparison')]:
             self.assertNotEqual(self.run_viewer(*opts).returncode, 0)
 
+    def test_kiss_recording_is_opt_in_and_requires_kiss(self):
+        default = self.run_viewer('--walking-slam', '--slam-directory', '/data/run', '--kiss-icp')
+        self.assertEqual(default.returncode, 0, default.stderr)
+        self.assertNotIn('kiss_record_scans:=true', json.loads(default.stdout))
+        recorded = self.run_viewer('--walking-slam', '--slam-directory', '/data/run', '--kiss-icp', '--kiss-record-scans')
+        self.assertEqual(recorded.returncode, 0, recorded.stderr)
+        self.assertIn('kiss_record_scans:=true', json.loads(recorded.stdout))
+        self.assertNotEqual(self.run_viewer('--walking-slam', '--slam-directory', '/data/run', '--kiss-record-scans').returncode, 0)
+
     def test_kiss_registration_diagnostics_are_explicit_and_walking_kiss_only(self):
         base = ('--walking-slam', '--slam-directory', '/data/kiss')
         default = self.run_viewer(*base, '--kiss-icp')

@@ -91,6 +91,11 @@ RUN git init -q /workspace/src/kiss-icp \
     && git -C /workspace/src/kiss-icp apply --check /tmp/kiss-icp-registration-diagnostics.patch \
     && git -C /workspace/src/kiss-icp apply /tmp/kiss-icp-registration-diagnostics.patch \
     && rm -rf /workspace/src/kiss-icp/.git /tmp/kiss-icp-registration-diagnostics.patch
+COPY tools/kiss_replay /workspace/tools/kiss_replay
+RUN cmake -S /workspace/tools/kiss_replay -B /tmp/g1-kiss-replay-build -DKISS_SOURCE=/workspace/src/kiss-icp \
+    && cmake --build /tmp/g1-kiss-replay-build -j2 \
+    && cmake --install /tmp/g1-kiss-replay-build \
+    && rm -rf /tmp/g1-kiss-replay-build
 COPY scripts /workspace/scripts
 COPY wheelhouse/SHA256SUMS /workspace/wheelhouse/SHA256SUMS
 COPY gpu-wheelhouse/SHA256SUMS /workspace/gpu-wheelhouse/SHA256SUMS

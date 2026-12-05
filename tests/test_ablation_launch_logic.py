@@ -48,7 +48,7 @@ class AblationLaunchLogicTest(unittest.TestCase):
                         'fusion_ablation': 'true', 'fixture_profile': 'straight',
                         'imu_noise_profile': 'none', 'imu_noise_seed': '17', 'database_path': '',
                         'fusion_recording_path': '', 'fusion_odometry': 'fused', 'slam_mode': 'off',
-                        'kiss_registration_diagnostics': 'false',
+                        'kiss_registration_diagnostics': 'false', 'kiss_record_scans': 'false',
                         'slam_directory': '', 'localization_map': '', 'slam_start': 'origin', 'evaluate_slam': 'false',
                         'rviz_software': 'false'}
 
@@ -139,7 +139,7 @@ class AblationLaunchLogicTest(unittest.TestCase):
         spec.loader.exec_module(walking)
         description = walking.generate_launch_description()
         kiss_context = {'odometry_backend': 'kiss', 'icp_lidar_comparison': 'false', 'icp_guess_smoothing': '0.0',
-                        'kiss_registration_diagnostics': 'false'}
+                        'kiss_registration_diagnostics': 'false', 'kiss_record_scans': 'false'}
         self.assertEqual(walking._validate_odometry(kiss_context), [])
         self.assertEqual(walking._validate_odometry({**kiss_context, 'kiss_registration_diagnostics': 'true'}), [])
         with self.assertRaises(ValueError):
@@ -254,6 +254,12 @@ class AblationLaunchLogicTest(unittest.TestCase):
             self.assertFalse(kiss['parameters'][0]['registration.diagnostics'])
             diag_nodes = {a.kwargs['name']: a for a in self.launch._start_nodes({**base, 'kiss_registration_diagnostics': 'true', 'slam_directory': str(Path(tmp) / 'diag')}) if a.kwargs.get('package')}
             self.assertTrue(diag_nodes['g1_kiss_odometry'].kwargs['parameters'][0]['registration.diagnostics'])
+            rec_actions = self.launch._start_nodes({**base, 'kiss_record_scans': 'true', 'slam_directory': str(Path(tmp) / 'recorded')})
+            rec = [a for a in rec_actions if a.kwargs.get('name') == 'g1_kiss_recorder']
+            self.assertEqual(len(rec), 1)
+            self.assertIn(str(Path(tmp) / 'recorded' / 'kiss-scans.sqlite'), rec[0].kwargs['cmd'])
+            with self.assertRaisesRegex(ValueError, 'recording'):
+                self.launch._start_nodes({**base, 'fusion_odometry': 'icp', 'kiss_record_scans': 'true'})
             self.assertEqual(kiss['parameters'][0]['base_frame'], 'g1_tracking_link')
             self.assertEqual(kiss['parameters'][0]['lidar_odom_frame'], 'odom')
             self.assertIn(('pointcloud_topic', '/g1/fusion/lidar_geometry'), kiss['remappings'])

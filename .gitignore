@@ -19,3 +19,6 @@ __pycache__/
 /agent-*.log
 /kiss-build-*.log
 /kiss-walking-*.log
+
+/kiss-replay-*.log
+/kiss-replay-*.json

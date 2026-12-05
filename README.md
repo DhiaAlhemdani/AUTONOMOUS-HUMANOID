@@ -381,6 +381,52 @@ opt-in. FAST-LIO2 is **not implemented**: it needs an explicit instantaneous
 scan path and verified LiDAR–IMU timing/extrinsics, plus a compatible ROS 2
 build; its upstream license is GPL-2.0.
 
+#### Record and compare identical scans offline
+
+`--kiss-record-scans` opts into a separate subscriber that stores the actual
+KISS input topic `/g1/fusion/lidar_geometry` (the dual-LiDAR cloud in
+`g1_tracking_link`, **not** `/g1/lidar/combined`, which is in `base_link`) and
+independent evaluation truth in `kiss-scans.sqlite` inside the fresh SLAM run
+directory. Only the packed XYZ bytes and exact timestamps are used for replay;
+the recorder validates the fixed frame and layout. A clean shutdown writes
+counts, SHA-256 hashes and timestamp-gap statistics. The recorder uses bounded
+queues and streaming SQLite writes, stops the run on an error, and caps the
+recording at 10 minutes of simulation time or 2 GiB of scan bytes. Abruptly
+killed, malformed or incomplete files are rejected. Recording is opt-in and
+may affect timing; a DDS subscriber can miss samples, especially during startup
+or overload. The saved stream is not guaranteed to be identical to what the
+live KISS subscriber received. Gaps are reported, but cannot prove whether DDS
+lost samples. Check `G1_KISS_RECORDING_CLOSED` and live registration stamps.
+
+After a fresh trial and orderly Ctrl+C shutdown, run the offline comparison
+with the same Docker image, using the same `stamp` as the trial above:
+
+```bash
+# Add --kiss-record-scans to the walking command above; use a new run directory.
+# Then, with the viewer stopped:
+docker --context default run --rm -v g1-rtabmap:/data autonomous-humanoid:sim \
+  ros2 run g1_sim g1_replay_kiss "/data/kiss-$stamp/kiss-scans.sqlite" \
+  --output "/data/kiss-$stamp/replay" 2>&1 | tee "kiss-replay-$stamp.log"
+# Copy the complete report out of the Docker volume for inspection/sharing:
+docker --context default run --rm -v g1-rtabmap:/data autonomous-humanoid:sim \
+  cat "/data/kiss-$stamp/replay/report.json" > "kiss-replay-$stamp.json"
+```
+
+The replay is a standalone C++ KISS pipeline, not a ROS node; it never reads
+truth, publishes TF, or feeds the live mapper. It verifies recording hashes,
+processes every recorded scan sequentially in each independent configuration,
+and checks exact output timestamp/count equality. It compares the live-default
+0.10 m voxel / 2.0 m initial threshold to 0.05 and 0.20 m voxel sizes and a
+1.0 m initial threshold, with all other KISS parameters held fixed. Replay uses
+one thread for consistency, whereas live KISS defaults to its normal thread
+count, so the baseline is not a bit-for-bit live reproduction. Truth is loaded
+only by the separate Python evaluator, which first-pose-aligns trajectories and
+interpolates without extrapolation. Report sample coverage and gap statistics
+must be checked before interpreting results. Each run writes CSV poses and a
+report to a **new** output directory; a failed run may leave partial files, so
+choose another output directory when retrying. No configuration is guaranteed to
+fix drift. ROS/GPU operation of this recording workflow remains unvalidated.
+
 One reported CUDA walking-SLAM run produced ICP and RTAB-Map graph messages,
 but mapping accuracy and robustness while walking remain unvalidated. RViz uses
 Mesa software rendering by default in this mode, without changing CUDA physics
