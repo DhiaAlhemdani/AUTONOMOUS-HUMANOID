@@ -287,12 +287,12 @@ DOCKER_CONTEXT=default ./docker/run-viewer.sh --walking-slam \
 Hold a direction button with the mouse to move; release it, move the pointer
 out of the button, or focus another window to request zero velocity. Left/right
 are **forward-moving** turns, not in-place rotation. Speed and yaw sliders set
-bounded requested velocities; the panel defaults to **1.0 m/s forward** and
-caps reverse at 0.5 m/s. The turn slider defaults to 1.0 rad/s; anything above
-0.2 rad/s exceeds the policy's published range and is unvalidated. A 1.0 m/s
-request, especially during turns, has not
-been validated and may cause falls or SLAM loss; actual speed is not guaranteed.
-Lower the slider before moving if needed. The panel also
+bounded requested velocities; the panel defaults to **0.4 m/s forward** and
+**0.2 rad/s yaw**, and caps reverse at 0.5 m/s. The slider still permits up to
+1.0 rad/s; anything above 0.2 rad/s exceeds the policy's published range and
+is unvalidated. Higher-speed requests, especially during turns, are also
+unvalidated and may cause falls or SLAM loss; even the defaults do not guarantee
+stability or actual speed. The panel also
 shows SLAM status when available. Status counts and subscriber detection do
 not confirm controller health, map quality, or localization accuracy.
 

@@ -72,6 +72,45 @@ only after submaps are produced. The controller's command timeout is not a
 hardware safety feature. Do not run another SLAM/TF authority in the same ROS
 domain.
 
+### Interactive-run failure diagnostics
+
+One target-host GPU interactive run stopped because the locomotion policy
+returned an invalid action. The original message did not distinguish output
+shape, non-finite values or excessive magnitude, so the cause is unknown. GLIM
+reported saving afterward, but the persistent files have not been independently
+checked. The control panel also reported an invalid ROS context during shutdown;
+RViz later exited with a segmentation fault. Neither has been established as
+the cause of the simulator failure.
+
+The locomotion guard still stops on invalid output and now reports the action
+shape, non-finite count and finite peak, plus simulation time, command,
+base height, projected gravity and observation/velocity peaks. It also rejects
+non-finite observations before inference. Panel starting settings are now
+0.4 m/s and 0.2 rad/s; this is conservative, **not a proven fix**. The panel
+avoids a stop publish if ROS is already shut down, and handles that shutdown
+race. Five 60-second CPU-only motion probes did not reproduce the failure;
+they do not test GPU physics or all control sequences. These changes have not
+been tested on the target GPU. RViz remains separately uninvestigated.
+
+For an already-built CPU GLIM base image, the following updates only the GPU
+image's simulator modules, without requiring a base image rebuild. Cached CUDA
+build layers should be reusable if their inputs and base image are unchanged:
+
+```sh
+docker --context default build --network=host -f docker/Dockerfile.glim-gpu -t autonomous-humanoid:glim-gpu .
+```
+
+Start a **new** output directory when retrying. Preserve the full simulator
+traceback and commands used if it fails. To inspect the previous run's files
+read-only without overwriting the volume:
+
+```sh
+docker --context default run --rm -v g1-rtabmap:/data:ro autonomous-humanoid:glim-gpu \
+  find /data/glim-gpu-20261205-232819/dump -maxdepth 3 -type f -print
+```
+
+File presence alone does not verify that the map is accurate or reloadable.
+
 ## Data and validation
 
 The actual upstream `glim_rosnode` receives raw `/g1/imu` and a bridged

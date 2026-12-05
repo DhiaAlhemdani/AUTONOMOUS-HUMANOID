@@ -76,6 +76,68 @@ class PanelInteractionTest(unittest.TestCase):
     def tearDown(self):
         self.modules.stop()
 
+    def test_default_commands_are_conservative_but_user_adjustable(self):
+        self.assertEqual(self.module.DEFAULT_SPEED, 0.4)
+        self.assertEqual(self.module.DEFAULT_YAW, 0.2)
+        self.panel.state.press('left', True)
+        self.assertEqual(self.panel.state.command(1., 1., True), (1., 0., 1.))
+
+    def test_interrupt_requests_stop_when_context_is_live(self):
+        root = MagicMock()
+        root.mainloop.side_effect = KeyboardInterrupt
+        self.module.rclpy.init = MagicMock()
+        self.module.rclpy.ok = MagicMock(return_value=True)
+        self.module.rclpy.shutdown = MagicMock()
+        with patch.object(self.module, 'PanelNode', return_value=self.node), \
+             patch.object(self.module.tk, 'Tk', return_value=root, create=True), \
+             patch.object(self.module, 'ControlPanel'):
+            self.module.main()
+        self.node.publish_command.assert_called_once_with((0., 0., 0.))
+        self.node.destroy_node.assert_called_once()
+        self.module.rclpy.shutdown.assert_called_once()
+
+    def test_interrupt_does_not_publish_after_ros_context_shutdown(self):
+        root = MagicMock()
+        root.mainloop.side_effect = KeyboardInterrupt
+        self.module.rclpy.init = MagicMock()
+        self.module.rclpy.ok = MagicMock(return_value=False)
+        self.module.rclpy.shutdown = MagicMock()
+        with patch.object(self.module, 'PanelNode', return_value=self.node), \
+             patch.object(self.module.tk, 'Tk', return_value=root, create=True), \
+             patch.object(self.module, 'ControlPanel'):
+            self.module.main()
+        self.node.publish_command.assert_not_called()
+        self.node.destroy_node.assert_called_once()
+        self.module.rclpy.shutdown.assert_not_called()
+
+    def test_interrupt_publish_race_suppressed_only_when_shutdown(self):
+        root = MagicMock()
+        root.mainloop.side_effect = KeyboardInterrupt
+        self.module.rclpy.init = MagicMock()
+        self.module.rclpy.ok = MagicMock(side_effect=[True, False, False])
+        self.module.rclpy.shutdown = MagicMock()
+        self.node.publish_command.side_effect = RuntimeError('context invalid')
+        with patch.object(self.module, 'PanelNode', return_value=self.node), \
+             patch.object(self.module.tk, 'Tk', return_value=root, create=True), \
+             patch.object(self.module, 'ControlPanel'):
+            self.module.main()
+        self.node.destroy_node.assert_called_once()
+
+    def test_interrupt_publish_error_not_hidden_when_context_is_live(self):
+        root = MagicMock()
+        root.mainloop.side_effect = KeyboardInterrupt
+        self.module.rclpy.init = MagicMock()
+        self.module.rclpy.ok = MagicMock(return_value=True)
+        self.module.rclpy.shutdown = MagicMock()
+        self.node.publish_command.side_effect = RuntimeError('unexpected failure')
+        with patch.object(self.module, 'PanelNode', return_value=self.node), \
+             patch.object(self.module.tk, 'Tk', return_value=root, create=True), \
+             patch.object(self.module, 'ControlPanel'):
+            with self.assertRaisesRegex(RuntimeError, 'unexpected failure'):
+                self.module.main()
+        self.node.destroy_node.assert_called_once()
+        self.module.rclpy.shutdown.assert_called_once()
+
     def test_press_loop_release_and_idle_does_not_keep_publishing(self):
         self.panel.press('left')
         self.node.publish_command.assert_called_with((.25, 0., .15))

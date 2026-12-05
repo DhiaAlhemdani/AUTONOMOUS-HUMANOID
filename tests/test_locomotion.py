@@ -116,11 +116,37 @@ class G1LocomotionTest(unittest.TestCase):
         np.testing.assert_allclose(second[-29:], .4)
         np.testing.assert_allclose(self.sim.data.ctrl[self.ctrl.act], DEFAULT + .1, atol=1e-7)
 
-    def test_bad_policy_output_fails_closed(self):
+    def test_bad_policy_output_fails_closed_with_diagnostics(self):
+        self.sim.set_velocity_command(.4, 0., .2)
+        original = self.sim.data.ctrl.copy()
+        previous = self.ctrl.previous_action.copy()
+        for action in (np.full((1, 29), np.nan), np.full((1, 29), 21.0), np.zeros((1, 28))):
+            with self.subTest(shape=action.shape, first=action[0, 0]), patch.object(self.ctrl, 'session') as session:
+                session.run.return_value = [action]
+                with self.assertRaisesRegex(RuntimeError, 'invalid action') as error:
+                    self.ctrl.update()
+                for field in ('shape=', 'nonfinite=', 'peak_abs_action=', 'limit=20.0', 'sim_time=',
+                              'command=', 'base_z=', 'gravity_z=', 'peak_abs_qvel=', 'peak_abs_observation='):
+                    self.assertIn(field, str(error.exception))
+                np.testing.assert_array_equal(self.sim.data.ctrl, original)
+                np.testing.assert_array_equal(self.ctrl.previous_action, previous)
+
+    def test_nonfinite_robot_state_fails_before_inference(self):
+        self.sim.data.qvel[self.ctrl.base_dadr] = np.nan
         with patch.object(self.ctrl, 'session') as session:
-            session.run.return_value = [np.full((1, 29), np.nan)]
-            with self.assertRaisesRegex(RuntimeError, 'invalid action'):
+            with self.assertRaisesRegex(RuntimeError, 'nonfinite_qvel=1'):
                 self.ctrl.update()
+            session.run.assert_not_called()
+
+    def test_nonfinite_observation_rejected_before_inference(self):
+        self.sim.data.qvel[self.ctrl.base_dadr + 3] = 1e100
+        original = self.sim.data.ctrl.copy()
+        with patch.object(self.ctrl, 'session') as session:
+            with self.assertRaisesRegex(RuntimeError, 'non-finite observation') as error:
+                self.ctrl.update()
+            self.assertIn('peak_abs_qvel=', str(error.exception))
+            session.run.assert_not_called()
+        np.testing.assert_array_equal(self.sim.data.ctrl, original)
 
     def test_untethered_walking_slam_sensor_scene(self):
         import mujoco

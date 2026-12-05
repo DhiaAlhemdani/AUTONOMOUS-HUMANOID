@@ -33,6 +33,13 @@ KD = np.array([2, 2, 2, 4, 2, 2] * 2 + [5, 5, 5] + [10] * 14)
 COMMAND_MIN = np.array([-.5, -.3, -1.])
 COMMAND_MAX = np.array([1., .3, 1.])
 POLICY_PERIOD = .02
+MAX_ABS_ACTION = 20.0
+
+
+def _finite_peak(values):
+    values = np.asarray(values)
+    finite = np.abs(values[np.isfinite(values)])
+    return float(finite.max()) if finite.size else float('nan')
 
 
 class CommandWatchdog:
@@ -106,7 +113,10 @@ class VelocityPolicy:
     def update(self):
         data = self.data
         if not (np.isfinite(data.qpos).all() and np.isfinite(data.qvel).all()):
-            raise RuntimeError('Non-finite robot state; locomotion stopped')
+            raise RuntimeError(f'Non-finite robot state; locomotion stopped; sim_time={data.time:.3f}s '
+                               f'nonfinite_qpos={int(np.count_nonzero(~np.isfinite(data.qpos)))} '
+                               f'nonfinite_qvel={int(np.count_nonzero(~np.isfinite(data.qvel)))} '
+                               f'command={self.command.tolist()}')
         matrix = np.empty(9)
         mujoco.mju_quat2Mat(matrix, data.qpos[self.base_qadr + 3:self.base_qadr + 7])
         gravity = matrix.reshape(3, 3).T @ np.array([0., 0., -1.])
@@ -117,9 +127,22 @@ class VelocityPolicy:
             self.history = [deque((np.copy(term) for _ in range(5)), maxlen=5) for term in terms]
         for history, term in zip(self.history, terms):
             history.append(np.copy(term))
-        obs = np.concatenate([np.concatenate(list(history)) for history in self.history]).astype(np.float32)[None, :]
+        with np.errstate(over='ignore', invalid='ignore'):
+            obs = np.concatenate([np.concatenate(list(history)) for history in self.history]).astype(np.float32)[None, :]
+        # Only calculate diagnostics on failure, not on every policy update.
+        def failure_context():
+            return (f'sim_time={data.time:.3f}s command={self.command.tolist()} '
+                    f'base_z={data.qpos[self.base_qadr + 2]:.4f} gravity_z={gravity[2]:.4f} '
+                    f'peak_abs_qvel={_finite_peak(data.qvel):.4f} '
+                    f'peak_abs_observation={_finite_peak(obs):.4f}')
+        # Do not pass invalid observations to inference or apply suspect actions.
+        if not np.isfinite(obs).all():
+            raise RuntimeError('Locomotion policy received non-finite observation; simulation stopped; ' + failure_context())
         action = self.session.run(None, {self.input_name: obs})[0]
-        if action.shape != (1, 29) or not np.isfinite(action).all() or np.max(np.abs(action)) > 20:
-            raise RuntimeError('Locomotion policy returned an invalid action')
+        if action.shape != (1, 29) or not np.isfinite(action).all() or np.max(np.abs(action)) > MAX_ABS_ACTION:
+            raise RuntimeError('Locomotion policy returned an invalid action; simulation stopped; '
+                               f'shape={action.shape} nonfinite={int(np.count_nonzero(~np.isfinite(action)))} '
+                               f'peak_abs_action={_finite_peak(action):.4f} limit={MAX_ABS_ACTION:.1f}; '
+                               + failure_context())
         self.previous_action = action[0].copy()
         data.ctrl[self.act] = DEFAULT + .25 * self.previous_action

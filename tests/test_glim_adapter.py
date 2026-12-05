@@ -82,6 +82,13 @@ class GlimAdapterTest(unittest.TestCase):
         self.assertIn('GLIM_CUDA_ARCHITECTURES=75', docker)
         self.assertIn('GTSAM_DIR=/opt/glim-deps/lib/cmake/GTSAM', docker)
 
+    def test_overlay_images_refresh_simulator_runtime_modules(self):
+        for name in ('Dockerfile.glim', 'Dockerfile.glim-gpu'):
+            docker = (ROOT / 'docker' / name).read_text()
+            self.assertIn('COPY src/g1_sim/g1_sim/locomotion.py src/g1_sim/g1_sim/control_panel.py', docker)
+            self.assertIn('/workspace/install/lib/python*/site-packages/g1_sim', docker)
+            self.assertIn('assert len(p)==1', docker)
+
     def test_pinned_simulated_imu_mount(self):
         model = os.environ.get('G1_MODEL_PATH')
         if not model:

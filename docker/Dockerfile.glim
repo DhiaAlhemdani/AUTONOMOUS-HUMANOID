@@ -92,6 +92,10 @@ RUN python3 -c 'import struct; f=open("/tmp/glim-scan.bin", "wb"); [f.write(stru
 # was built before a launch-only update. This preserves cached dependency layers.
 COPY tools/glim_diagnostics /workspace/tools/glim_diagnostics
 COPY tests/test_glim_integration.py /workspace/tests/test_glim_integration.py
+# Refresh these simulator runtime modules without rebuilding cached GLIM/CUDA.
+COPY src/g1_sim/g1_sim/locomotion.py src/g1_sim/g1_sim/control_panel.py /tmp/g1-runtime-updates/
+RUN python3 -c 'import glob, os, shutil; p=glob.glob("/workspace/install/lib/python*/site-packages/g1_sim"); assert len(p)==1, p; [shutil.copy2(os.path.join("/tmp/g1-runtime-updates", n), p[0]) for n in ("locomotion.py", "control_panel.py")]' \
+    && rm -rf /tmp/g1-runtime-updates
 COPY src/g1_sim/launch/glim_slam.launch.py /workspace/install/share/g1_sim/launch/glim_slam.launch.py
 COPY docker/glim-entrypoint.sh /glim-entrypoint.sh
 ENTRYPOINT ["/glim-entrypoint.sh"]

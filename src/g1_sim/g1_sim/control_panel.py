@@ -13,6 +13,10 @@ from std_msgs.msg import String
 
 from .control_state import HoldControl
 
+# Conservative starting commands; higher settings remain user-selectable and unvalidated.
+DEFAULT_SPEED = 0.4
+DEFAULT_YAW = 0.2
+
 
 class PanelNode(Node):
     def __init__(self):
@@ -85,8 +89,8 @@ class ControlPanel:
             row=1, column=1, sticky='ew', padx=3, pady=3)
         ttk.Label(frame, text='Left / right turn while moving forward. Reverse max: 0.5 m/s.', style='Body.TLabel').pack(anchor='w', pady=(12, 4))
 
-        self.speed = tk.DoubleVar(value=1.0)
-        self.yaw = tk.DoubleVar(value=1.0)
+        self.speed = tk.DoubleVar(value=DEFAULT_SPEED)
+        self.yaw = tk.DoubleVar(value=DEFAULT_YAW)
         self.speed_text = ttk.Label(frame, style='Body.TLabel')
         self.speed_text.pack(anchor='w', pady=(4, 0))
         ttk.Scale(frame, from_=0., to=1.0, variable=self.speed).pack(fill='x')
@@ -203,8 +207,14 @@ def main(args=None):
         ControlPanel(root, node)
         root.mainloop()
     except KeyboardInterrupt:
-        if node is not None:
-            node.publish_command((0., 0., 0.))
+        # ROS may already have invalidated its context when SIGINT arrives.
+        if node is not None and rclpy.ok():
+            try:
+                node.publish_command((0., 0., 0.))
+            except Exception:
+                # A shutdown can race with the publish; do not hide unrelated failures.
+                if rclpy.ok():
+                    raise
     finally:
         if node is not None:
             node.destroy_node()
