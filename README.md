@@ -436,6 +436,12 @@ fresh runs using the same motion and retain logs; an apparently stable mesh is
 not proof of accurate odometry or a safe map. Direct walking launch users can
 set `icp_guess_smoothing:=0.5`; the default remains `0.0`.
 
+In one 120-second evaluation with smoothing enabled, the first-pose-aligned
+ICP trajectory had 1.86 m translation RMSE and 15.97 degrees rotation RMSE
+(1,154 matched samples); tracking later remained lost for the rest of that run. This is one
+trajectory, not a controlled comparison, but it demonstrates smoothing is not
+a validated fix. RViz remaining visible does not imply an accurate map.
+
 For an **evaluation-only** comparison, add `--icp-evaluate` to walking SLAM.
 A separate, opt-in process subscribes to simulator torso truth, ICP odometry,
 and ICP status and logs `G1_WALKING_ICP_EVALUATION` every 20 simulation
@@ -447,6 +453,16 @@ closure accuracy, and a single run does not establish robustness. Stop motion
 on tracking loss; if interrupted, the final report is partial. The extra
 subscriptions and analysis can affect timing. Direct walking launch users can
 set `icp_evaluate:=true`.
+
+`--icp-lidar-comparison` additionally runs a separate LiDAR-only ICP estimator
+on `/g1/lidar/combined`; it automatically enables the evaluator. This control
+publishes no TF and cannot feed the primary odometry or mapper. The report's
+`common_time_geometry_comparison` uses only valid odometry samples at exactly
+matching sensor timestamps, independently aligned to truth at their same first
+matched pose. It does not interpolate through lost odometry. The extra ICP
+process increases CPU load and can change timing; a single run cannot prove a
+sensor is defective. The normal sensor-driven mapping pipeline is unchanged.
+For direct launch, set both `icp_evaluate:=true` and `icp_lidar_comparison:=true`.
 
 The former `--icp-no-motion-guess` comparison is disabled: with RTAB-Map
 0.23.14, ICP registered initially but then repeatedly failed with a null guess.

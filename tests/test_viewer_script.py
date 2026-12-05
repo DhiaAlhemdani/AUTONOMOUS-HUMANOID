@@ -165,6 +165,15 @@ print(json.dumps(sys.argv[1:]))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('requires --gpu', result.stderr)
 
+    def test_icp_lidar_comparison_is_opt_in_and_enables_evaluator(self):
+        normal = self.run_viewer('--walking-slam', '--slam-directory', '/data/walk')
+        self.assertNotIn('icp_lidar_comparison:=true', json.loads(normal.stdout))
+        result = self.run_viewer('--walking-slam', '--slam-directory', '/data/walk2', '--icp-lidar-comparison')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('icp_lidar_comparison:=true', json.loads(result.stdout))
+        self.assertIn('icp_evaluate:=true', json.loads(result.stdout))
+        self.assertNotEqual(self.run_viewer('--icp-lidar-comparison').returncode, 0)
+
     def test_icp_evaluation_is_explicit_walking_only(self):
         normal = self.run_viewer('--walking-slam', '--slam-directory', '/data/walk')
         self.assertNotIn('icp_evaluate:=true', json.loads(normal.stdout))
