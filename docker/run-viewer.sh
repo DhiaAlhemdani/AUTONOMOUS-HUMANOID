@@ -13,6 +13,7 @@ cuda_graph=false
 physics_profiling=false
 icp_smooth_guess=false
 use_kiss_icp=false
+kiss_registration_diagnostics=false
 icp_evaluate=false
 icp_lidar_comparison=false
 backend_selected=
@@ -58,6 +59,7 @@ while (($#)); do
         --physics-profile) physics_profiling=true ;;
         --icp-smooth-guess) icp_smooth_guess=true ;;
         --kiss-icp) use_kiss_icp=true ;;
+        --kiss-registration-diagnostics) kiss_registration_diagnostics=true ;;
         --icp-evaluate) icp_evaluate=true ;;
         --icp-lidar-comparison) icp_lidar_comparison=true; icp_evaluate=true ;;
         --icp-no-motion-guess)
@@ -85,7 +87,7 @@ while (($#)); do
             fi
             imu_noise_seed="$2"; noise_seed_set=true; shift ;;
         *)
-            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam|--walking-slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--slam-start origin|offset] [--slam-evaluate] [--map-viewer] [--control-panel] [--host-ipc] [--gpu|--cpu] [--cuda-graph] [--physics-profile] [--icp-smooth-guess] [--kiss-icp] [--icp-evaluate] [--icp-lidar-comparison] [--locomotion] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
+            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam|--walking-slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--slam-start origin|offset] [--slam-evaluate] [--map-viewer] [--control-panel] [--host-ipc] [--gpu|--cpu] [--cuda-graph] [--physics-profile] [--icp-smooth-guess] [--kiss-icp] [--kiss-registration-diagnostics] [--icp-evaluate] [--icp-lidar-comparison] [--locomotion] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
             exit 1 ;;
     esac
     shift
@@ -100,6 +102,10 @@ if [[ "$control_panel" == true && "$mode" != --walking-slam && ( "$mode" != stan
     exit 1
 fi
 
+if [[ "$kiss_registration_diagnostics" == true && "$use_kiss_icp" != true ]]; then
+    echo '--kiss-registration-diagnostics requires --walking-slam --kiss-icp.' >&2
+    exit 1
+fi
 if [[ "$use_kiss_icp" == true && "$mode" != --walking-slam ]]; then
     echo '--kiss-icp requires --walking-slam.' >&2
     exit 1
@@ -266,6 +272,9 @@ if [[ "$cuda_graph" == true ]]; then
 fi
 if [[ "$use_kiss_icp" == true ]]; then
     command+=(odometry_backend:=kiss)
+fi
+if [[ "$kiss_registration_diagnostics" == true ]]; then
+    command+=(kiss_registration_diagnostics:=true)
 fi
 if [[ "$icp_smooth_guess" == true ]]; then
     command+=(icp_guess_smoothing:=0.5)

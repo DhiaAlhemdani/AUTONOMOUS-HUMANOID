@@ -26,6 +26,7 @@ def _start_nodes(context):
     lidar = LaunchConfiguration('multi_lidar').perform(context).lower() in ('true', '1')
     fusion = LaunchConfiguration('sensor_fusion').perform(context).lower() in ('true', '1')
     fusion_odometry = LaunchConfiguration('fusion_odometry').perform(context)
+    kiss_diagnostics = LaunchConfiguration('kiss_registration_diagnostics').perform(context).lower() in ('true', '1')
     slam_mode = LaunchConfiguration('slam_mode').perform(context)
     slam_directory = LaunchConfiguration('slam_directory').perform(context)
     slam_start = LaunchConfiguration('slam_start').perform(context)
@@ -41,6 +42,8 @@ def _start_nodes(context):
         raise ValueError('ICP odometry requires sensor_fusion:=true')
     if slam_mode != 'off' and (not fusion or not lidar or not (motion == 'tethered_test' or (motion == 'physics' and locomotion))):
         raise ValueError('SLAM requires sensor_fusion, multi_lidar, and either tethered_test or untethered locomotion')
+    if kiss_diagnostics and fusion_odometry != 'kiss':
+        raise ValueError('KISS registration diagnostics require KISS-ICP')
     if fusion_odometry == 'kiss' and not (slam_mode == 'mapping' and locomotion and motion == 'physics'):
         raise ValueError('KISS-ICP is currently supported only in walking SLAM mapping')
     if slam_mode != 'off' and locomotion and (slam_mode != 'mapping' or evaluate_slam or slam_start != 'origin' or fusion_odometry not in ('icp', 'kiss')):
@@ -198,7 +201,8 @@ def _start_nodes(context):
             kiss = Node(package='kiss_icp', executable='kiss_icp_node', name='g1_kiss_odometry',
                         output='screen', parameters=[{'use_sim_time': True, 'base_frame': 'g1_tracking_link',
                             'lidar_odom_frame': 'odom', 'publish_odom_tf': True, 'invert_odom_tf': False,
-                            'data.deskew': False, 'data.max_range': 10.0, 'data.min_range': 0.1}],
+                            'data.deskew': False, 'data.max_range': 10.0, 'data.min_range': 0.1,
+                            'registration.diagnostics': kiss_diagnostics}],
                         remappings=[('pointcloud_topic', '/g1/fusion/lidar_geometry'),
                                     ('kiss/odometry', '/g1/fusion/icp_odom')])
             fusion_nodes = [kiss]
@@ -339,6 +343,7 @@ def generate_launch_description():
                               description='Graph SLAM or localization against a saved map'),
         DeclareLaunchArgument('slam_directory', default_value='', description='New absolute directory for this SLAM run'),
         DeclareLaunchArgument('localization_map', default_value='', description='Closed RTAB-Map database to copy for localization'),
+        DeclareLaunchArgument('kiss_registration_diagnostics', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('fusion_odometry', default_value='fused', choices=['fused', 'icp', 'kiss'],
                               description='Experimental IMU EKF or geometry-only ICP odometry'),
         DeclareLaunchArgument('sensor_fusion', default_value='false', choices=['true', 'false'],

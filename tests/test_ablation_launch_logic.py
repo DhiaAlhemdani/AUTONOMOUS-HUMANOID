@@ -48,6 +48,7 @@ class AblationLaunchLogicTest(unittest.TestCase):
                         'fusion_ablation': 'true', 'fixture_profile': 'straight',
                         'imu_noise_profile': 'none', 'imu_noise_seed': '17', 'database_path': '',
                         'fusion_recording_path': '', 'fusion_odometry': 'fused', 'slam_mode': 'off',
+                        'kiss_registration_diagnostics': 'false',
                         'slam_directory': '', 'localization_map': '', 'slam_start': 'origin', 'evaluate_slam': 'false',
                         'rviz_software': 'false'}
 
@@ -137,8 +138,12 @@ class AblationLaunchLogicTest(unittest.TestCase):
         walking = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(walking)
         description = walking.generate_launch_description()
-        kiss_context = {'odometry_backend': 'kiss', 'icp_lidar_comparison': 'false', 'icp_guess_smoothing': '0.0'}
+        kiss_context = {'odometry_backend': 'kiss', 'icp_lidar_comparison': 'false', 'icp_guess_smoothing': '0.0',
+                        'kiss_registration_diagnostics': 'false'}
         self.assertEqual(walking._validate_odometry(kiss_context), [])
+        self.assertEqual(walking._validate_odometry({**kiss_context, 'kiss_registration_diagnostics': 'true'}), [])
+        with self.assertRaises(ValueError):
+            walking._validate_odometry({**kiss_context, 'odometry_backend': 'icp', 'kiss_registration_diagnostics': 'true'})
         for opts in ({'icp_lidar_comparison': 'true'}, {'icp_guess_smoothing': '0.5'}):
             with self.assertRaises(ValueError):
                 walking._validate_odometry({**kiss_context, **opts})
@@ -158,6 +163,7 @@ class AblationLaunchLogicTest(unittest.TestCase):
         args = dict(include.kwargs['launch_arguments'])
         self.assertEqual(args['robot_visuals'].args[0], 'map_viewer')
         self.assertEqual(args['fusion_odometry'].args[0], 'odometry_backend')
+        self.assertEqual(args['kiss_registration_diagnostics'].args[0], 'kiss_registration_diagnostics')
         self.assertEqual(args['viewer_max_fps'].args[0], 'viewer_max_fps')
         self.assertEqual(args['performance_logging'].args[0], 'performance_logging')
         self.assertEqual(args['physics_profiling'].args[0], 'physics_profiling')
@@ -245,6 +251,9 @@ class AblationLaunchLogicTest(unittest.TestCase):
             kiss = nodes['g1_kiss_odometry'].kwargs
             self.assertTrue(kiss['parameters'][0]['publish_odom_tf'])
             self.assertFalse(kiss['parameters'][0]['data.deskew'])
+            self.assertFalse(kiss['parameters'][0]['registration.diagnostics'])
+            diag_nodes = {a.kwargs['name']: a for a in self.launch._start_nodes({**base, 'kiss_registration_diagnostics': 'true', 'slam_directory': str(Path(tmp) / 'diag')}) if a.kwargs.get('package')}
+            self.assertTrue(diag_nodes['g1_kiss_odometry'].kwargs['parameters'][0]['registration.diagnostics'])
             self.assertEqual(kiss['parameters'][0]['base_frame'], 'g1_tracking_link')
             self.assertEqual(kiss['parameters'][0]['lidar_odom_frame'], 'odom')
             self.assertIn(('pointcloud_topic', '/g1/fusion/lidar_geometry'), kiss['remappings'])

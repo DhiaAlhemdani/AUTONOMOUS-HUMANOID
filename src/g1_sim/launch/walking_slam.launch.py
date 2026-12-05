@@ -12,6 +12,9 @@ from launch_ros.substitutions import FindPackageShare
 
 
 def _validate_odometry(context):
+    if (LaunchConfiguration('kiss_registration_diagnostics').perform(context).lower() in ('true', '1')
+            and LaunchConfiguration('odometry_backend').perform(context) != 'kiss'):
+        raise ValueError('KISS registration diagnostics require KISS-ICP')
     if LaunchConfiguration('odometry_backend').perform(context) == 'kiss':
         if LaunchConfiguration('icp_lidar_comparison').perform(context).lower() in ('true', '1'):
             raise ValueError('The RTAB-Map ICP comparison is not supported with KISS-ICP')
@@ -34,6 +37,7 @@ def generate_launch_description():
         DeclareLaunchArgument('performance_logging', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('icp_motion_guess', default_value='true', choices=['true']),
         DeclareLaunchArgument('odometry_backend', default_value='icp', choices=['icp', 'kiss']),
+        DeclareLaunchArgument('kiss_registration_diagnostics', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('icp_lidar_comparison', default_value='false', choices=['true', 'false'],
                               description='Independent LiDAR-only ICP control; never used by SLAM'),
         DeclareLaunchArgument('icp_evaluate', default_value='false', choices=['true', 'false'],
@@ -74,6 +78,7 @@ def generate_launch_description():
                               'cuda_graph': LaunchConfiguration('cuda_graph'),
                               'multi_lidar': 'true', 'sensor_fusion': 'true',
                               'slam_mode': 'mapping', 'fusion_odometry': LaunchConfiguration('odometry_backend'),
+                              'kiss_registration_diagnostics': LaunchConfiguration('kiss_registration_diagnostics'),
                               'fixture_profile': 'straight', 'slam_start': 'origin',
                               'evaluate_slam': 'false',
                               'slam_directory': LaunchConfiguration('run_directory'),

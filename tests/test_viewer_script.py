@@ -174,6 +174,16 @@ print(json.dumps(sys.argv[1:]))
                      ('--walking-slam', '--slam-directory', '/data/kiss', '--kiss-icp', '--icp-lidar-comparison')]:
             self.assertNotEqual(self.run_viewer(*opts).returncode, 0)
 
+    def test_kiss_registration_diagnostics_are_explicit_and_walking_kiss_only(self):
+        base = ('--walking-slam', '--slam-directory', '/data/kiss')
+        default = self.run_viewer(*base, '--kiss-icp')
+        self.assertNotIn('kiss_registration_diagnostics:=true', json.loads(default.stdout))
+        result = self.run_viewer(*base, '--kiss-icp', '--kiss-registration-diagnostics')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('kiss_registration_diagnostics:=true', json.loads(result.stdout))
+        self.assertNotEqual(self.run_viewer('--kiss-registration-diagnostics').returncode, 0)
+        self.assertNotEqual(self.run_viewer(*base, '--kiss-registration-diagnostics').returncode, 0)
+
     def test_icp_lidar_comparison_is_opt_in_and_enables_evaluator(self):
         normal = self.run_viewer('--walking-slam', '--slam-directory', '/data/walk')
         self.assertNotIn('icp_lidar_comparison:=true', json.loads(normal.stdout))

@@ -331,7 +331,9 @@ to either estimator. Scans are instantaneous, have XYZ fields only, and deskew
 is disabled; simulated scan timing is not fabricated. KISS still depends on
 camera-frame publication for the current shared sensor cadence.
 
-This path and its Docker/Jazzy build are **not yet validated end to end**.
+The uninstrumented KISS package built on ROS Jazzy in one user trial, but its
+odometry diverged. The registration-instrumented build has not yet been
+validated end to end.
 Rebuild before testing, save both logs in the workspace, and use a new map
 folder. From the repository root in a bash shell:
 
@@ -342,7 +344,8 @@ docker --context default build --network=host -t autonomous-humanoid:sim . 2>&1 
 # Run this only if the build succeeded. Stop with Ctrl+C after the trial.
 DOCKER_CONTEXT=default ./docker/run-viewer.sh --walking-slam \
   --slam-directory "/data/kiss-$stamp" --map-viewer --control-panel \
-  --kiss-icp --cuda-graph --icp-evaluate 2>&1 | tee "kiss-walking-$stamp.log"
+  --kiss-icp --cuda-graph --icp-evaluate --kiss-registration-diagnostics \
+  2>&1 | tee "kiss-walking-$stamp.log"
 ```
 
 Check the build result before running. In a shell that does not stop on error,
@@ -354,14 +357,25 @@ tracking or accuracy**; stop moving if odometry goes stale or appears wrong.
 The subscriber-only monitor logs `G1_KISS_DIAGNOSTICS` with bounded scan,
 odometry-increment and per-LiDAR coverage histories. The optional truth evaluator
 reports the first aligned error above 0.5 m or 10 degrees; correlate timestamps
-in the diagnostic log, not callback order. The KISS wrapper exposes no registration
-correspondence or residual statistics, so the logs cannot prove why registration
-failed. A sparse cloud, odometry timestamp gap or a large pose increment latches
+in the diagnostic log, not callback order. `--kiss-registration-diagnostics`
+adds a local diagnostic-only patch to the pinned KISS source and emits one
+`G1_KISS_REGISTRATION` JSON record per processed scan, keyed by exact
+`stamp_sec` and `stamp_nanosec`. It reports the input and voxelized source point
+counts, current correspondence distance, first and last **pre-update** ICP
+correspondence counts, unweighted point-to-point RMSE, update norm, iteration
+count, convergence flag, and diagonal-normalized weighted Hessian extremal
+eigenvalues. `null` means unavailable, including bootstrap or degenerate cases.
+These values describe the registered local map, not truth or map accuracy; the
+Hessian spectrum depends on coordinates and is not a tracking-confidence score.
+The patch does not gate registration, change the motion guess, reset odometry,
+or publish TF; added computations and logging may affect timing. A converged
+ICP can still be wrong. A sparse cloud, odometry timestamp gap or a large pose increment latches
 `G1_KISS_DIAGNOSTIC_EVENT` and a panel warning to stop moving. These are heuristic
 checks: they can false-alarm or miss slow drift. They do not stop the robot,
 suppress TF, reset odometry, or prove tracking; restart in a new map directory
 for a new trial. Do not reset odometry while mapping. Direct ROS launch uses
-`odometry_backend:=kiss`; the legacy ICP smoothing and LiDAR-only comparison
+`odometry_backend:=kiss` and optionally `kiss_registration_diagnostics:=true`;
+the legacy ICP smoothing and LiDAR-only comparison
 flags are incompatible with this mode. With `--kiss-icp`, evaluation remains
 opt-in. FAST-LIO2 is **not implemented**: it needs an explicit instantaneous
 scan path and verified LiDAR–IMU timing/extrinsics, plus a compatible ROS 2

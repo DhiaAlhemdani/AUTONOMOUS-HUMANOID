@@ -83,11 +83,14 @@ COPY src /workspace/src
 # KISS-ICP is MIT licensed. Keep ROS wrapper and core together so colcon builds
 # the exact pinned source instead of fetching an unpinned core at configure time.
 ARG KISS_ICP_REV=1ffa7d7512f10bfc8b1185095011fa31184019e3
+COPY docker/patches/kiss-icp-registration-diagnostics.patch /tmp/kiss-icp-registration-diagnostics.patch
 RUN git init -q /workspace/src/kiss-icp \
     && git -C /workspace/src/kiss-icp remote add origin https://github.com/PRBonn/kiss-icp.git \
     && git -C /workspace/src/kiss-icp fetch -q --depth 1 origin "$KISS_ICP_REV" \
     && git -C /workspace/src/kiss-icp checkout -q --detach FETCH_HEAD \
-    && rm -rf /workspace/src/kiss-icp/.git
+    && git -C /workspace/src/kiss-icp apply --check /tmp/kiss-icp-registration-diagnostics.patch \
+    && git -C /workspace/src/kiss-icp apply /tmp/kiss-icp-registration-diagnostics.patch \
+    && rm -rf /workspace/src/kiss-icp/.git /tmp/kiss-icp-registration-diagnostics.patch
 COPY scripts /workspace/scripts
 COPY wheelhouse/SHA256SUMS /workspace/wheelhouse/SHA256SUMS
 COPY gpu-wheelhouse/SHA256SUMS /workspace/gpu-wheelhouse/SHA256SUMS

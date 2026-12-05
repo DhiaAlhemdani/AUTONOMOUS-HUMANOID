@@ -11,3 +11,7 @@ log
 wheelhouse/*.part
 
 gpu-wheelhouse/*.part
+
+# Runtime/build logs are kept in the checkout but not sent to Docker.
+/agent-*.log
+/kiss-*.log

@@ -1,0 +1,263 @@
+diff --git a/cpp/kiss_icp/core/Registration.cpp b/cpp/kiss_icp/core/Registration.cpp
+index 6bd1fb7..9e28cc9 100644
+--- a/cpp/kiss_icp/core/Registration.cpp
++++ b/cpp/kiss_icp/core/Registration.cpp
+@@ -21,6 +21,7 @@
+ // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ // SOFTWARE.
+ #include "Registration.hpp"
++#include <Eigen/Eigenvalues>
+ 
+ #include <tbb/blocked_range.h>
+ #include <tbb/concurrent_vector.h>
+@@ -33,6 +34,9 @@
+ #include <algorithm>
+ #include <cmath>
+ #include <numeric>
++#include <iomanip>
++#include <locale>
++#include <sstream>
+ #include <sophus/se3.hpp>
+ #include <sophus/so3.hpp>
+ #include <tuple>
+@@ -119,10 +123,64 @@ LinearSystem BuildLinearSystem(const Correspondences &correspondences, const dou
+ 
+     return {JTJ, JTr};
+ }
++// Diagnostic-only: same correspondences and weighted Hessian already used by ICP.
++// Its normalized spectrum is still origin-dependent and is not proof of observability.
++kiss_icp::RegistrationIterationDiagnostics DescribeIteration(
++    const Correspondences &pairs, const Eigen::Matrix6d &JTJ, const Eigen::Vector6d &dx) {
++    kiss_icp::RegistrationIterationDiagnostics out;
++    out.correspondences = pairs.size();
++    out.step_norm = dx.norm();
++    if (!pairs.empty()) {
++        double sum_squared = 0.0;
++        for (const auto &pair : pairs) sum_squared += (pair.first - pair.second).squaredNorm();
++        out.rmse_m = std::sqrt(sum_squared / static_cast<double>(pairs.size()));
++    }
++    if (JTJ.allFinite() && (JTJ.diagonal().array() > 1e-12).all()) {
++        const Eigen::Matrix6d D = JTJ.diagonal().array().sqrt().inverse().matrix().asDiagonal();
++        const Eigen::Matrix6d normalized = D * JTJ * D;
++        Eigen::SelfAdjointEigenSolver<Eigen::Matrix6d> solver(normalized, Eigen::EigenvaluesOnly);
++        if (solver.info() == Eigen::Success && solver.eigenvalues().allFinite()) {
++            out.normalized_hessian_min_eigenvalue = solver.eigenvalues().minCoeff();
++            out.normalized_hessian_max_eigenvalue = solver.eigenvalues().maxCoeff();
++        }
++    }
++    return out;
++}
+ }  // namespace
+ 
+ namespace kiss_icp {
+ 
++std::string RegistrationDiagnosticsJson(const RegistrationDiagnostics &d, std::int32_t seconds,
++                                        std::uint32_t nanoseconds, std::size_t input_points) {
++    std::ostringstream out;
++    out.imbue(std::locale::classic());
++    out << std::setprecision(17);
++    const auto number = [&out](double value) {
++        if (std::isfinite(value)) out << value; else out << "null";
++    };
++    const auto iteration = [&out, &number](const RegistrationIterationDiagnostics &it) {
++        out << "{\"correspondences\":" << it.correspondences << ",\"rmse_m\":";
++        number(it.rmse_m);
++        out << ",\"normalized_hessian_min_eigenvalue\":";
++        number(it.normalized_hessian_min_eigenvalue);
++        out << ",\"normalized_hessian_max_eigenvalue\":";
++        number(it.normalized_hessian_max_eigenvalue);
++        out << ",\"step_norm\":";
++        number(it.step_norm);
++        out << "}";
++    };
++    out << "{\"stamp_sec\":" << seconds << ",\"stamp_nanosec\":" << nanoseconds
++        << ",\"input_points\":" << input_points << ",\"source_points\":" << d.source_points
++        << ",\"map_empty\":" << (d.map_empty ? "true" : "false")
++        << ",\"iterations\":" << d.iterations << ",\"converged\":" << (d.converged ? "true" : "false")
++        << ",\"max_correspondence_distance_m\":";
++    number(d.max_correspondence_distance_m);
++    out << ",\"initial\":"; iteration(d.initial);
++    out << ",\"last_pre_update\":"; iteration(d.last);
++    out << "}";
++    return out.str();
++}
++
+ Registration::Registration(int max_num_iteration, double convergence_criterion, int max_num_threads)
+     : max_num_iterations_(max_num_iteration),
+       convergence_criterion_(convergence_criterion),
+@@ -139,7 +197,14 @@ Sophus::SE3d Registration::AlignPointsToMap(const std::vector<Eigen::Vector3d> &
+                                             const VoxelHashMap &voxel_map,
+                                             const Sophus::SE3d &initial_guess,
+                                             const double max_distance,
+-                                            const double kernel_scale) {
++                                            const double kernel_scale,
++                                            RegistrationDiagnostics *diagnostics) {
++    if (diagnostics) {
++        *diagnostics = RegistrationDiagnostics{};
++        diagnostics->map_empty = voxel_map.Empty();
++        diagnostics->source_points = frame.size();
++        diagnostics->max_correspondence_distance_m = max_distance;
++    }
+     if (voxel_map.Empty()) return initial_guess;
+ 
+     // Equation (9)
+@@ -155,12 +220,21 @@ Sophus::SE3d Registration::AlignPointsToMap(const std::vector<Eigen::Vector3d> &
+         const auto &[JTJ, JTr] = BuildLinearSystem(correspondences, kernel_scale);
+         const Eigen::Vector6d dx = JTJ.ldlt().solve(-JTr);
+         const Sophus::SE3d estimation = Sophus::SE3d::exp(dx);
++        // Only inspect first and last iterations; never change the solver result.
++        const bool converged = dx.norm() < convergence_criterion_;
++        if (diagnostics) {
++            diagnostics->iterations = j + 1;
++            diagnostics->converged = converged;
++            if (j == 0) diagnostics->initial = DescribeIteration(correspondences, JTJ, dx);
++            if (converged || j + 1 == max_num_iterations_)
++                diagnostics->last = DescribeIteration(correspondences, JTJ, dx);
++        }
+         // Equation (12)
+         TransformPoints(estimation, source);
+         // Update iterations
+         T_icp = estimation * T_icp;
+         // Termination criteria
+-        if (dx.norm() < convergence_criterion_) break;
++        if (converged) break;
+     }
+     // Spit the final transformation
+     return T_icp * initial_guess;
+diff --git a/cpp/kiss_icp/core/Registration.hpp b/cpp/kiss_icp/core/Registration.hpp
+index 7daaf50..259fb5c 100644
+--- a/cpp/kiss_icp/core/Registration.hpp
++++ b/cpp/kiss_icp/core/Registration.hpp
+@@ -25,11 +25,37 @@
+ #include <Eigen/Core>
+ #include <sophus/se3.hpp>
+ #include <vector>
++#include <limits>
++#include <cstddef>
++#include <cstdint>
++#include <string>
+ 
+ #include "VoxelHashMap.hpp"
+ 
+ namespace kiss_icp {
+ 
++// Diagnostic values describe the correspondences used *before* an ICP update.
++// They are never used to accept, reject, reset, or change a registration.
++struct RegistrationIterationDiagnostics {
++    std::size_t correspondences = 0;
++    double rmse_m = std::numeric_limits<double>::quiet_NaN();
++    double normalized_hessian_min_eigenvalue = std::numeric_limits<double>::quiet_NaN();
++    double normalized_hessian_max_eigenvalue = std::numeric_limits<double>::quiet_NaN();
++    double step_norm = std::numeric_limits<double>::quiet_NaN();
++};
++struct RegistrationDiagnostics {
++    bool map_empty = false;
++    bool converged = false;
++    int iterations = 0;
++    std::size_t source_points = 0;
++    double max_correspondence_distance_m = 0.0;
++    RegistrationIterationDiagnostics initial;
++    RegistrationIterationDiagnostics last;
++};
++
++std::string RegistrationDiagnosticsJson(const RegistrationDiagnostics &data, std::int32_t seconds,
++                                        std::uint32_t nanoseconds, std::size_t input_points);
++
+ struct Registration {
+     explicit Registration(int max_num_iteration, double convergence_criterion, int max_num_threads);
+ 
+@@ -37,7 +63,8 @@ struct Registration {
+                                   const VoxelHashMap &voxel_map,
+                                   const Sophus::SE3d &initial_guess,
+                                   const double max_correspondence_distance,
+-                                  const double kernel_scale);
++                                  const double kernel_scale,
++                                  RegistrationDiagnostics *diagnostics = nullptr);
+ 
+     int max_num_iterations_;
+     double convergence_criterion_;
+diff --git a/cpp/kiss_icp/pipeline/KissICP.cpp b/cpp/kiss_icp/pipeline/KissICP.cpp
+index c40daaa..01b7b30 100644
+--- a/cpp/kiss_icp/pipeline/KissICP.cpp
++++ b/cpp/kiss_icp/pipeline/KissICP.cpp
+@@ -51,7 +51,8 @@ KissICP::Vector3dVectorTuple KissICP::RegisterFrame(const std::vector<Eigen::Vec
+                                                          local_map_,     // voxel_map
+                                                          initial_guess,  // initial_guess
+                                                          3.0 * sigma,    // max_correspondence_dist
+-                                                         sigma);         // kernel
++                                                         sigma,          // kernel
++                                                         config_.registration_diagnostics ? &registration_diagnostics_ : nullptr);
+ 
+     // Compute the difference between the prediction and the actual estimate
+     const auto model_deviation = initial_guess.inverse() * new_pose;
+diff --git a/cpp/kiss_icp/pipeline/KissICP.hpp b/cpp/kiss_icp/pipeline/KissICP.hpp
+index b95a585..49a886c 100644
+--- a/cpp/kiss_icp/pipeline/KissICP.hpp
++++ b/cpp/kiss_icp/pipeline/KissICP.hpp
+@@ -49,6 +49,9 @@ struct KISSConfig {
+     double convergence_criterion = 0.0001;
+     int max_num_threads = 0;
+ 
++    // Diagnostic-only data; no change to alignment or map updates.
++    bool registration_diagnostics = false;
++
+     // Motion compensation
+     bool deskew = true;
+ };
+@@ -77,6 +80,8 @@ public:
+     const VoxelHashMap &VoxelMap() const { return local_map_; };
+     VoxelHashMap &VoxelMap() { return local_map_; };
+ 
++    const RegistrationDiagnostics &registration_diagnostics() const { return registration_diagnostics_; }
++
+     const Sophus::SE3d &pose() const { return last_pose_; }
+     Sophus::SE3d &pose() { return last_pose_; }
+ 
+@@ -90,6 +95,7 @@ private:
+ 
+     // KISS-ICP pipeline modules
+     KISSConfig config_;
++    RegistrationDiagnostics registration_diagnostics_;
+     Preprocessor preprocessor_;
+     Registration registration_;
+     VoxelHashMap local_map_;
+diff --git a/ros/src/OdometryServer.cpp b/ros/src/OdometryServer.cpp
+index c4b0fbb..1add8c8 100644
+--- a/ros/src/OdometryServer.cpp
++++ b/ros/src/OdometryServer.cpp
+@@ -127,6 +127,10 @@ void OdometryServer::initializeParameters(kiss_icp::pipeline::KISSConfig &config
+     orientation_covariance_ = declare_parameter<double>("orientation_covariance", 0.1);
+     RCLCPP_INFO(this->get_logger(), "\tOrientation covariance: %.2f", orientation_covariance_);
+ 
++    registration_diagnostics_ = declare_parameter<bool>("registration.diagnostics", false);
++    config.registration_diagnostics = registration_diagnostics_;
++    RCLCPP_INFO(this->get_logger(), "\tRegistration diagnostics: %d", registration_diagnostics_);
++
+     config.max_range = declare_parameter<double>("data.max_range", config.max_range);
+     RCLCPP_INFO(this->get_logger(), "\tMax range: %.2f", config.max_range);
+     config.min_range = declare_parameter<double>("data.min_range", config.min_range);
+@@ -173,6 +177,12 @@ void OdometryServer::RegisterFrame(const sensor_msgs::msg::PointCloud2::ConstSha
+ 
+     // Spit the current estimated pose to ROS msgs handling the desired target frame
+     PublishOdometry(kiss_pose, msg->header);
++    if (registration_diagnostics_) {
++        const auto data = kiss_icp::RegistrationDiagnosticsJson(
++            kiss_icp_->registration_diagnostics(), msg->header.stamp.sec,
++            msg->header.stamp.nanosec, points.size());
++        RCLCPP_INFO(get_logger(), "G1_KISS_REGISTRATION %s", data.c_str());
++    }
+     // Publishing these clouds is a bit costly, so do it only if we are debugging
+     if (publish_debug_clouds_) {
+         PublishClouds(frame, keypoints, msg->header);
+diff --git a/ros/src/OdometryServer.hpp b/ros/src/OdometryServer.hpp
+index 78838d5..0199968 100644
+--- a/ros/src/OdometryServer.hpp
++++ b/ros/src/OdometryServer.hpp
+@@ -70,6 +70,7 @@ private:
+     bool invert_odom_tf_;
+     bool publish_odom_tf_;
+     bool publish_debug_clouds_;
++    bool registration_diagnostics_ = false;
+ 
+     /// Data subscribers.
+     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr pointcloud_sub_;
