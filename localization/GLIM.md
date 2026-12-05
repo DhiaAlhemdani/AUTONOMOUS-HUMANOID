@@ -39,15 +39,17 @@ can take considerable time and disk space. The host needs a compatible NVIDIA
 driver and NVIDIA Container Toolkit. The tag used for the CUDA image is not
 pinned by digest. Simulation only; do not use for hardware.
 
-From the repository directory on a Docker host with X11 access:
+From the repository directory on a Docker host with X11 access. The viewer
+uses the same `default` Docker context as the builds, even if your active
+context points to Docker Desktop:
 
 ```bash
 docker --context default build --network=host -t autonomous-humanoid:sim .
 docker --context default build --network=host -f docker/Dockerfile.glim -t autonomous-humanoid:glim .
 docker --context default build --network=host -f docker/Dockerfile.glim-gpu -t autonomous-humanoid:glim-gpu .
-docker/run-viewer.sh --gpu --glim-slam --glim-backend gpu --slam-directory /data/glim-gpu-$(date +%Y%m%d-%H%M%S) --map-viewer --control-panel
+DOCKER_CONTEXT=default docker/run-viewer.sh --gpu --glim-slam --glim-backend gpu --slam-directory /data/glim-gpu-$(date +%Y%m%d-%H%M%S) --map-viewer --control-panel
 # Optional GPU SLAM live smoke test with CPU simulator physics (after the viewer exits):
-docker run --rm --gpus all -e NVIDIA_DRIVER_CAPABILITIES=compute,utility -e G1_TEST_GLIM=1 -e G1_TEST_GLIM_BACKEND=gpu autonomous-humanoid:glim-gpu python3 -m unittest discover -s /workspace/tests -p test_glim_integration.py -v
+docker --context default run --rm --gpus all -e NVIDIA_DRIVER_CAPABILITIES=compute,utility -e G1_TEST_GLIM=1 -e G1_TEST_GLIM_BACKEND=gpu autonomous-humanoid:glim-gpu python3 -m unittest discover -s /workspace/tests -p test_glim_integration.py -v
 ```
 
 Before reserving the run directory, GPU mode requires the upstream GPU
