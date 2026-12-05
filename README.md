@@ -436,6 +436,18 @@ fresh runs using the same motion and retain logs; an apparently stable mesh is
 not proof of accurate odometry or a safe map. Direct walking launch users can
 set `icp_guess_smoothing:=0.5`; the default remains `0.0`.
 
+For an **evaluation-only** comparison, add `--icp-evaluate` to walking SLAM.
+A separate, opt-in process subscribes to simulator torso truth, ICP odometry,
+and ICP status and logs `G1_WALKING_ICP_EVALUATION` every 20 simulation
+seconds and at completion (120 simulation seconds by default, 600 s wall timeout).
+Truth is never fed into SLAM or published as TF. Each trajectory is aligned at
+its first matching sample; the summary shows translation/rotation error, rejected
+samples, tracking gaps and observed losses. It cannot establish map or loop
+closure accuracy, and a single run does not establish robustness. Stop motion
+on tracking loss; if interrupted, the final report is partial. The extra
+subscriptions and analysis can affect timing. Direct walking launch users can
+set `icp_evaluate:=true`.
+
 The former `--icp-no-motion-guess` comparison is disabled: with RTAB-Map
 0.23.14, ICP registered initially but then repeatedly failed with a null guess.
 A null guess is not an identity (zero-motion) guess. Use the default motion

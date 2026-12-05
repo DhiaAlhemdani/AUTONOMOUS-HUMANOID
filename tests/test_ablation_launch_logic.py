@@ -137,6 +137,10 @@ class AblationLaunchLogicTest(unittest.TestCase):
         walking = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(walking)
         description = walking.generate_launch_description()
+        eval_arg = next(a for a in description.args[0] if a.args and a.args[0] == 'icp_evaluate')
+        self.assertEqual(eval_arg.kwargs['default_value'], 'false')
+        evaluator = next(a for a in description.args[0] if a.kwargs.get('executable') == 'g1_evaluate_walking_icp')
+        self.assertEqual(evaluator.kwargs['condition'].args[0].args[0], 'icp_evaluate')
         include = description.args[0][-1]
         args = dict(include.kwargs['launch_arguments'])
         self.assertEqual(args['robot_visuals'].args[0], 'map_viewer')

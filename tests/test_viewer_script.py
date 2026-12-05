@@ -165,6 +165,16 @@ print(json.dumps(sys.argv[1:]))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('requires --gpu', result.stderr)
 
+    def test_icp_evaluation_is_explicit_walking_only(self):
+        normal = self.run_viewer('--walking-slam', '--slam-directory', '/data/walk')
+        self.assertNotIn('icp_evaluate:=true', json.loads(normal.stdout))
+        result = self.run_viewer('--walking-slam', '--slam-directory', '/data/walk2', '--icp-evaluate')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('icp_evaluate:=true', json.loads(result.stdout))
+        invalid = self.run_viewer('--icp-evaluate')
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertIn('requires --walking-slam', invalid.stderr)
+
     def test_icp_guess_smoothing_is_explicit_walking_only(self):
         normal = self.run_viewer('--walking-slam', '--slam-directory', '/data/walk')
         self.assertEqual(normal.returncode, 0, normal.stderr)

@@ -28,6 +28,7 @@ setup(
                                       'g1_seal_slam_calibration = g1_sim.seal_slam_calibration:main',
                                       'g1_evaluate_map = g1_sim.evaluate_map:main',
                                       'g1_evaluate_fusion = g1_sim.evaluate_fusion:main',
+                                      'g1_evaluate_walking_icp = g1_sim.evaluate_walking_icp:main',
                                       'g1_attitude_gate = g1_sim.attitude_gate_node:main',
                                       'g1_record_fusion = g1_sim.record_fusion:main',
                                       'g1_replay_fusion = g1_sim.replay_fusion:main',

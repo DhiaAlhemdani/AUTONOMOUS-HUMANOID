@@ -24,6 +24,8 @@ def generate_launch_description():
         DeclareLaunchArgument('viewer_max_fps', default_value='30.0', description='Maximum MuJoCo viewer refreshes per wall second; 0 is uncapped'),
         DeclareLaunchArgument('performance_logging', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('icp_motion_guess', default_value='true', choices=['true']),
+        DeclareLaunchArgument('icp_evaluate', default_value='false', choices=['true', 'false'],
+                              description='Evaluation-only comparison with simulator truth'),
         DeclareLaunchArgument('icp_guess_smoothing', default_value='0.0', choices=['0.0', '0.5'],
                               description='Experimental ICP velocity-guess smoothing window in seconds'),
         DeclareLaunchArgument('physics_profiling', default_value='false', choices=['true', 'false']),
@@ -36,6 +38,8 @@ def generate_launch_description():
              output='screen', parameters=[{'assumed_floor_z_in_map':
                  ParameterValue(LaunchConfiguration('visual_floor_z'), value_type=float)}],
              condition=IfCondition(LaunchConfiguration('map_viewer'))),
+        Node(package='g1_sim', executable='g1_evaluate_walking_icp', name='g1_walking_icp_evaluation',
+             output='screen', condition=IfCondition(LaunchConfiguration('icp_evaluate'))),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(PathJoinSubstitution([FindPackageShare('g1_sim'), 'launch', 'mapping.launch.py'])),
             launch_arguments={'motion_mode': 'physics', 'locomotion': 'true',
