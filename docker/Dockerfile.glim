@@ -9,6 +9,7 @@ ARG GTSAM_POINTS_REV=00f9fca52b8a24abce3d7ce04f290f135a7615e6
 ARG GLIM_REV=241484f0cbc7886649d4c2566c5518f7e6fcd8d9
 ARG GLIM_ROS_REV=dc567a1d17c69a6deb8e2f275d0d5c90af6990b0
 ARG GLIM_BUILD_JOBS=1
+ENV LD_LIBRARY_PATH=/usr/local/lib:${LD_LIBRARY_PATH}
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential cmake libboost-all-dev libeigen3-dev libfmt-dev libspdlog-dev \
@@ -87,6 +88,9 @@ RUN python3 -c 'import struct; f=open("/tmp/glim-scan.bin", "wb"); [f.write(stru
     && bash -c 'source /opt/ros/jazzy/setup.bash && source /workspace/install/setup.bash && source /opt/glim_ws/install/setup.bash && export LD_LIBRARY_PATH=/opt/glim-deps/lib:${LD_LIBRARY_PATH:-} && cmake -S /tmp/glim-smoke -B /tmp/glim-smoke-build -DGTSAM_DIR=/opt/glim-deps/lib/cmake/GTSAM -DGTSAM_UNSTABLE_DIR=/opt/glim-deps/lib/cmake/GTSAM_UNSTABLE -Dgtsam_points_DIR=/opt/glim-deps/lib/cmake/gtsam_points -DCMAKE_CXX_FLAGS=-I/opt/glim-deps/include && cmake --build /tmp/glim-smoke-build --parallel 1 && /tmp/glim-smoke-build/g1_glim_smoke /workspace/install/share/g1_sim/glim_config /tmp/glim-scan.bin' \
     && rm -rf /tmp/glim-smoke /tmp/glim-smoke-build /tmp/glim-scan.bin
 
+# Keep the overlay launch in sync even when the existing simulation base image
+# was built before a launch-only update. This preserves cached dependency layers.
+COPY src/g1_sim/launch/glim_slam.launch.py /workspace/install/share/g1_sim/launch/glim_slam.launch.py
 COPY docker/glim-entrypoint.sh /glim-entrypoint.sh
 ENTRYPOINT ["/glim-entrypoint.sh"]
 CMD ["bash"]
