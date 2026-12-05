@@ -170,6 +170,7 @@ def _start_nodes(context):
                          'odom_frame_id': 'odom', 'publish_tf': fusion_odometry == 'icp',
                          'publish_null_when_lost': bool(slam_mode == 'mapping' and locomotion), 'wait_for_transform': 0.2,
                          'Odom/GuessMotion': ParameterValue(LaunchConfiguration('icp_motion_guess'), value_type=str),
+                         'Odom/GuessSmoothingDelay': ParameterValue(LaunchConfiguration('icp_guess_smoothing'), value_type=str),
                          'Icp/VoxelSize': ParameterValue('0.08', value_type=str),
                          'Icp/MaxCorrespondenceDistance': ParameterValue('0.25', value_type=str)}],
             remappings=[('scan_cloud', '/g1/fusion/geometry'), ('odom', '/g1/fusion/icp_odom')])
@@ -299,6 +300,8 @@ def generate_launch_description():
         DeclareLaunchArgument('viewer_max_fps', default_value='0.0', description='MuJoCo viewer refresh cap; 0 is uncapped'),
         DeclareLaunchArgument('performance_logging', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('physics_profiling', default_value='false', choices=['true', 'false']),
+        DeclareLaunchArgument('icp_guess_smoothing', default_value='0.0', choices=['0.0', '0.5'],
+                              description='Experimental ICP velocity-guess smoothing window in seconds'),
         DeclareLaunchArgument('icp_motion_guess', default_value='true', choices=['true'],
                               description='Use ICP constant-velocity motion guess'),
         DeclareLaunchArgument('rviz_config', default_value='mapping.rviz', choices=['mapping.rviz', 'walking_slam.rviz']),

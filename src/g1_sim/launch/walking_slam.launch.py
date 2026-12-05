@@ -24,6 +24,8 @@ def generate_launch_description():
         DeclareLaunchArgument('viewer_max_fps', default_value='30.0', description='Maximum MuJoCo viewer refreshes per wall second; 0 is uncapped'),
         DeclareLaunchArgument('performance_logging', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('icp_motion_guess', default_value='true', choices=['true']),
+        DeclareLaunchArgument('icp_guess_smoothing', default_value='0.0', choices=['0.0', '0.5'],
+                              description='Experimental ICP velocity-guess smoothing window in seconds'),
         DeclareLaunchArgument('physics_profiling', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('rviz_software', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('visual_floor_z', default_value='-0.834',
@@ -49,6 +51,7 @@ def generate_launch_description():
                               'performance_logging': LaunchConfiguration('performance_logging'),
                               'physics_profiling': LaunchConfiguration('physics_profiling'),
                               'icp_motion_guess': LaunchConfiguration('icp_motion_guess'),
+                              'icp_guess_smoothing': LaunchConfiguration('icp_guess_smoothing'),
                               # Body meshes are relative to the tracking link; TF supplies SLAM pose.
                               'robot_visuals': LaunchConfiguration('map_viewer'),
                               'rviz_config': 'walking_slam.rviz',

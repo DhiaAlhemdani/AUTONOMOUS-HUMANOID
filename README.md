@@ -420,15 +420,27 @@ received asynchronously and may not correspond to the failed registration.
 cloud point slots include invalid points. The additional best-effort cloud
 subscription has some overhead and may affect timing. RTAB-Map's own preceding
 warnings are needed for a rejection reason; the JSON does not provide one.
-Save the full console output from startup and stop motion as soon as loss is
+Those warnings can be buffered and appear later in the console; compare their
+timestamps. Save the full console output from startup and stop motion as soon as loss is
 reported. Do not assume the snapshot identifies a cause by itself.
+
+For a **diagnostic comparison only**, walking SLAM accepts `--icp-smooth-guess`.
+It sets RTAB-Map `Odom/GuessSmoothingDelay` to 0.5 s (default 0.0), averaging
+recent estimated velocities for the ICP motion guess. In one normal run,
+RTAB-Map rejected the first and final losses because ICP correction exceeded
+its 0.2 m limit; after the final loss the extrapolated guess kept growing.
+Smoothing may reduce noisy predictions but could lag real turns or make
+registration worse, and does not bound extrapolation after loss. It does not
+change ICP acceptance limits, relocalize, or guarantee continuity. Compare
+fresh runs using the same motion and retain logs; an apparently stable mesh is
+not proof of accurate odometry or a safe map. Direct walking launch users can
+set `icp_guess_smoothing:=0.5`; the default remains `0.0`.
 
 The former `--icp-no-motion-guess` comparison is disabled: with RTAB-Map
 0.23.14, ICP registered initially but then repeatedly failed with a null guess.
 A null guess is not an identity (zero-motion) guess. Use the default motion
 prediction; it can itself grow unreasonably after tracking loss, so this is
-not a fix for loss or a guarantee of recovery. The original tracking-loss
-cause remains under investigation. For a fresh test, use a new SLAM directory;
+not a fix for loss or a guarantee of recovery. Why these large corrections arise remains under investigation. For a fresh test, use a new SLAM directory;
 do not continue mapping while tracking is lost.
 
 The walking-SLAM RViz configuration displays the G1 meshes in

@@ -144,6 +144,10 @@ class AblationLaunchLogicTest(unittest.TestCase):
         self.assertEqual(args['performance_logging'].args[0], 'performance_logging')
         self.assertEqual(args['physics_profiling'].args[0], 'physics_profiling')
         self.assertEqual(args['icp_motion_guess'].args[0], 'icp_motion_guess')
+        self.assertEqual(args['icp_guess_smoothing'].args[0], 'icp_guess_smoothing')
+        smooth_arg = next(a for a in description.args[0] if a.args and a.args[0] == 'icp_guess_smoothing')
+        self.assertEqual(smooth_arg.kwargs['default_value'], '0.0')
+        self.assertEqual(smooth_arg.kwargs['choices'], ['0.0', '0.5'])
         guess_arg = next(a for a in description.args[0] if a.args and a.args[0] == 'icp_motion_guess')
         self.assertEqual(guess_arg.kwargs['choices'], ['true'])
         profile_arg = next(a for a in description.args[0] if a.args and a.args[0] == 'physics_profiling')
@@ -185,6 +189,7 @@ class AblationLaunchLogicTest(unittest.TestCase):
             self.assertTrue(nodes['g1_geometry_odometry'].kwargs['parameters'][0]['publish_tf'])
             self.assertTrue(nodes['g1_geometry_odometry'].kwargs['parameters'][0]['publish_null_when_lost'])
             self.assertEqual(nodes['g1_geometry_odometry'].kwargs['parameters'][0]['Odom/GuessMotion'].args[0].args[0], 'icp_motion_guess')
+            self.assertEqual(nodes['g1_geometry_odometry'].kwargs['parameters'][0]['Odom/GuessSmoothingDelay'].args[0].args[0], 'icp_guess_smoothing')
             self.assertIn(('scan_cloud', '/g1/fusion/geometry'), nodes['g1_geometry_odometry'].kwargs['remappings'])
             self.assertNotIn('g1_fusion_ekf', nodes)
             mapper = nodes['rtabmap'].kwargs
