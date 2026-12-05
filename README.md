@@ -273,7 +273,10 @@ DOCKER_CONTEXT=default ./docker/run-viewer.sh --walking-slam \
 Hold a direction button with the mouse to move; release it, move the pointer
 out of the button, or focus another window to request zero velocity. Left/right
 are **forward-moving** turns, not in-place rotation. Speed and yaw sliders set
-bounded requested velocities; actual motion is not guaranteed. The panel also
+bounded requested velocities; the panel defaults to **1.0 m/s forward** and
+caps reverse at 0.5 m/s. A 1.0 m/s request, especially during turns, has not
+been validated and may cause falls or SLAM loss; actual speed is not guaranteed.
+Lower the slider before moving if needed. The panel also
 shows SLAM status when available. Status counts and subscriber detection do
 not confirm controller health, map quality, or localization accuracy.
 
@@ -335,7 +338,7 @@ docker --context default build --network=host -t autonomous-humanoid:sim . 2>&1 
 # Run this only if the build succeeded. Stop with Ctrl+C after the trial.
 DOCKER_CONTEXT=default ./docker/run-viewer.sh --walking-slam \
   --slam-directory "/data/kiss-$stamp" --map-viewer --control-panel \
-  --kiss-icp --icp-evaluate 2>&1 | tee "kiss-walking-$stamp.log"
+  --kiss-icp --cuda-graph --icp-evaluate 2>&1 | tee "kiss-walking-$stamp.log"
 ```
 
 Check the build result before running. In a shell that does not stop on error,

@@ -15,14 +15,24 @@ class HoldControlTest(unittest.TestCase):
         self.assertIsNone(state.command(.3, .2, True))
         self.assertFalse(state.press('forward', False))
         self.assertIsNone(state.command(.3, .2, True))
-        for name, expected in [('forward', (.5, 0., 0.)), ('backward', (-.5, 0., 0.)),
-                               ('left', (.5, 0., .2)), ('right', (.5, 0., -.2))]:
+        for name, expected in [('forward', (1., 0., 0.)), ('backward', (-.5, 0., 0.)),
+                               ('left', (1., 0., .2)), ('right', (1., 0., -.2))]:
             self.assertTrue(state.press(name, True))
             self.assertEqual(state.command(99, 99, True), expected)
         state.stop()
         self.assertIsNone(state.command(.3, .1, True))
         with self.assertRaises(ValueError):
             state.press('unknown', True)
+
+    def test_requested_speed_respects_asymmetric_policy_limits(self):
+        state = HoldControl()
+        for direction, expected in [('forward', 1.), ('left', 1.), ('right', 1.), ('backward', -.5)]:
+            state.press(direction, True)
+            self.assertEqual(state.command(1., .1, True)[0], expected)
+            self.assertEqual(state.command(9., .1, True)[0], expected)
+        state.press('backward', True)
+        self.assertEqual(state.command(.25, .1, True), (-.25, 0., 0.))
+        self.assertEqual(state.command(-1., .1, True), (0., 0., 0.))
 
     def test_disconnect_disarms_and_never_auto_resumes(self):
         state = HoldControl()

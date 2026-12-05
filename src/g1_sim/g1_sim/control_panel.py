@@ -83,13 +83,13 @@ class ControlPanel:
             button.bind('<Leave>', self.leave)
         ttk.Button(controls, text='STOP', style='Stop.TButton', command=self.stop, takefocus=False).grid(
             row=1, column=1, sticky='ew', padx=3, pady=3)
-        ttk.Label(frame, text='Left / right are forward-moving turns.', style='Body.TLabel').pack(anchor='w', pady=(12, 4))
+        ttk.Label(frame, text='Left / right turn while moving forward. Reverse max: 0.5 m/s.', style='Body.TLabel').pack(anchor='w', pady=(12, 4))
 
-        self.speed = tk.DoubleVar(value=.25)
+        self.speed = tk.DoubleVar(value=1.0)
         self.yaw = tk.DoubleVar(value=.15)
         self.speed_text = ttk.Label(frame, style='Body.TLabel')
         self.speed_text.pack(anchor='w', pady=(4, 0))
-        ttk.Scale(frame, from_=0., to=.5, variable=self.speed).pack(fill='x')
+        ttk.Scale(frame, from_=0., to=1.0, variable=self.speed).pack(fill='x')
         self.yaw_text = ttk.Label(frame, style='Body.TLabel')
         self.yaw_text.pack(anchor='w', pady=(4, 0))
         ttk.Scale(frame, from_=0., to=.2, variable=self.yaw).pack(fill='x')
@@ -148,7 +148,7 @@ class ControlPanel:
         command = self.state.command(self.speed.get(), self.yaw.get(), connected)
         self.output.config(text=(f'Command: vx {command[0]:+.2f} m/s  ·  yaw {command[2]:+.2f} rad/s'
                                  if command else 'Command: idle'))
-        self.speed_text.config(text=f'Walking speed  {self.speed.get():.2f} m/s')
+        self.speed_text.config(text=f'Requested forward speed  {self.speed.get():.2f} m/s')
         self.yaw_text.config(text=f'Turn rate  {self.yaw.get():.2f} rad/s')
         status, received = self.node.slam_status, self.node.status_received_at
         if status is None or received is None:
