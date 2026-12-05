@@ -26,6 +26,12 @@ def _start_nodes(context):
     lidar = LaunchConfiguration('multi_lidar').perform(context).lower() in ('true', '1')
     fusion = LaunchConfiguration('sensor_fusion').perform(context).lower() in ('true', '1')
     fusion_odometry = LaunchConfiguration('fusion_odometry').perform(context)
+    rgbd_mode = LaunchConfiguration('rgbd').perform(context)
+    if rgbd_mode not in ('auto', 'true', 'false'):
+        raise ValueError('Unknown RGB-D mode')
+    rgbd_enabled = fusion_odometry != 'kiss' if rgbd_mode == 'auto' else rgbd_mode == 'true'
+    if not rgbd_enabled and fusion_odometry != 'kiss':
+        raise ValueError('RGB-D can currently be disabled only with KISS-ICP')
     kiss_diagnostics = LaunchConfiguration('kiss_registration_diagnostics').perform(context).lower() in ('true', '1')
     kiss_record = LaunchConfiguration('kiss_record_scans').perform(context).lower() in ('true', '1')
     if kiss_record and fusion_odometry != 'kiss':
@@ -109,6 +115,7 @@ def _start_nodes(context):
                      'enable_sensors': True, 'motion_mode': motion, 'physics_backend': physics_backend, 'locomotion': locomotion, 'use_sim_time': False,
                      'cuda_graph': ParameterValue(LaunchConfiguration('cuda_graph'), value_type=bool),
                      'enable_multi_lidar': lidar, 'sensor_fusion': fusion, 'fusion_ablation': ablation,
+                     'enable_rgbd': rgbd_enabled,
                      'fusion_odometry': fusion_odometry, 'slam_landmarks': slam_mode != 'off', 'slam_start': slam_start,
                      'experiment_startup_barrier': ablation, 'experiment_recording': bool(recording_path),
                      'fixture_profile': fixture_profile, 'imu_noise_profile': noise_profile, 'imu_noise_seed': noise_seed,
@@ -118,12 +125,13 @@ def _start_nodes(context):
                      'physics_profiling': ParameterValue(LaunchConfiguration('physics_profiling'), value_type=bool)}])
     mapper_parameters = {'use_sim_time': True, 'frame_id': 'base_link',
                          'odom_frame_id': 'odom', 'map_frame_id': 'map',
-                         'database_path': database, 'subscribe_depth': True,
-                         'subscribe_rgb': True, 'approx_sync': False}
+                         'database_path': database, 'subscribe_depth': rgbd_enabled,
+                         'subscribe_rgb': rgbd_enabled, 'subscribe_rgbd': False, 'subscribe_stereo': False,
+                         'approx_sync': False}
     if fusion:
         mapper_parameters['frame_id'] = 'g1_tracking_link'
     if lidar:
-        # RTAB-Map receives synchronized RGB-D and combined 3D LiDAR hits.
+        # LiDAR is always included; the KISS auto mode disables RGB-D entirely.
         mapper_parameters['subscribe_scan_cloud'] = True
         mapper_parameters['Grid/Sensor'] = ParameterValue('2', value_type=str)
         # A merged cloud has no per-point origins: never ray-clear from base_link.
@@ -145,11 +153,13 @@ def _start_nodes(context):
     if motion == 'kinematic_sweep' or lidar:
         # Retain 3D occupancy points for cloud_map.
         mapper_parameters['Grid/3D'] = ParameterValue('true', value_type=str)
-    remappings = [('rgb/image', '/g1/camera/rgb/image_raw'),
-                  ('depth/image', '/g1/camera/depth/image_raw'),
-                  ('rgb/camera_info', '/g1/camera/camera_info')]
+    remappings = ([('rgb/image', '/g1/camera/rgb/image_raw'),
+                   ('depth/image', '/g1/camera/depth/image_raw'),
+                   ('rgb/camera_info', '/g1/camera/camera_info')] if rgbd_enabled else [])
     if lidar:
-        remappings.append(('scan_cloud', '/g1/lidar/combined'))
+        # In scan-only KISS mode use the exact KISS input, already in tracking frame.
+        scan_topic = '/g1/lidar/combined' if rgbd_enabled else '/g1/fusion/lidar_geometry'
+        remappings.append(('scan_cloud', scan_topic))
     mapper = Node(
         package='rtabmap_slam', executable='rtabmap', namespace='rtabmap',
         name='rtabmap', output='screen', parameters=[mapper_parameters],
@@ -354,6 +364,8 @@ def generate_launch_description():
         DeclareLaunchArgument('localization_map', default_value='', description='Closed RTAB-Map database to copy for localization'),
         DeclareLaunchArgument('kiss_registration_diagnostics', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('kiss_record_scans', default_value='false', choices=['true', 'false']),
+        DeclareLaunchArgument('rgbd', default_value='auto', choices=['auto', 'true', 'false'],
+                              description='Auto disables RGB-D for KISS walking; true restores it'),
         DeclareLaunchArgument('fusion_odometry', default_value='fused', choices=['fused', 'icp', 'kiss'],
                               description='Experimental IMU EKF or geometry-only ICP odometry'),
         DeclareLaunchArgument('sensor_fusion', default_value='false', choices=['true', 'false'],

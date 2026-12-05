@@ -48,7 +48,7 @@ class AblationLaunchLogicTest(unittest.TestCase):
                         'fusion_ablation': 'true', 'fixture_profile': 'straight',
                         'imu_noise_profile': 'none', 'imu_noise_seed': '17', 'database_path': '',
                         'fusion_recording_path': '', 'fusion_odometry': 'fused', 'slam_mode': 'off',
-                        'kiss_registration_diagnostics': 'false', 'kiss_record_scans': 'false',
+                        'kiss_registration_diagnostics': 'false', 'kiss_record_scans': 'false', 'rgbd': 'auto',
                         'slam_directory': '', 'localization_map': '', 'slam_start': 'origin', 'evaluate_slam': 'false',
                         'rviz_software': 'false'}
 
@@ -59,6 +59,9 @@ class AblationLaunchLogicTest(unittest.TestCase):
         actions = self.launch._start_nodes(self.context)
         nodes = {a.kwargs['name']: a for a in actions if 'package' in a.kwargs}
         self.assertEqual(nodes['g1_sim'].kwargs['parameters'][0]['fusion_ablation'], True)
+        self.assertTrue(nodes['g1_sim'].kwargs['parameters'][0]['enable_rgbd'])
+        with self.assertRaisesRegex(ValueError, 'RGB-D'):
+            self.launch._start_nodes({**self.context, 'rgbd': 'false'})
         self.assertTrue(nodes['g1_sim'].kwargs['parameters'][0]['experiment_startup_barrier'])
         for mode in ('depth_only', 'lidar_only'):
             n = nodes[f'g1_{mode}_icp'].kwargs
@@ -246,6 +249,19 @@ class AblationLaunchLogicTest(unittest.TestCase):
                     'slam_mode': 'mapping', 'fixture_profile': 'straight', 'fusion_odometry': 'kiss',
                     'slam_directory': str(Path(tmp) / 'kiss')}
             nodes = {a.kwargs['name']: a for a in self.launch._start_nodes(base) if a.kwargs.get('package')}
+            self.assertFalse(nodes['g1_sim'].kwargs['parameters'][0]['enable_rgbd'])
+            mapper = nodes['rtabmap'].kwargs
+            self.assertFalse(mapper['parameters'][0]['subscribe_rgb'])
+            self.assertFalse(mapper['parameters'][0]['subscribe_depth'])
+            self.assertFalse(mapper['parameters'][0]['subscribe_rgbd'])
+            self.assertFalse(mapper['parameters'][0]['subscribe_stereo'])
+            self.assertTrue(mapper['parameters'][0]['subscribe_scan_cloud'])
+            self.assertIn(('scan_cloud', '/g1/fusion/lidar_geometry'), mapper['remappings'])
+            self.assertFalse(any('camera' in str(remapping) for remapping in mapper['remappings']))
+            restored = {a.kwargs['name']: a for a in self.launch._start_nodes({**base, 'rgbd': 'true', 'slam_directory': str(Path(tmp) / 'restored')}) if a.kwargs.get('package')}
+            self.assertTrue(restored['g1_sim'].kwargs['parameters'][0]['enable_rgbd'])
+            self.assertTrue(restored['rtabmap'].kwargs['parameters'][0]['subscribe_depth'])
+            self.assertIn(('scan_cloud', '/g1/lidar/combined'), restored['rtabmap'].kwargs['remappings'])
             self.assertNotIn('g1_geometry_odometry', nodes)
             self.assertNotIn('g1_fusion_ekf', nodes)
             kiss = nodes['g1_kiss_odometry'].kwargs

@@ -303,3 +303,52 @@ class FusionReplayIntegrationTest(unittest.TestCase):
                     summary = summarize_lines(stream)
                 self.assertTrue(summary['callback_markers'], run.stdout[-25000:])
                 self.assertIn('odometryCallback:odom0', summary['callback_markers'])
+
+
+@unittest.skipUnless(os.environ.get('G1_TEST_KISS_LIDAR') == '1',
+                     'Needs ROS, KISS-ICP, RTAB-Map and a slow CPU simulator')
+class KissLidarMappingIntegrationTest(unittest.TestCase):
+    def test_scan_only_walking_feeds_kiss_and_rtabmap_without_rgbd(self):
+        import rclpy
+        from rclpy.node import Node
+        from nav_msgs.msg import Odometry
+        from sensor_msgs.msg import Image, PointCloud2
+        from rtabmap_msgs.msg import Info
+
+        with tempfile.TemporaryDirectory() as directory:
+            with open(os.path.join(directory, 'kiss-lidar.log'), 'w+') as log:
+                process = subprocess.Popen(
+                    ['ros2', 'launch', 'g1_sim', 'walking_slam.launch.py', 'viewer:=false',
+                     'physics_backend:=cpu', 'odometry_backend:=kiss',
+                     'run_directory:=' + os.path.join(directory, 'map')],
+                    stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                rclpy.init()
+                node = Node('g1_kiss_lidar_mapping_test')
+                scans, odoms, infos, images = [], [], [], []
+                node.create_subscription(PointCloud2, '/g1/fusion/lidar_geometry', scans.append, 10)
+                node.create_subscription(Odometry, '/g1/fusion/icp_odom', odoms.append, 10)
+                node.create_subscription(Info, '/rtabmap/info', infos.append, 10)
+                node.create_subscription(Image, '/g1/camera/rgb/image_raw', images.append, 10)
+                try:
+                    deadline = time.monotonic() + 180
+                    while time.monotonic() < deadline and process.poll() is None:
+                        rclpy.spin_once(node, timeout_sec=0.2)
+                        if scans and odoms and infos:
+                            break
+                    log.flush(); log.seek(0)
+                    output = log.read()[-20000:]
+                    self.assertTrue(scans and scans[-1].header.frame_id == 'g1_tracking_link', output)
+                    self.assertTrue(odoms and odoms[-1].child_frame_id == 'g1_tracking_link', output)
+                    self.assertTrue(infos, 'RTAB-Map did not process scan-only input:\n' + output)
+                    self.assertFalse(images, 'Unexpected camera images')
+                    self.assertEqual(node.count_publishers('/g1/camera/rgb/image_raw'), 0)
+                    self.assertEqual(node.count_publishers('/g1/camera/depth/image_raw'), 0)
+                    self.assertGreaterEqual(node.count_subscribers('/g1/fusion/lidar_geometry'), 2)
+                finally:
+                    node.destroy_node(); rclpy.shutdown()
+                    if process.poll() is None:
+                        os.killpg(process.pid, signal.SIGINT)
+                    try:
+                        process.wait(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(process.pid, signal.SIGKILL); process.wait()

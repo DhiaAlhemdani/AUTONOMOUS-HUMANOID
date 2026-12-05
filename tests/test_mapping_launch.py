@@ -13,7 +13,8 @@ class LaunchSourceTest(unittest.TestCase):
         self.assertEqual(assignments["mapper_parameters['subscribe_scan_cloud']"], 'True')
         self.assertEqual(assignments["mapper_parameters['Grid/Sensor']"], "ParameterValue('2', value_type=str)")
         self.assertEqual(assignments["mapper_parameters['Grid/RayTracing']"], "ParameterValue('false', value_type=str)")
-        self.assertIn("('scan_cloud', '/g1/lidar/combined')", source)
+        self.assertIn("scan_topic = '/g1/lidar/combined' if rgbd_enabled else '/g1/fusion/lidar_geometry'", source)
+        self.assertIn("('scan_cloud', scan_topic)", source)
         self.assertIn("'approx_sync': False", source)
         self.assertIn('rtabmap_lidar_', source)
 

@@ -302,11 +302,13 @@ rebuilt GUI container with `docker --context default exec -it g1-sim
 ### Experimental GPU walking with sensor-driven mapping
 
 `--walking-slam` combines the velocity policy with untethered CUDA physics,
-RGB-D and dual 3D LiDAR, geometry-only ICP odometry and RTAB-Map. It creates a
+dual 3D LiDAR, ICP odometry and RTAB-Map. The default RTAB-Map ICP backend also
+uses RGB-D; KISS mode disables RGB-D as described below. It creates a
 fresh map; localization, IMU-fused walking odometry and SLAM accuracy evaluation
 are **not** enabled in this first integration. The IMU is published but not
-fused in this ICP mode. ICP gets RGB-D geometry and LiDAR hits; RTAB-Map gets
-RGB-D and a merged scan. Neither is fed a ground-truth world pose. The simulated
+fused in this ICP mode. With the default RTAB-Map ICP backend, ICP gets RGB-D
+geometry and LiDAR hits; RTAB-Map gets RGB-D and a merged scan. Neither backend
+is fed a ground-truth world pose. The simulated
 sensor-to-torso transforms do use exact simulator kinematics, and the policy
 itself uses privileged simulator state. This is not an entirely sensor-only
 robot stack or a validated real-world system.
@@ -325,11 +327,17 @@ DOCKER_CONTEXT=default ./docker/run-viewer.sh --walking-slam \
 of RTAB-Map's ICP odometry; it is still an ICP method, not LiDAR–IMU fusion.
 Only KISS publishes `odom → g1_tracking_link`; RTAB-Map remains the graph
 mapper and publishes `map → odom`. KISS sees only the simulated dual-LiDAR
-hits transformed into the torso tracking frame using simulator kinematics; the
-mapper still receives RGB-D and merged LiDAR. No ground-truth world pose is fed
-to either estimator. Scans are instantaneous, have XYZ fields only, and deskew
-is disabled; simulated scan timing is not fabricated. KISS still depends on
-camera-frame publication for the current shared sensor cadence.
+hits transformed into the torso tracking frame using simulator kinematics. In
+KISS walking mode, **RGB-D rendering, image/camera-info publishers and camera TF
+are disabled by default**. RTAB-Map uses scan-only callbacks on that same
+tracking-frame LiDAR topic and odometry TF; it does not subscribe to RGB-D.
+LiDAR still runs at the same nominal 10 Hz simulation cadence. No ground-truth
+world pose is fed to either estimator. Scans are instantaneous, have XYZ fields
+only, and deskew is disabled; simulated scan timing is not fabricated. Removing
+RGB-D does not change KISS's original LiDAR-only input or establish that its
+previous odometry drift is fixed; scan-only mapping is not yet validated.
+For a future direct ROS launch comparison, `rgbd:=true` restores the previous
+RGB-D path. The default `rgbd:=auto` keeps RGB-D enabled for non-KISS modes.
 
 The uninstrumented KISS package built on ROS Jazzy in one user trial, but its
 odometry diverged. The registration-instrumented build has not yet been
@@ -951,9 +959,11 @@ invented. More coverage from two sensors is not a guarantee of full visibility.
 The two `sensor_msgs/PointCloud2` topics `/g1/lidar/left/points` and
 `/g1/lidar/right/points` use their own `g1_lidar_left_link` and
 `g1_lidar_right_link` frames; `/g1/lidar/combined` contains their hits in
-`base_link`. Scans, RGB-D and their TF are sampled at the same simulation time
-(nominally 10 Hz, potentially slower in wall time). RTAB-Map subscribes to the
-combined scan and RGB-D with exact timestamp synchronization and `Grid/Sensor=2`.
+`base_link`. When RGB-D is enabled, scans and RGB-D are sampled at the same
+simulation time (nominally 10 Hz, potentially slower in wall time), and
+RTAB-Map subscribes to both with exact timestamp synchronization. KISS walking
+mode instead disables RGB-D and maps `/g1/fusion/lidar_geometry` in
+`g1_tracking_link`. Both configurations use `Grid/Sensor=2`.
 It is configured with `Grid/3D=true` and `Grid/RayTracing=false`: a merged cloud
 has no per-point sensor origin, so ray-clearing from the base would be invalid.
 Ground segmentation and occupancy filtering still apply; do not treat the map as

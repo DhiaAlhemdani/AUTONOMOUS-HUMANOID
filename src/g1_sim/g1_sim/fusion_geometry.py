@@ -42,14 +42,19 @@ def depth_points(depth, intrinsics, stride=4, max_depth=8.0):
     return np.column_stack(((x - cx) * z / fx, (y - cy) * z / fy, z))
 
 
-def tracking_cloud_parts(depth, intrinsics, torso_pose, camera_pose, lidar_sample):
-    camera_points = depth_points(depth, intrinsics)
-    camera = transform_points(camera_points, relative_pose(torso_pose, camera_pose))
+def tracking_lidar_cloud(torso_pose, lidar_sample):
+    """Transform both instantaneous LiDAR scans into the torso tracking frame."""
     lidar = []
     for side in ('left', 'right'):
         sensor = lidar_sample[side]
         lidar.append(transform_points(sensor['points'], relative_pose(torso_pose, sensor['pose'])))
-    return camera, np.concatenate(lidar, axis=0)
+    return np.concatenate(lidar, axis=0)
+
+
+def tracking_cloud_parts(depth, intrinsics, torso_pose, camera_pose, lidar_sample):
+    camera_points = depth_points(depth, intrinsics)
+    camera = transform_points(camera_points, relative_pose(torso_pose, camera_pose))
+    return camera, tracking_lidar_cloud(torso_pose, lidar_sample)
 
 
 def tracking_cloud(depth, intrinsics, torso_pose, camera_pose, lidar_sample):

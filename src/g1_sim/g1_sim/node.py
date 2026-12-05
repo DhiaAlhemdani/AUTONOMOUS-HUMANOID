@@ -27,6 +27,7 @@ class G1SimNode(Node):
             'G1_MODEL_PATH', '/opt/humanoid/models/unitree_g1/scene.xml'))
         path = self.get_parameter('model_path').value
         self.declare_parameter('enable_sensors', False)
+        self.declare_parameter('enable_rgbd', True)
         self.declare_parameter('motion_mode', 'physics')
         self.declare_parameter('locomotion', False)
         self.declare_parameter('velocity_command_timeout', 1.0)
@@ -44,12 +45,15 @@ class G1SimNode(Node):
         self.declare_parameter('imu_noise_profile', 'none')
         self.declare_parameter('imu_noise_seed', 17)
         self.sensors_enabled = self.get_parameter('enable_sensors').value
+        self.rgbd_enabled = self.get_parameter('enable_rgbd').value
         motion_mode = self.get_parameter('motion_mode').value
         self.lidar_enabled = self.get_parameter('enable_multi_lidar').value
         self.sensor_fusion = self.get_parameter('sensor_fusion').value
         self.fusion_odometry = self.get_parameter('fusion_odometry').value
         if self.fusion_odometry not in ('fused', 'icp', 'kiss'):
             raise ValueError('Unknown fusion odometry mode')
+        if not self.rgbd_enabled and not (self.sensors_enabled and self.sensor_fusion and self.lidar_enabled and self.fusion_odometry == 'kiss'):
+            raise ValueError('Disabling RGB-D currently requires sensor fusion with KISS and multi-LiDAR')
         self.fusion_ablation = self.get_parameter('fusion_ablation').value
         self.experiment_startup_barrier = self.get_parameter('experiment_startup_barrier').value
         self.experiment_recording = self.get_parameter('experiment_recording').value
@@ -91,7 +95,8 @@ class G1SimNode(Node):
                                for side in ('left', 'right')}
             self.lidar_combined_pub = self.create_publisher(PointCloud2, '/g1/lidar/combined', 10)
             if self.sensor_fusion:
-                self.fusion_cloud_pub = self.create_publisher(PointCloud2, '/g1/fusion/geometry', 10)
+                if self.rgbd_enabled:
+                    self.fusion_cloud_pub = self.create_publisher(PointCloud2, '/g1/fusion/geometry', 10)
                 if self.fusion_odometry == 'kiss':
                     self.lidar_tracking_pub = self.create_publisher(PointCloud2, '/g1/fusion/lidar_geometry', 10)
                 if self.fusion_ablation:
@@ -144,12 +149,16 @@ class G1SimNode(Node):
                           'noise_model': 'independent per-sample zero-mean Gaussian; no bias or random walk',
                           'covariance_note': 'fixed assumed covariance in both noise profiles',
                           'fusion_ablation': self.fusion_ablation, 'fusion_odometry': self.fusion_odometry,
+                          'rgbd_enabled': self.rgbd_enabled,
                           'experiment_startup_barrier': self.experiment_startup_barrier,
                           'experiment_recording': self.experiment_recording}
                 self.test_config_pub.publish(String(data=json.dumps(config)))
-            self.rgb_pub = self.create_publisher(Image, '/g1/camera/rgb/image_raw', 10)
-            self.depth_pub = self.create_publisher(Image, '/g1/camera/depth/image_raw', 10)
-            self.info_pub = self.create_publisher(CameraInfo, '/g1/camera/camera_info', 10)
+            self.rgb_pub = self.depth_pub = self.info_pub = None
+            if self.rgbd_enabled:
+                self.rgb_pub = self.create_publisher(Image, '/g1/camera/rgb/image_raw', 10)
+                self.depth_pub = self.create_publisher(Image, '/g1/camera/depth/image_raw', 10)
+                self.info_pub = self.create_publisher(CameraInfo, '/g1/camera/camera_info', 10)
+            self.get_logger().info(f'RGB-D camera rendering and publication enabled: {self.rgbd_enabled}')
         self.declare_parameter('viewer', False)
         self.declare_parameter('viewer_max_fps', 0.0)
         self.declare_parameter('performance_logging', False)
@@ -279,13 +288,14 @@ class G1SimNode(Node):
                 visuals = (self.robot_visuals.snapshot()
                            if self.robot_visuals and self.tick_count % 20 == 0 else None)
             if self.sensors and self.tick_count % 10 == 0:
-                try:
-                    with self.performance.measure('rgbd_render'):
-                        images = self.sensors.render()
-                except Exception as exc:
-                    self.get_logger().error(
-                        f'RGB-D rendering failed: {exc}. Check EGL/Mesa support.')
-                    raise
+                if self.rgbd_enabled:
+                    try:
+                        with self.performance.measure('rgbd_render'):
+                            images = self.sensors.render()
+                    except Exception as exc:
+                        self.get_logger().error(
+                            f'RGB-D rendering failed: {exc}. Check EGL/Mesa support.')
+                        raise
                 if self.lidars:
                     with self.performance.measure('lidar_raycast'):
                         lidar_sample = self.lidars.sample()
@@ -365,9 +375,11 @@ class G1SimNode(Node):
         if self.sensor_fusion:
             # Publish articulated sensor extrinsics, but never world-to-robot ground truth.
             from .fusion_geometry import relative_pose
+            links = [('base_link', 'base'), ('imu_link', 'imu')]
+            if self.rgbd_enabled:
+                links.append(('camera_optical_frame', 'camera'))
             transforms = [self.transform(stamp, child, relative_pose(samples['torso'], samples[key]), 'g1_tracking_link')
-                          for child, key in [('base_link', 'base'), ('imu_link', 'imu'),
-                                             ('camera_optical_frame', 'camera')]]
+                          for child, key in links]
             if lidar_sample is not None:
                 for side in ('left', 'right'):
                     transforms.append(self.transform(stamp, f'g1_lidar_{side}_link',
@@ -375,8 +387,9 @@ class G1SimNode(Node):
                                                     'g1_tracking_link'))
         else:
             transforms = [self.transform(stamp, 'base_link', samples['base']),
-                          self.transform(stamp, 'imu_link', samples['imu']),
-                          self.transform(stamp, 'camera_optical_frame', samples['camera'])]
+                          self.transform(stamp, 'imu_link', samples['imu'])]
+            if self.rgbd_enabled:
+                transforms.append(self.transform(stamp, 'camera_optical_frame', samples['camera']))
             if lidar_sample is not None:
                 for side in ('left', 'right'):
                     transforms.append(self.transform(stamp, f'g1_lidar_{side}_link', lidar_sample[side]['pose']))
@@ -414,6 +427,28 @@ class G1SimNode(Node):
             imu.angular_velocity.x, imu.angular_velocity.y, imu.angular_velocity.z = map(float, gyro)
             imu.linear_acceleration.x, imu.linear_acceleration.y, imu.linear_acceleration.z = map(float, accel)
             self.imu_pub.publish(imu)
+        if lidar_sample is not None:
+            for side in ('left', 'right'):
+                cloud = self.make_cloud(stamp, f'g1_lidar_{side}_link', lidar_sample[side]['points'])
+                self.lidar_pubs[side].publish(cloud)
+            self.lidar_combined_pub.publish(self.make_cloud(stamp, 'base_link', lidar_sample['combined']))
+            if self.sensor_fusion:
+                from .fusion_geometry import tracking_cloud_parts, tracking_lidar_cloud
+                if images is None:
+                    lidar = tracking_lidar_cloud(samples['torso'], lidar_sample)
+                else:
+                    depth = images[1]
+                    intrinsics = self.sensors.camera_intrinsics()
+                    camera, lidar = tracking_cloud_parts(depth, intrinsics, samples['torso'], samples['camera'], lidar_sample)
+                    cloud = np.concatenate((camera, lidar), axis=0)
+                    self.fusion_cloud_pub.publish(self.make_cloud(stamp, 'g1_tracking_link', cloud))
+                if self.fusion_odometry == 'kiss':
+                    self.lidar_tracking_pub.publish(self.make_cloud(stamp, 'g1_tracking_link', lidar))
+                if self.fusion_ablation:
+                    for name, points in (('depth_only', camera), ('lidar_only', lidar)):
+                        self.ablation_cloud_pubs[name].publish(self.make_cloud(stamp, 'g1_tracking_link', points))
+            coverage = dict(lidar_sample['coverage'], sim_time_s=stamp.sec + stamp.nanosec / 1e9)
+            self.lidar_coverage_pub.publish(String(data=json.dumps(coverage)))
         if images is None:
             return
         rgb, depth = images
@@ -437,23 +472,6 @@ class G1SimNode(Node):
         info.k = [fx, 0.0, cx, 0.0, fy, cy, 0.0, 0.0, 1.0]
         info.r = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
         info.p = [fx, 0.0, cx, 0.0, 0.0, fy, cy, 0.0, 0.0, 0.0, 1.0, 0.0]
-        if lidar_sample is not None:
-            for side in ('left', 'right'):
-                cloud = self.make_cloud(stamp, f'g1_lidar_{side}_link', lidar_sample[side]['points'])
-                self.lidar_pubs[side].publish(cloud)
-            self.lidar_combined_pub.publish(self.make_cloud(stamp, 'base_link', lidar_sample['combined']))
-            if self.sensor_fusion:
-                from .fusion_geometry import tracking_cloud_parts
-                camera, lidar = tracking_cloud_parts(depth, (fx, fy, cx, cy), samples['torso'], samples['camera'], lidar_sample)
-                cloud = np.concatenate((camera, lidar), axis=0)
-                self.fusion_cloud_pub.publish(self.make_cloud(stamp, 'g1_tracking_link', cloud))
-                if self.fusion_odometry == 'kiss':
-                    self.lidar_tracking_pub.publish(self.make_cloud(stamp, 'g1_tracking_link', lidar))
-                if self.fusion_ablation:
-                    for name, points in (('depth_only', camera), ('lidar_only', lidar)):
-                        self.ablation_cloud_pubs[name].publish(self.make_cloud(stamp, 'g1_tracking_link', points))
-            coverage = dict(lidar_sample['coverage'], sim_time_s=stamp.sec + stamp.nanosec / 1e9)
-            self.lidar_coverage_pub.publish(String(data=json.dumps(coverage)))
         self.info_pub.publish(info)
         self.rgb_pub.publish(rgb_msg)
         self.depth_pub.publish(depth_msg)

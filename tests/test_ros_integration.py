@@ -291,6 +291,49 @@ class RosIntegrationTest(unittest.TestCase):
             rclpy.shutdown()
 
     @patch('g1_sim.sensors.G1Sensors.render')
+    def test_kiss_lidar_only_publishes_scans_without_camera_or_world_tf(self, render):
+        rclpy.init()
+        node = client = None
+        executor = SingleThreadedExecutor()
+        try:
+            node = G1SimNode(parameter_overrides=[Parameter('enable_sensors', value=True),
+                Parameter('enable_rgbd', value=False), Parameter('enable_multi_lidar', value=True),
+                Parameter('sensor_fusion', value=True), Parameter('motion_mode', value='tethered_test'),
+                Parameter('fusion_odometry', value='kiss')])
+            self.assertIsNone(node.rgb_pub)
+            self.assertIsNone(node.depth_pub)
+            self.assertIsNone(node.info_pub)
+            client = Node('g1_kiss_lidar_only_test')
+            clouds, combined, transforms, truth, camera = [], [], [], [], []
+            client.create_subscription(PointCloud2, '/g1/fusion/lidar_geometry', clouds.append, 10)
+            client.create_subscription(PointCloud2, '/g1/lidar/combined', combined.append, 10)
+            client.create_subscription(TFMessage, '/tf', transforms.append, 10)
+            client.create_subscription(PoseStamped, '/g1/ground_truth/tracking_pose', truth.append, 10)
+            client.create_subscription(Image, '/g1/camera/rgb/image_raw', camera.append, 10)
+            executor.add_node(node)
+            executor.add_node(client)
+            deadline = time.monotonic() + 20
+            while not all([clouds, combined, transforms, truth]) and time.monotonic() < deadline:
+                executor.spin_once(timeout_sec=0.1)
+            self.assertTrue(all([clouds, combined, transforms, truth]))
+            self.assertEqual(clouds[-1].header.frame_id, 'g1_tracking_link')
+            self.assertGreater(clouds[-1].width, 0)
+            self.assertEqual(combined[-1].header.frame_id, 'base_link')
+            self.assertEqual(truth[-1].header.frame_id, 'ground_truth_world')
+            self.assertFalse(camera)
+            render.assert_not_called()
+            for msg in transforms:
+                self.assertFalse(any(t.child_frame_id == 'camera_optical_frame' for t in msg.transforms))
+                self.assertFalse(any(t.header.frame_id == 'ground_truth_world' for t in msg.transforms))
+        finally:
+            executor.shutdown()
+            if client is not None:
+                client.destroy_node()
+            if node is not None:
+                node.destroy_node()
+            rclpy.shutdown()
+
+    @patch('g1_sim.sensors.G1Sensors.render')
     def test_fusion_geometry_and_tf_do_not_expose_world_pose(self, render):
         render.return_value = (np.zeros((240, 320, 3), dtype=np.uint8),
                                np.ones((240, 320), dtype=np.float32))
