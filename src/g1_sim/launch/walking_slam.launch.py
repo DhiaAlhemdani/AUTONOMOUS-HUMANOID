@@ -2,13 +2,22 @@
 import os
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
 from launch.conditions import IfCondition
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.substitutions import FindPackageShare
+
+
+def _validate_odometry(context):
+    if LaunchConfiguration('odometry_backend').perform(context) == 'kiss':
+        if LaunchConfiguration('icp_lidar_comparison').perform(context).lower() in ('true', '1'):
+            raise ValueError('The RTAB-Map ICP comparison is not supported with KISS-ICP')
+        if LaunchConfiguration('icp_guess_smoothing').perform(context) != '0.0':
+            raise ValueError('ICP guess smoothing applies only to RTAB-Map ICP')
+    return []
 
 
 def generate_launch_description():
@@ -24,6 +33,7 @@ def generate_launch_description():
         DeclareLaunchArgument('viewer_max_fps', default_value='30.0', description='Maximum MuJoCo viewer refreshes per wall second; 0 is uncapped'),
         DeclareLaunchArgument('performance_logging', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('icp_motion_guess', default_value='true', choices=['true']),
+        DeclareLaunchArgument('odometry_backend', default_value='icp', choices=['icp', 'kiss']),
         DeclareLaunchArgument('icp_lidar_comparison', default_value='false', choices=['true', 'false'],
                               description='Independent LiDAR-only ICP control; never used by SLAM'),
         DeclareLaunchArgument('icp_evaluate', default_value='false', choices=['true', 'false'],
@@ -34,6 +44,7 @@ def generate_launch_description():
         DeclareLaunchArgument('rviz_software', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('visual_floor_z', default_value='-0.834',
                               description='Assumed map-frame floor offset for RViz only, in metres'),
+        OpaqueFunction(function=_validate_odometry),
         Node(package='g1_sim', executable='g1_control_panel', name='g1_control_panel',
              output='screen', condition=IfCondition(LaunchConfiguration('control_panel'))),
         Node(package='g1_sim', executable='g1_grid_visualization', name='g1_grid_visualization',
@@ -41,7 +52,8 @@ def generate_launch_description():
                  ParameterValue(LaunchConfiguration('visual_floor_z'), value_type=float)}],
              condition=IfCondition(LaunchConfiguration('map_viewer'))),
         Node(package='g1_sim', executable='g1_evaluate_walking_icp', name='g1_walking_icp_evaluation',
-             output='screen', arguments=['--compare-lidar', LaunchConfiguration('icp_lidar_comparison')],
+             output='screen', arguments=['--compare-lidar', LaunchConfiguration('icp_lidar_comparison'),
+                                         '--backend', LaunchConfiguration('odometry_backend')],
              condition=IfCondition(LaunchConfiguration('icp_evaluate'))),
         # An isolated sensor-only control. It cannot publish TF or feed mapper/primary odometry.
         Node(package='rtabmap_odom', executable='icp_odometry', name='g1_lidar_only_odometry',
@@ -61,7 +73,7 @@ def generate_launch_description():
                               'physics_backend': LaunchConfiguration('physics_backend'),
                               'cuda_graph': LaunchConfiguration('cuda_graph'),
                               'multi_lidar': 'true', 'sensor_fusion': 'true',
-                              'slam_mode': 'mapping', 'fusion_odometry': 'icp',
+                              'slam_mode': 'mapping', 'fusion_odometry': LaunchConfiguration('odometry_backend'),
                               'fixture_profile': 'straight', 'slam_start': 'origin',
                               'evaluate_slam': 'false',
                               'slam_directory': LaunchConfiguration('run_directory'),

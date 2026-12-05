@@ -137,6 +137,11 @@ class AblationLaunchLogicTest(unittest.TestCase):
         walking = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(walking)
         description = walking.generate_launch_description()
+        kiss_context = {'odometry_backend': 'kiss', 'icp_lidar_comparison': 'false', 'icp_guess_smoothing': '0.0'}
+        self.assertEqual(walking._validate_odometry(kiss_context), [])
+        for opts in ({'icp_lidar_comparison': 'true'}, {'icp_guess_smoothing': '0.5'}):
+            with self.assertRaises(ValueError):
+                walking._validate_odometry({**kiss_context, **opts})
         eval_arg = next(a for a in description.args[0] if a.args and a.args[0] == 'icp_evaluate')
         self.assertEqual(eval_arg.kwargs['default_value'], 'false')
         evaluator = next(a for a in description.args[0] if a.kwargs.get('executable') == 'g1_evaluate_walking_icp')
@@ -152,6 +157,7 @@ class AblationLaunchLogicTest(unittest.TestCase):
         include = description.args[0][-1]
         args = dict(include.kwargs['launch_arguments'])
         self.assertEqual(args['robot_visuals'].args[0], 'map_viewer')
+        self.assertEqual(args['fusion_odometry'].args[0], 'odometry_backend')
         self.assertEqual(args['viewer_max_fps'].args[0], 'viewer_max_fps')
         self.assertEqual(args['performance_logging'].args[0], 'performance_logging')
         self.assertEqual(args['physics_profiling'].args[0], 'physics_profiling')
@@ -179,7 +185,7 @@ class AblationLaunchLogicTest(unittest.TestCase):
         self.assertEqual(declaration.kwargs['default_value'], 'true')
         self.assertEqual(args['rviz_software'].args[0], 'rviz_software')
         for key, value in {'motion_mode': 'physics', 'locomotion': 'true', 'sensor_fusion': 'true',
-                           'multi_lidar': 'true', 'slam_mode': 'mapping', 'fusion_odometry': 'icp',
+                           'multi_lidar': 'true', 'slam_mode': 'mapping',
                            'rviz_config': 'walking_slam.rviz', 'fixture_profile': 'straight', 'evaluate_slam': 'false'}.items():
             self.assertEqual(args[key], value)
 
@@ -225,6 +231,31 @@ class AblationLaunchLogicTest(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         self.launch._start_nodes(new)
                     self.assertFalse(Path(new['slam_directory']).exists())
+
+    def test_kiss_walking_has_single_tf_authority_and_lidar_only_input(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            base = {**self.context, 'physics_backend': 'warp_cuda', 'motion_mode': 'physics',
+                    'locomotion': 'true', 'fusion_ablation': 'false', 'evaluate_fusion': 'false',
+                    'slam_mode': 'mapping', 'fixture_profile': 'straight', 'fusion_odometry': 'kiss',
+                    'slam_directory': str(Path(tmp) / 'kiss')}
+            nodes = {a.kwargs['name']: a for a in self.launch._start_nodes(base) if a.kwargs.get('package')}
+            self.assertNotIn('g1_geometry_odometry', nodes)
+            self.assertNotIn('g1_fusion_ekf', nodes)
+            kiss = nodes['g1_kiss_odometry'].kwargs
+            self.assertTrue(kiss['parameters'][0]['publish_odom_tf'])
+            self.assertFalse(kiss['parameters'][0]['data.deskew'])
+            self.assertEqual(kiss['parameters'][0]['base_frame'], 'g1_tracking_link')
+            self.assertEqual(kiss['parameters'][0]['lidar_odom_frame'], 'odom')
+            self.assertIn(('pointcloud_topic', '/g1/fusion/lidar_geometry'), kiss['remappings'])
+            self.assertIn(('kiss/odometry', '/g1/fusion/icp_odom'), kiss['remappings'])
+            self.assertEqual(nodes['g1_slam_monitor'].kwargs['parameters'][0]['odometry_mode'], 'kiss')
+            self.assertFalse(any('ground_truth' in str(v) for v in kiss['remappings']))
+            self.assertEqual(nodes['g1_sim'].kwargs['parameters'][0]['fusion_odometry'], 'kiss')
+            invalid = {**base, 'slam_mode': 'localization', 'slam_directory': str(Path(tmp) / 'bad')}
+            with self.assertRaises(ValueError):
+                self.launch._start_nodes(invalid)
+            self.assertFalse(Path(invalid['slam_directory']).exists())
 
     def test_slam_wrapper_disables_truth_based_robot_markers(self):
         path = Path(__file__).resolve().parent.parent / 'src/g1_sim/launch/slam.launch.py'

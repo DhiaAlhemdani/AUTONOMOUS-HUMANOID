@@ -110,6 +110,16 @@ class PanelInteractionTest(unittest.TestCase):
         self.panel.loop()
         self.assertIn('accuracy unverified', self.panel.slam.config.call_args.kwargs['text'])
 
+    def test_kiss_reports_unknown_accuracy_and_stale_stream(self):
+        import time
+        self.node.slam_status = {'odometry_mode': 'kiss', 'odometry_wall_age_s': .1}
+        self.node.status_received_at = time.monotonic()
+        self.panel.loop()
+        self.assertIn('tracking/accuracy unknown', self.panel.slam.config.call_args.kwargs['text'])
+        self.node.slam_status['odometry_wall_age_s'] = 10.
+        self.panel.loop()
+        self.assertIn('missing or stale', self.panel.slam.config.call_args.kwargs['text'])
+
     def test_disconnected_press_never_sends_motion(self):
         self.node.pub.get_subscription_count.return_value = 0
         self.panel.press('forward')

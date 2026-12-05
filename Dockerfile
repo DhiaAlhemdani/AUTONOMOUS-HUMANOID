@@ -17,7 +17,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     G1_PHYSICS_BACKEND=warp_cuda
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    git libgl1 libegl1 libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libx11-6 libxcursor1 \
+    git libeigen3-dev libtbb-dev robin-map-dev libgl1 libegl1 libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libx11-6 libxcursor1 \
     libxi6 libxinerama1 libxrandr2 python3-pip python3-colcon-common-extensions \
     ros-jazzy-sensor-msgs ros-jazzy-rosgraph-msgs ros-jazzy-tf2-ros \
     ros-jazzy-rtabmap-slam ros-jazzy-rtabmap-odom \
@@ -80,6 +80,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /workspace
 COPY src /workspace/src
+# KISS-ICP is MIT licensed. Keep ROS wrapper and core together so colcon builds
+# the exact pinned source instead of fetching an unpinned core at configure time.
+ARG KISS_ICP_REV=1ffa7d7512f10bfc8b1185095011fa31184019e3
+RUN git init -q /workspace/src/kiss-icp \
+    && git -C /workspace/src/kiss-icp remote add origin https://github.com/PRBonn/kiss-icp.git \
+    && git -C /workspace/src/kiss-icp fetch -q --depth 1 origin "$KISS_ICP_REV" \
+    && git -C /workspace/src/kiss-icp checkout -q --detach FETCH_HEAD \
+    && rm -rf /workspace/src/kiss-icp/.git
 COPY scripts /workspace/scripts
 COPY wheelhouse/SHA256SUMS /workspace/wheelhouse/SHA256SUMS
 COPY gpu-wheelhouse/SHA256SUMS /workspace/gpu-wheelhouse/SHA256SUMS

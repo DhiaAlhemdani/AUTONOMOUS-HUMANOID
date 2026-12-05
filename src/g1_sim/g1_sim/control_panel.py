@@ -164,6 +164,12 @@ class ControlPanel:
                     f'Last RTAB-Map info: {info}')
         if status is not None and received is not None:
             age = status.get('icp_info_wall_age_s')
+            if status.get('odometry_mode') == 'kiss':
+                odom_age = status.get('odometry_wall_age_s')
+                if now - received > 12 or not isinstance(odom_age, (int, float)) or not math.isfinite(odom_age) or odom_age < 0 or odom_age + now - received > 5:
+                    text += '\nKISS odometry: missing or stale — stop moving'
+                else:
+                    text += '\nKISS odometry received; tracking/accuracy unknown'
             if status.get('odometry_mode') == 'icp':
                 if now - received > 12 or not isinstance(age, (int, float)) or not math.isfinite(age) or age < 0 or age + now - received > 5:
                     text += '\nICP status: unknown or stale'

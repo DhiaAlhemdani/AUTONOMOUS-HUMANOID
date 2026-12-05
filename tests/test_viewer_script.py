@@ -165,6 +165,15 @@ print(json.dumps(sys.argv[1:]))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('requires --gpu', result.stderr)
 
+    def test_kiss_icp_is_explicit_and_incompatible_with_legacy_diagnostics(self):
+        result = self.run_viewer('--walking-slam', '--slam-directory', '/data/kiss', '--kiss-icp', '--icp-evaluate')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('odometry_backend:=kiss', json.loads(result.stdout))
+        self.assertIn('icp_evaluate:=true', json.loads(result.stdout))
+        for opts in [('--kiss-icp',), ('--walking-slam', '--slam-directory', '/data/kiss', '--kiss-icp', '--icp-smooth-guess'),
+                     ('--walking-slam', '--slam-directory', '/data/kiss', '--kiss-icp', '--icp-lidar-comparison')]:
+            self.assertNotEqual(self.run_viewer(*opts).returncode, 0)
+
     def test_icp_lidar_comparison_is_opt_in_and_enables_evaluator(self):
         normal = self.run_viewer('--walking-slam', '--slam-directory', '/data/walk')
         self.assertNotIn('icp_lidar_comparison:=true', json.loads(normal.stdout))

@@ -35,13 +35,15 @@ def _start_nodes(context):
     if evaluate_slam and slam_mode == 'off':
         raise ValueError('SLAM evaluation requires SLAM mode')
     localization_map = LaunchConfiguration('localization_map').perform(context)
-    if fusion_odometry not in ('fused', 'icp') or slam_mode not in ('off', 'mapping', 'localization'):
+    if fusion_odometry not in ('fused', 'icp', 'kiss') or slam_mode not in ('off', 'mapping', 'localization'):
         raise ValueError('Unknown SLAM or odometry mode')
-    if fusion_odometry == 'icp' and not fusion:
+    if fusion_odometry in ('icp', 'kiss') and not fusion:
         raise ValueError('ICP odometry requires sensor_fusion:=true')
     if slam_mode != 'off' and (not fusion or not lidar or not (motion == 'tethered_test' or (motion == 'physics' and locomotion))):
         raise ValueError('SLAM requires sensor_fusion, multi_lidar, and either tethered_test or untethered locomotion')
-    if slam_mode != 'off' and locomotion and (slam_mode != 'mapping' or evaluate_slam or slam_start != 'origin' or fusion_odometry != 'icp'):
+    if fusion_odometry == 'kiss' and not (slam_mode == 'mapping' and locomotion and motion == 'physics'):
+        raise ValueError('KISS-ICP is currently supported only in walking SLAM mapping')
+    if slam_mode != 'off' and locomotion and (slam_mode != 'mapping' or evaluate_slam or slam_start != 'origin' or fusion_odometry not in ('icp', 'kiss')):
         raise ValueError('Walking SLAM currently supports ICP mapping from origin only, without calibration evaluation')
     if fusion and (motion not in ('physics', 'tethered_test') or not lidar):
         raise ValueError('sensor_fusion requires physics or tethered_test mode and multi_lidar:=true')
@@ -190,7 +192,18 @@ def _start_nodes(context):
                                          True, True, True],
                          'imu0_remove_gravitational_acceleration': True}],
             remappings=[('odometry/filtered', '/g1/fusion/odometry')])
-        fusion_nodes = [imu_filter, icp, ekf] if fusion_odometry == 'fused' else [icp]
+        if fusion_odometry == 'kiss':
+            # LiDAR-only instantaneous scan already expressed in the tracking frame.
+            # This is the only odom->tracking TF publisher; no ground-truth input.
+            kiss = Node(package='kiss_icp', executable='kiss_icp_node', name='g1_kiss_odometry',
+                        output='screen', parameters=[{'use_sim_time': True, 'base_frame': 'g1_tracking_link',
+                            'lidar_odom_frame': 'odom', 'publish_odom_tf': True, 'invert_odom_tf': False,
+                            'data.deskew': False, 'data.max_range': 10.0, 'data.min_range': 0.1}],
+                        remappings=[('pointcloud_topic', '/g1/fusion/lidar_geometry'),
+                                    ('kiss/odometry', '/g1/fusion/icp_odom')])
+            fusion_nodes = [kiss]
+        else:
+            fusion_nodes = [imu_filter, icp, ekf] if fusion_odometry == 'fused' else [icp]
         if ablation:
             # Independent controls; none publishes TF or feeds the primary EKF/mapper.
             for mode in ('depth_only', 'lidar_only'):
@@ -326,7 +339,7 @@ def generate_launch_description():
                               description='Graph SLAM or localization against a saved map'),
         DeclareLaunchArgument('slam_directory', default_value='', description='New absolute directory for this SLAM run'),
         DeclareLaunchArgument('localization_map', default_value='', description='Closed RTAB-Map database to copy for localization'),
-        DeclareLaunchArgument('fusion_odometry', default_value='fused', choices=['fused', 'icp'],
+        DeclareLaunchArgument('fusion_odometry', default_value='fused', choices=['fused', 'icp', 'kiss'],
                               description='Experimental IMU EKF or geometry-only ICP odometry'),
         DeclareLaunchArgument('sensor_fusion', default_value='false', choices=['true', 'false'],
                               description='Experimental depth/LiDAR ICP plus IMU EKF (physics only)'),

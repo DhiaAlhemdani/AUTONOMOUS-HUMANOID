@@ -1,5 +1,6 @@
 """Report graph SLAM evidence; does not subscribe to or feed ground truth."""
 import json
+import math
 import time
 
 import rclpy
@@ -8,6 +9,7 @@ from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
 from rtabmap_msgs.msg import Info, MapGraph, OdomInfo
 from std_msgs.msg import String
 from sensor_msgs.msg import PointCloud2
+from nav_msgs.msg import Odometry
 from tf2_msgs.msg import TFMessage
 
 from .slam_status import SlamStatus
@@ -26,7 +28,7 @@ class SlamMonitor(Node):
         self.declare_parameter('odometry_mode', 'icp')
         self.stats = SlamStatus(self.get_parameter('mode').value, self.get_parameter('database_path').value,
                                 self.get_parameter('odometry_mode').value)
-        self.last_info_wall = self.last_graph_wall = self.last_icp_wall = None
+        self.last_info_wall = self.last_graph_wall = self.last_icp_wall = self.last_odom_wall = None
         self.icp_diagnostics = IcpDiagnostics()
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
         self.pub = self.create_publisher(String, '/g1/slam/status', qos)
@@ -39,6 +41,8 @@ class SlamMonitor(Node):
             # Best effort can match either reliable or best-effort sensor publishers.
             cloud_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
             self.create_subscription(PointCloud2, '/g1/fusion/geometry', self.on_cloud, cloud_qos)
+        elif self.stats.odometry_mode == 'kiss':
+            self.create_subscription(Odometry, '/g1/fusion/icp_odom', self.on_kiss_odom, 10)
         self.create_timer(5.0, self.report)
         self.report()
 
@@ -67,6 +71,13 @@ class SlamMonitor(Node):
                 self.get_logger().warn('ICP tracking resumed; continuity and map accuracy are not verified.')
             self.report()
 
+    def on_kiss_odom(self, msg):
+        q, p = msg.pose.pose.orientation, msg.pose.pose.position
+        values = (q.x, q.y, q.z, q.w, p.x, p.y, p.z)
+        if (msg.header.frame_id == 'odom' and msg.child_frame_id == 'g1_tracking_link'
+                and all(math.isfinite(v) for v in values) and sum(v*v for v in values[:4]) > 1e-12):
+            self.last_odom_wall = time.monotonic()
+
     def on_cloud(self, msg):
         self.icp_diagnostics.observe_cloud(stamp_s(msg.header.stamp), time.monotonic(),
                                            msg.header.frame_id, msg.width, msg.height)
@@ -83,6 +94,9 @@ class SlamMonitor(Node):
         result['info_wall_age_s'] = None if self.last_info_wall is None else now - self.last_info_wall
         result['graph_wall_age_s'] = None if self.last_graph_wall is None else now - self.last_graph_wall
         result['icp_info_wall_age_s'] = None if self.last_icp_wall is None else now - self.last_icp_wall
+        result['odometry_wall_age_s'] = None if self.last_odom_wall is None else now - self.last_odom_wall
+        if self.stats.odometry_mode == 'kiss':
+            result['odometry_tracking_status'] = 'unknown: KISS-ICP does not report a verified tracking-loss signal'
         payload = json.dumps(result, allow_nan=False)
         self.pub.publish(String(data=payload))
         self.get_logger().info('G1_SLAM_STATUS ' + payload)

@@ -43,6 +43,13 @@ class WalkingIcpEvaluationTest(unittest.TestCase):
             self.assertLess(result['streams'][name]['translation_error_m']['max'], 1e-8)
         self.assertIn('error', compare_exact_samples(truth, combined, lidar[1:2]))
 
+    def test_kiss_tracking_loss_is_unknown_not_zero(self):
+        report = make_report([], [], complete=False, duration=120, lost_updates=0,
+                             loss_transitions=0, frame_rejections={'truth': 0, 'odom': 0}, backend='kiss')
+        self.assertFalse(report['tracking_loss_signal_available'])
+        self.assertIsNone(report['icp_info_lost_updates'])
+        self.assertIsNone(report['icp_loss_transitions'])
+
     def test_insufficient_data_is_reported_not_invented(self):
         report = make_report([], [], complete=False, duration=120, lost_updates=0,
                              loss_transitions=0, frame_rejections={'truth': 0, 'odom': 0})

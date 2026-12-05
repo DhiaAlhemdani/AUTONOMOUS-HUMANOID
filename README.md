@@ -312,6 +312,45 @@ DOCKER_CONTEXT=default ./docker/run-viewer.sh --walking-slam \
   --slam-directory /data/walking-slam-01 --map-viewer
 ```
 
+#### Experimental KISS-ICP odometry
+
+`--kiss-icp` selects the pinned MIT-licensed KISS-ICP ROS 2 front end instead
+of RTAB-Map's ICP odometry; it is still an ICP method, not LiDAR–IMU fusion.
+Only KISS publishes `odom → g1_tracking_link`; RTAB-Map remains the graph
+mapper and publishes `map → odom`. KISS sees only the simulated dual-LiDAR
+hits transformed into the torso tracking frame using simulator kinematics; the
+mapper still receives RGB-D and merged LiDAR. No ground-truth world pose is fed
+to either estimator. Scans are instantaneous, have XYZ fields only, and deskew
+is disabled; simulated scan timing is not fabricated. KISS still depends on
+camera-frame publication for the current shared sensor cadence.
+
+This path and its Docker/Jazzy build are **not yet validated end to end**.
+Rebuild before testing, save both logs in the workspace, and use a new map
+folder. From the repository root in a bash shell:
+
+```bash
+set -o pipefail
+stamp=$(date +%Y%m%d-%H%M%S)
+docker --context default build --network=host -t autonomous-humanoid:sim . 2>&1 | tee "kiss-build-$stamp.log"
+# Run this only if the build succeeded. Stop with Ctrl+C after the trial.
+DOCKER_CONTEXT=default ./docker/run-viewer.sh --walking-slam \
+  --slam-directory "/data/kiss-$stamp" --map-viewer --control-panel \
+  --kiss-icp --icp-evaluate 2>&1 | tee "kiss-walking-$stamp.log"
+```
+
+Check the build result before running. In a shell that does not stop on error,
+run the two commands separately. Evaluation uses ground truth only for an
+independent aligned trajectory report, never for SLAM. `icp_loss_transitions`
+and `icp_info_lost_updates` are `null` for KISS because the wrapper does not
+provide RTAB-Map's loss signal. Fresh output or a visible robot **does not prove
+tracking or accuracy**; stop moving if odometry goes stale or appears wrong.
+Do not reset odometry while mapping. Direct ROS launch uses
+`odometry_backend:=kiss`; the legacy ICP smoothing and LiDAR-only comparison
+flags are incompatible with this mode. With `--kiss-icp`, evaluation remains
+opt-in. FAST-LIO2 is **not implemented**: it needs an explicit instantaneous
+scan path and verified LiDAR–IMU timing/extrinsics, plus a compatible ROS 2
+build; its upstream license is GPL-2.0.
+
 One reported CUDA walking-SLAM run produced ICP and RTAB-Map graph messages,
 but mapping accuracy and robustness while walking remain unvalidated. RViz uses
 Mesa software rendering by default in this mode, without changing CUDA physics

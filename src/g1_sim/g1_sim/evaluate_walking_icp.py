@@ -14,10 +14,12 @@ def pose_sample(msg, pose):
 
 
 def make_report(truth, odom, *, complete, duration, lost_updates, loss_transitions,
-                frame_rejections, max_truth_gap=0.05):
-    report = {'complete_duration': complete, 'requested_duration_s': duration,
+                frame_rejections, max_truth_gap=0.05, backend='icp'):
+    report = {'odometry_backend': backend, 'tracking_loss_signal_available': backend == 'icp',
+              'complete_duration': complete, 'requested_duration_s': duration,
               'truth_samples': len(truth), 'odometry_messages': len(odom),
-              'icp_info_lost_updates': lost_updates, 'icp_loss_transitions': loss_transitions,
+              'icp_info_lost_updates': lost_updates if backend == 'icp' else None,
+              'icp_loss_transitions': loss_transitions if backend == 'icp' else None,
               'frame_rejections': dict(frame_rejections),
               'alignment': 'First matched pose only; no trajectory fitting.',
               'limitations': ('Truth is used for offline-style evaluation only, never sent to SLAM. '
@@ -61,6 +63,7 @@ def main():
     parser.add_argument('--duration', type=float, default=120.0, help='Simulated seconds after the first truth sample')
     parser.add_argument('--timeout', type=float, default=600.0, help='Maximum wall-clock seconds')
     parser.add_argument('--report-period', type=float, default=20.0, help='Simulation seconds between progress reports')
+    parser.add_argument('--backend', choices=['icp', 'kiss'], default='icp')
     parser.add_argument('--compare-lidar', choices=['true', 'false'], default='false',
                         help='Compare against a separate lidar-only estimator; evaluation only')
     args, ros_args = parser.parse_known_args()
@@ -108,7 +111,8 @@ def main():
 
     node.create_subscription(PoseStamped, '/g1/ground_truth/tracking_pose', on_truth, 100)
     node.create_subscription(Odometry, '/g1/fusion/icp_odom', on_odom, 100)
-    node.create_subscription(OdomInfo, '/odom_info_lite', lambda msg: observe_info(msg, stats), 10)
+    if args.backend == 'icp':
+        node.create_subscription(OdomInfo, '/odom_info_lite', lambda msg: observe_info(msg, stats), 10)
     if args.compare_lidar == 'true':
         node.create_subscription(Odometry, '/g1/evaluation/lidar_icp_odom', on_lidar, 100)
         node.create_subscription(OdomInfo, '/g1/evaluation/lidar_icp/odom_info_lite',
@@ -120,7 +124,7 @@ def main():
     def output():
         report = make_report(truth, odom, complete=complete, duration=args.duration,
                              lost_updates=stats['lost_updates'], loss_transitions=stats['transitions'],
-                             frame_rejections=frame_rejections)
+                             frame_rejections=frame_rejections, backend=args.backend)
         if args.compare_lidar == 'true':
             report['lidar_odometry_messages'] = len(lidar)
             report['lidar_info_lost_updates'] = lidar_stats['lost_updates']

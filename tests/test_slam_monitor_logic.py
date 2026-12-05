@@ -21,6 +21,7 @@ class SlamMonitorLogicTest(unittest.TestCase):
                  'rtabmap_msgs': module(), 'rtabmap_msgs.msg': module(Info=object, MapGraph=object, OdomInfo=object),
                  'std_msgs': module(), 'std_msgs.msg': module(String=object),
                  'sensor_msgs': module(), 'sensor_msgs.msg': module(PointCloud2=object),
+                 'nav_msgs': module(), 'nav_msgs.msg': module(Odometry=object),
                  'tf2_msgs': module(), 'tf2_msgs.msg': module(TFMessage=object)}
         self.patcher = patch.dict(sys.modules, stubs)
         self.patcher.start()
@@ -31,6 +32,7 @@ class SlamMonitorLogicTest(unittest.TestCase):
         self.node = self.module.SlamMonitor.__new__(self.module.SlamMonitor)
         self.node.stats = SlamStatus('mapping', '/data/map.db', 'icp')
         self.node.last_icp_wall = None
+        self.node.last_odom_wall = None
         self.node.icp_diagnostics = IcpDiagnostics()
         self.logger = MagicMock()
         self.node.get_logger = lambda: self.logger
@@ -38,6 +40,19 @@ class SlamMonitorLogicTest(unittest.TestCase):
 
     def tearDown(self):
         self.patcher.stop()
+
+    def test_kiss_odom_freshness_is_not_tracking_confidence(self):
+        msg = module(header=module(frame_id='odom'), child_frame_id='g1_tracking_link',
+                     pose=module(pose=module(position=module(x=0., y=0., z=0.),
+                                             orientation=module(x=0., y=0., z=0., w=1.))))
+        with patch.object(self.module.time, 'monotonic', return_value=42.):
+            self.node.on_kiss_odom(msg)
+        self.assertEqual(self.node.last_odom_wall, 42.)
+        msg.pose.pose.orientation.w = 0.
+        with patch.object(self.module.time, 'monotonic', return_value=50.):
+            self.node.on_kiss_odom(msg)
+        self.assertEqual(self.node.last_odom_wall, 42.)
+        self.assertIsNone(self.node.stats.icp_lost)
 
     def test_cloud_and_tracking_tf_are_observed_without_an_estimate(self):
         stamp = types.SimpleNamespace(sec=3, nanosec=500000000)
