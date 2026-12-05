@@ -146,6 +146,43 @@ or loop-closure accuracy. The profile, CPU performance, interactive-volume
 persistence, map geometry and behavior during tracking loss must be checked on
 the target host; simulator truth must be used only for separate evaluation.
 
+## Diagnosing duplicated geometry
+
+A nonempty map is not necessarily correct. A target-host interactive screenshot
+showed apparent duplicated geometry, but the screenshot does not identify its
+cause. GLIM's RViz extension constructs the displayed global cloud by
+transforming and concatenating submaps. Duplication could arise before or
+during that operation; the GPU profile's short submaps and drift are possible
+contributors, not established causes. Do not tune them based on a screenshot.
+
+While an interactive `g1-sim` container is **already running**, compare GLIM's
+local odometry and global pose to simulated IMU ground truth in a second host
+terminal. From an up-to-date checkout (no image rebuild needed):
+
+```sh
+docker --context default exec -i g1-sim /humanoid-entrypoint.sh python3 - --seconds 90 \
+  < tools/glim_diagnostics/compare_poses.py
+```
+
+The script only subscribes; it does not command motion or publish ground truth
+to SLAM. It matches timestamps within 20 ms, checks the expected frame names,
+and independently aligns each estimate's first matched IMU pose to truth to
+remove unknown world-frame gauge. It reports sample counts, simulated duration,
+truth displacement, timestamp mismatch, and translation/rotation error. When
+safe, include a short stationary interval and a short, slow movement; do not
+rely on this diagnostic for collision avoidance. Duration is wall-clock, not
+simulation time. Paste the complete JSON, including counts and mismatch fields.
+
+If local odometry already diverges, that points investigation toward the input
+and odometry stages; if local odometry stays close while the current global
+pose diverges, inspect global corrections and submaps. These are diagnostic
+hints, not proofs. The first-pose alignment can itself introduce error, and the
+live comparison samples only the interval after attaching. It does not measure
+the existing map's historic geometry or directly quantify duplicated surfaces.
+GLIM's `/glim_ros/odom` and `/glim_ros/pose` are IMU poses in odom and map
+respectively; comparing either to the torso without the extrinsic would be
+wrong. The live script cannot run locally without the target ROS environment.
+
 ## Diagnosing an empty global map
 
 The raw live cloud and `/glim_ros/aligned_points` are not the global map. The
