@@ -62,10 +62,11 @@ using CPU GLIM. Look for `G1_GLIM_CUDA_PROBE ... kernel=ok` and upstream's
 availability, not accuracy or successful mapping. Allow several seconds of
 simulation time for IMU initialization before commanding motion. Use Ctrl+C and
 allow GLIM time to flush its results. The intended output is `dump/` in the new
-directory within the persistent `g1-rtabmap` Docker volume. **Persistence has
-not yet been verified**: a target-host smoke test produced a map but did not
-create the expected dump. Check the directory and shutdown logs before relying
-on saved output. The RViz reference
+directory within the persistent `g1-rtabmap` Docker volume. A target-host
+headless test saved a dump after an orderly shutdown, but that test used a
+temporary directory which was deleted afterward. The interactive viewer and
+its persistent volume have not yet been separately verified; check the output
+directory and shutdown logs before relying on saved output. The RViz reference
 grid is **not a measured occupancy map**; the global point cloud may appear
 only after submaps are produced. The controller's command timeout is not a
 hardware safety feature. Do not run another SLAM/TF authority in the same ROS
@@ -85,10 +86,13 @@ the simulator supplies tracking-to-sensor TF and does not publish ground-truth
 world TF. Do not run KISS or RTAB-Map concurrently.
 
 **Status:** a target-host GPU test loaded CUDA odometry, formed a submap and
-received a 4,114-point `/glim_ros/map`. The test did not find a shutdown dump,
-so persistence remains unresolved. This workspace has no Docker, ROS, CUDA
-toolkit or NVIDIA GPU; the GPU path cannot be run here. A single map message
-does not validate its geometry, trajectory accuracy or loop closure.
+received a 4,114-point `/glim_ros/map`. After fixing the test's shutdown
+signal handling, the test completed successfully and verified a graph and
+submap dump in a temporary directory. The dump was removed with the test's
+temporary directory. This workspace has no Docker, ROS, CUDA toolkit or NVIDIA
+GPU; the GPU path cannot be run here. The test does not validate map geometry,
+trajectory accuracy, loop closure, reloading the dump or interactive-volume
+persistence.
 
 Previously, pinned GTSAM, gtsam_points and GLIM CPU core were built natively in
 this workspace. A native smoke test loaded all three CPU modules and
@@ -99,9 +103,9 @@ and ROS are unavailable. The linkage guard was tested natively with a competing
 same-SONAME library; the bridge and launch contract have ROS-free tests. The
 opt-in integration test checks delivery,
 nonempty odometry/map, TF, and shutdown dump, but does not establish trajectory
-or loop-closure accuracy. The profile, CPU performance, shutdown persistence,
-map geometry and behavior during tracking loss must be checked on the target
-host; simulator truth must be used only for separate evaluation.
+or loop-closure accuracy. The profile, CPU performance, interactive-volume
+persistence, map geometry and behavior during tracking loss must be checked on
+the target host; simulator truth must be used only for separate evaluation.
 
 ## Diagnosing an empty global map
 
