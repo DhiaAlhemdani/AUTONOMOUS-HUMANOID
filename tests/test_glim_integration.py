@@ -9,6 +9,13 @@ import time
 import unittest
 
 
+def append_callback(target):
+    """rclpy validates callback signatures; deque.append has no Python signature."""
+    def callback(msg):
+        target.append(msg)
+    return callback
+
+
 @unittest.skipUnless(os.environ.get('G1_TEST_GLIM') == '1', 'Needs the GLIM overlay, ROS and simulator')
 class GlimIntegrationTest(unittest.TestCase):
     def test_live_cloud_imu_odometry_tf_map_and_dump(self):
@@ -41,20 +48,23 @@ class GlimIntegrationTest(unittest.TestCase):
                     'viewer:=false', 'physics_backend:=' + physics, 'cuda_graph:=' + cuda_graph,
                     'glim_debug:=' + debug, 'glim_backend:=' + glim_backend, 'run_directory:=' + output_dir],
                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-                rclpy.init()
-                node = Node('g1_glim_integration_test')
-                scans, imus, odom, maps, clocks = (deque(maxlen=10) for _ in range(5))
-                node.create_subscription(Clock, '/clock', clocks.append, 10)
-                node.create_subscription(PointCloud2, '/g1/glim/points', scans.append, 10)
-                node.create_subscription(Imu, '/g1/imu', imus.append, 10)
-                node.create_subscription(Odometry, '/glim_ros/odom', odom.append, 10)
-                qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
-                                 reliability=ReliabilityPolicy.RELIABLE)
-                node.create_subscription(PointCloud2, '/glim_ros/map', maps.append, qos)
-                velocity = node.create_publisher(Twist, '/g1/cmd_vel', 10)
-                tf = Buffer()
-                listener = TransformListener(tf, node)
+                node = velocity = listener = None
+                initialized = False
                 try:
+                    rclpy.init()
+                    initialized = True
+                    node = Node('g1_glim_integration_test')
+                    scans, imus, odom, maps, clocks = (deque(maxlen=10) for _ in range(5))
+                    node.create_subscription(Clock, '/clock', append_callback(clocks), 10)
+                    node.create_subscription(PointCloud2, '/g1/glim/points', append_callback(scans), 10)
+                    node.create_subscription(Imu, '/g1/imu', append_callback(imus), 10)
+                    node.create_subscription(Odometry, '/glim_ros/odom', append_callback(odom), 10)
+                    qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                                     reliability=ReliabilityPolicy.RELIABLE)
+                    node.create_subscription(PointCloud2, '/glim_ros/map', append_callback(maps), qos)
+                    velocity = node.create_publisher(Twist, '/g1/cmd_vel', 10)
+                    tf = Buffer()
+                    listener = TransformListener(tf, node)
                     deadline = time.monotonic() + 300
                     last_command = 0
                     tf_ok = False
@@ -114,18 +124,24 @@ class GlimIntegrationTest(unittest.TestCase):
                     self.assertTrue(maps and maps[-1].width * maps[-1].height > 0, 'No global map\n' + output)
                     self.assertEqual(maps[-1].header.frame_id, 'map')
                 finally:
-                    velocity.publish(Twist())
-                    del listener
-                    node.destroy_node()
-                    rclpy.shutdown()
-                    if process.poll() is None:
-                        os.killpg(process.pid, signal.SIGINT)
                     try:
-                        process.wait(timeout=90)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(process.pid, signal.SIGKILL)
-                        process.wait()
-                        self.fail('GLIM did not shut down and save within 90 seconds')
+                        if velocity is not None:
+                            velocity.publish(Twist())
+                        listener = None
+                        if node is not None:
+                            node.destroy_node()
+                        if initialized:
+                            rclpy.shutdown()
+                    finally:
+                        # Also reap the child when ROS initialization or subscription setup fails.
+                        if process.poll() is None:
+                            os.killpg(process.pid, signal.SIGINT)
+                        try:
+                            process.wait(timeout=90)
+                        except subprocess.TimeoutExpired:
+                            os.killpg(process.pid, signal.SIGKILL)
+                            process.wait()
+                            self.fail('GLIM did not shut down and save within 90 seconds')
                 self.assertTrue(os.path.isdir(os.path.join(output_dir, 'dump')),
                                 'GLIM did not save a dump')
                 self.assertTrue(os.listdir(os.path.join(output_dir, 'dump')), 'GLIM dump is empty')
