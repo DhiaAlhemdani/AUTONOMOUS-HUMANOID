@@ -309,3 +309,18 @@ print(json.dumps(sys.argv[1:]))
         for options in [('--map-viewer',), ('--multi-lidar',), ('--evaluate-fusion',), ('--fusion-ablation',), ('--mapping', '--sensor-fusion', '--fusion-ablation'), ('--sensor-fusion',), ('--mapping-sweep', '--sensor-fusion'), ('--mapping', '--mapping-sweep'), ('--invalid',)]:
             with self.subTest(options=options):
                 self.assertNotEqual(self.run_viewer(*options).returncode, 0)
+
+    def test_glim_overlay_launch_and_option_guards(self):
+        result = self.run_viewer('--cpu', '--glim-slam', '--slam-directory', '/data/glim1',
+                                 '--control-panel', '--map-viewer')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = json.loads(result.stdout)
+        for value in ('autonomous-humanoid:glim', 'glim_slam.launch.py',
+                      'run_directory:=/data/glim1', 'physics_backend:=cpu',
+                      'control_panel:=true', 'map_viewer:=true', 'g1-rtabmap:/data'):
+            self.assertIn(value, args)
+        for options in [('--glim-slam',), ('--glim-slam', '--slam-directory', 'relative'),
+                        ('--glim-slam', '--slam-directory', '/data/a', '--localize-map', '/data/m'),
+                        ('--glim-slam', '--slam-directory', '/data/a', '--slam-evaluate'),
+                        ('--glim-slam', '--slam-directory', '/data/a', '--kiss-icp')]:
+            self.assertNotEqual(self.run_viewer(*options).returncode, 0)

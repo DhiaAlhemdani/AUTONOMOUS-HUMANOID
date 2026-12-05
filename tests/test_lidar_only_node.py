@@ -101,6 +101,15 @@ class LidarOnlyNodeTest(unittest.TestCase):
         self.assertFalse(any(parent == 'ground_truth_world' or child == 'camera_optical_frame' for parent, child in transforms))
         self.assertIn(('g1_tracking_link', 'g1_lidar_left_link'), transforms)
 
+    def test_external_odometry_publishes_tracking_cloud_without_truth_tf(self):
+        # Reuse the LiDAR-only publication contract with the external backend.
+        original = self.module.G1SimNode.publish_sensors
+        def external(node, *args):
+            node.fusion_odometry = 'external'
+            return original(node, *args)
+        with patch.object(self.module.G1SimNode, 'publish_sensors', external):
+            self.test_lidar_points_publish_without_images_and_without_truth_tf()
+
     def test_tick_samples_lidar_without_invoking_renderer(self):
         n = self.module.G1SimNode.__new__(self.module.G1SimNode)
         n._startup_ready = lambda: True

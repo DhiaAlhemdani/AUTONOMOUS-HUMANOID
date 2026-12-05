@@ -1,0 +1,89 @@
+"""Opt-in live smoke test; this is not an accuracy or loop-closure test."""
+import os
+import signal
+import subprocess
+import tempfile
+import time
+import unittest
+
+
+@unittest.skipUnless(os.environ.get('G1_TEST_GLIM') == '1', 'Needs the GLIM overlay, ROS and simulator')
+class GlimIntegrationTest(unittest.TestCase):
+    def test_live_cloud_imu_odometry_tf_map_and_dump(self):
+        from collections import deque
+        from geometry_msgs.msg import Twist
+        from nav_msgs.msg import Odometry
+        from sensor_msgs.msg import Imu, PointCloud2
+        from rosgraph_msgs.msg import Clock
+        from rclpy.time import Time
+        from rclpy.node import Node
+        from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
+        from tf2_ros import Buffer, TransformListener
+        import rclpy
+        import struct
+
+        with tempfile.TemporaryDirectory() as tmp:
+            output_dir = os.path.join(tmp, 'run')
+            with open(os.path.join(tmp, 'launch.log'), 'w+') as log:
+                process = subprocess.Popen(['ros2', 'launch', 'g1_sim', 'glim_slam.launch.py',
+                    'viewer:=false', 'physics_backend:=cpu', 'run_directory:=' + output_dir],
+                    stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                rclpy.init()
+                node = Node('g1_glim_integration_test')
+                scans, imus, odom, maps, clocks = (deque(maxlen=10) for _ in range(5))
+                node.create_subscription(Clock, '/clock', clocks.append, 10)
+                node.create_subscription(PointCloud2, '/g1/glim/points', scans.append, 10)
+                node.create_subscription(Imu, '/g1/imu', imus.append, 10)
+                node.create_subscription(Odometry, '/glim_ros/odom', odom.append, 10)
+                qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                                 reliability=ReliabilityPolicy.RELIABLE)
+                node.create_subscription(PointCloud2, '/glim_ros/map', maps.append, qos)
+                velocity = node.create_publisher(Twist, '/g1/cmd_vel', 10)
+                tf = Buffer()
+                listener = TransformListener(tf, node)
+                try:
+                    deadline = time.monotonic() + 300
+                    last_command = 0
+                    tf_ok = False
+                    while time.monotonic() < deadline and process.poll() is None:
+                        now = time.monotonic()
+                        if clocks and clocks[-1].clock.sec >= 5 and now - last_command > 0.2:
+                            cmd = Twist()
+                            cmd.linear.x = 0.25
+                            velocity.publish(cmd)
+                            last_command = now
+                        rclpy.spin_once(node, timeout_sec=0.1)
+                        tf_ok = tf.can_transform('map', 'g1_tracking_link', Time())
+                        if scans and imus and odom and maps and maps[-1].width * maps[-1].height and tf_ok:
+                            break
+                    log.flush()
+                    log.seek(0)
+                    output = log.read()[-16000:]
+                    self.assertTrue(scans and scans[-1].width > 0, 'No GLIM scan\n' + output)
+                    scan = scans[-1]
+                    self.assertEqual(scan.header.frame_id, 'g1_tracking_link')
+                    self.assertEqual([(f.name, f.offset) for f in scan.fields],
+                                     [('x', 0), ('y', 4), ('z', 8), ('time', 12)])
+                    self.assertTrue(all(struct.unpack_from('<f', scan.data, i * scan.point_step + 12)[0] == 0
+                                        for i in range(scan.width)))
+                    self.assertTrue(imus, 'No IMU\n' + output)
+                    self.assertTrue(odom, 'No GLIM odometry\n' + output)
+                    self.assertTrue(tf_ok, 'No map-to-tracking TF\n' + output)
+                    self.assertTrue(maps and maps[-1].width * maps[-1].height > 0, 'No global map\n' + output)
+                    self.assertEqual(maps[-1].header.frame_id, 'map')
+                finally:
+                    velocity.publish(Twist())
+                    del listener
+                    node.destroy_node()
+                    rclpy.shutdown()
+                    if process.poll() is None:
+                        os.killpg(process.pid, signal.SIGINT)
+                    try:
+                        process.wait(timeout=90)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(process.pid, signal.SIGKILL)
+                        process.wait()
+                        self.fail('GLIM did not shut down and save within 90 seconds')
+                self.assertTrue(os.path.isdir(os.path.join(output_dir, 'dump')),
+                                'GLIM did not save a dump')
+                self.assertTrue(os.listdir(os.path.join(output_dir, 'dump')), 'GLIM dump is empty')

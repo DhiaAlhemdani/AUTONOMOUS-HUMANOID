@@ -104,6 +104,7 @@ COPY Dockerfile docker-compose.yml /workspace/
 COPY docker/run-viewer.sh /workspace/docker/run-viewer.sh
 COPY tests /workspace/tests
 COPY docs /workspace/docs
+COPY localization/RTABMAP_LICENSE.txt /workspace/localization/RTABMAP_LICENSE.txt
 COPY LICENSE /workspace/LICENSE
 RUN mkdir -p /data && bash -c 'source /opt/ros/jazzy/setup.bash && colcon build --merge-install'
 

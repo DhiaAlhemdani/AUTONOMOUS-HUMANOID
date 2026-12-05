@@ -35,7 +35,7 @@ slam_start=origin
 slam_evaluate=false
 while (($#)); do
     case "$1" in
-        --mapping|--mapping-sweep|--slam|--walking-slam)
+        --mapping|--mapping-sweep|--slam|--walking-slam|--glim-slam)
             if [[ "$mode" != standalone ]]; then
                 echo 'Choose only one mapping mode.' >&2
                 exit 1
@@ -89,7 +89,7 @@ while (($#)); do
             fi
             imu_noise_seed="$2"; noise_seed_set=true; shift ;;
         *)
-            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam|--walking-slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--slam-start origin|offset] [--slam-evaluate] [--map-viewer] [--control-panel] [--host-ipc] [--gpu|--cpu] [--cuda-graph] [--physics-profile] [--icp-smooth-guess] [--kiss-icp] [--kiss-registration-diagnostics] [--kiss-record-scans] [--icp-evaluate] [--icp-lidar-comparison] [--locomotion] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
+            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam|--walking-slam|--glim-slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--slam-start origin|offset] [--slam-evaluate] [--map-viewer] [--control-panel] [--host-ipc] [--gpu|--cpu] [--cuda-graph] [--physics-profile] [--icp-smooth-guess] [--kiss-icp] [--kiss-registration-diagnostics] [--kiss-record-scans] [--icp-evaluate] [--icp-lidar-comparison] [--locomotion] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
             exit 1 ;;
     esac
     shift
@@ -99,7 +99,7 @@ if [[ "$mode" == standalone && "$map_viewer" == true ]]; then
     exit 1
 fi
 
-if [[ "$control_panel" == true && "$mode" != --walking-slam && ( "$mode" != standalone || "$locomotion" != true ) ]]; then
+if [[ "$control_panel" == true && "$mode" != --walking-slam && "$mode" != --glim-slam && ( "$mode" != standalone || "$locomotion" != true ) ]]; then
     echo '--control-panel requires --walking-slam or standalone --locomotion.' >&2
     exit 1
 fi
@@ -146,9 +146,19 @@ if [[ "$locomotion" == true && "$mode" != standalone ]]; then
     exit 1
 fi
 
-if [[ "$slam_option_set" == true && "$mode" != --slam && "$mode" != --walking-slam ]]; then
+if [[ "$slam_option_set" == true && "$mode" != --slam && "$mode" != --walking-slam && "$mode" != --glim-slam ]]; then
     echo 'SLAM options require --slam or --walking-slam.' >&2
     exit 1
+fi
+if [[ "$mode" == --glim-slam ]]; then
+    if [[ -z "$slam_directory" || "$slam_directory" != /* ]]; then
+        echo '--glim-slam requires a new absolute --slam-directory.' >&2
+        exit 1
+    fi
+    if [[ -n "$localization_map" || "$slam_odometry" != icp || "$slam_start" != origin || "$slam_evaluate" == true || "$sensor_fusion" == true || "$multi_lidar" == true || "$evaluate_fusion" == true || "$fusion_ablation" == true || "$physics_profiling" == true || "$cuda_graph" == true ]]; then
+        echo '--glim-slam configures its own sensors; legacy SLAM, fusion and profiling options are not supported.' >&2
+        exit 1
+    fi
 fi
 if [[ "$mode" == --walking-slam ]]; then
     if [[ -z "$slam_directory" || "$slam_directory" != /* ]]; then
@@ -236,6 +246,8 @@ case "$mode" in
         command=(ros2 launch g1_sim mapping.launch.py viewer:=true) ;;
     --mapping-sweep)
         command=(ros2 launch g1_sim mapping.launch.py viewer:=true motion_mode:=kinematic_sweep) ;;
+    --glim-slam)
+        command=(ros2 launch g1_sim glim_slam.launch.py viewer:=true "run_directory:=$slam_directory") ;;
     --walking-slam)
         command=(ros2 launch g1_sim walking_slam.launch.py viewer:=true "run_directory:=$slam_directory") ;;
     --slam)
@@ -294,13 +306,14 @@ fi
 if [[ "$icp_lidar_comparison" == true ]]; then
     command+=(icp_lidar_comparison:=true)
 fi
-if [[ "$control_panel" == true && "$mode" == --walking-slam ]]; then
+if [[ "$control_panel" == true && ( "$mode" == --walking-slam || "$mode" == --glim-slam ) ]]; then
     command+=(control_panel:=true)
 fi
-if [[ ( "$mode" == --walking-slam || ( "$mode" == standalone && "$control_panel" == true ) ) && "$gpu" != true ]]; then
+if [[ ( "$mode" == --walking-slam || "$mode" == --glim-slam || ( "$mode" == standalone && "$control_panel" == true ) ) && "$gpu" != true ]]; then
     command+=(physics_backend:=cpu)
 fi
 image=autonomous-humanoid:sim
+if [[ "$mode" == --glim-slam ]]; then image=autonomous-humanoid:glim; fi
 gpu_options=()
 render_software=1
 physics_backend=cpu

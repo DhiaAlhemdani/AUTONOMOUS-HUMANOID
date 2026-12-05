@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.22)
+project(g1_glim_smoke LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+find_package(glim REQUIRED)
+add_executable(g1_glim_smoke main.cpp)
+target_link_libraries(g1_glim_smoke PRIVATE glim::glim)

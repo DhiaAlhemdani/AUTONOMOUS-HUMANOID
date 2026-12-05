@@ -50,10 +50,10 @@ class G1SimNode(Node):
         self.lidar_enabled = self.get_parameter('enable_multi_lidar').value
         self.sensor_fusion = self.get_parameter('sensor_fusion').value
         self.fusion_odometry = self.get_parameter('fusion_odometry').value
-        if self.fusion_odometry not in ('fused', 'icp', 'kiss'):
+        if self.fusion_odometry not in ('fused', 'icp', 'kiss', 'external'):
             raise ValueError('Unknown fusion odometry mode')
-        if not self.rgbd_enabled and not (self.sensors_enabled and self.sensor_fusion and self.lidar_enabled and self.fusion_odometry == 'kiss'):
-            raise ValueError('Disabling RGB-D currently requires sensor fusion with KISS and multi-LiDAR')
+        if not self.rgbd_enabled and not (self.sensors_enabled and self.sensor_fusion and self.lidar_enabled and self.fusion_odometry in ('kiss', 'external')):
+            raise ValueError('Disabling RGB-D requires sensor fusion with KISS or external odometry and multi-LiDAR')
         self.fusion_ablation = self.get_parameter('fusion_ablation').value
         self.experiment_startup_barrier = self.get_parameter('experiment_startup_barrier').value
         self.experiment_recording = self.get_parameter('experiment_recording').value
@@ -97,7 +97,7 @@ class G1SimNode(Node):
             if self.sensor_fusion:
                 if self.rgbd_enabled:
                     self.fusion_cloud_pub = self.create_publisher(PointCloud2, '/g1/fusion/geometry', 10)
-                if self.fusion_odometry == 'kiss':
+                if self.fusion_odometry in ('kiss', 'external'):
                     self.lidar_tracking_pub = self.create_publisher(PointCloud2, '/g1/fusion/lidar_geometry', 10)
                 if self.fusion_ablation:
                     self.ablation_cloud_pubs = {name: self.create_publisher(PointCloud2, f'/g1/ablation/{name}/geometry', 10)
@@ -133,7 +133,7 @@ class G1SimNode(Node):
             source_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                                     durability=DurabilityPolicy.TRANSIENT_LOCAL)
             self.source_pub = self.create_publisher(String, '/g1/odometry_source', source_qos)
-            source = ({'icp': 'geometry_icp', 'kiss': 'kiss_icp', 'fused': 'sensor_fusion'}[self.fusion_odometry]
+            source = ({'icp': 'geometry_icp', 'kiss': 'kiss_icp', 'fused': 'sensor_fusion', 'external': 'external_odometry'}[self.fusion_odometry]
                       if self.sensor_fusion else 'ground_truth')
             self.source_pub.publish(String(data=source))
             if self.sensor_fusion:
@@ -442,7 +442,7 @@ class G1SimNode(Node):
                     camera, lidar = tracking_cloud_parts(depth, intrinsics, samples['torso'], samples['camera'], lidar_sample)
                     cloud = np.concatenate((camera, lidar), axis=0)
                     self.fusion_cloud_pub.publish(self.make_cloud(stamp, 'g1_tracking_link', cloud))
-                if self.fusion_odometry == 'kiss':
+                if self.fusion_odometry in ('kiss', 'external'):
                     self.lidar_tracking_pub.publish(self.make_cloud(stamp, 'g1_tracking_link', lidar))
                 if self.fusion_ablation:
                     for name, points in (('depth_only', camera), ('lidar_only', lidar)):

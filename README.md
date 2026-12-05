@@ -17,6 +17,18 @@ localization. The G1
 may fall even from its supplied standing pose. Position targets are basic MuJoCo
 actuator setpoints—not safe commands for a physical robot.
 
+## Project areas and parked Layer 0
+
+The repository now has five areas: [localization](localization/),
+[navigation](navigation/), [motion generation](motion_generation/),
+[whole-body control](whole_body_control/), and
+[security supervisor](security_supervisor/). The latter four are placeholders,
+not implemented safety or autonomy capabilities. Our earlier Layer 0 work is
+parked, not removed. A distinct full-SLAM candidate, GLIM, is documented in
+[localization/GLIM.md](localization/GLIM.md). Its upstream system has published
+benchmark results. An optional Docker overlay and simulator launch are integrated,
+but the complete image and simulator adapter have not been validated here.
+
 ## Run the G1 simulation
 
 On Ubuntu with Docker and the Compose plugin installed, build the unified

@@ -1,0 +1,77 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+  - Class: rviz_common/Views
+    Name: Views
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Reference Grid (not an occupancy map)
+      Enabled: true
+      Value: true
+      Plane: XY
+      Cell Size: 1
+      Plane Cell Count: 10
+      Alpha: 0.3
+    - Class: rviz_default_plugins/PointCloud2
+      Name: GLIM Global Map
+      Enabled: true
+      Value: true
+      Topic:
+        Value: /glim_ros/map
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Depth: 1
+      Style: Points
+      Size (Pixels): 3
+      Color Transformer: AxisColor
+      Position Transformer: XYZ
+      Decay Time: 0
+    - Class: rviz_default_plugins/MarkerArray
+      Name: G1 Visual Model
+      Enabled: true
+      Value: true
+      Topic:
+        Value: /g1/visual_markers
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Depth: 1
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Live LiDAR (tracking frame)
+      Enabled: false
+      Value: false
+      Topic:
+        Value: /g1/fusion/lidar_geometry
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Depth: 5
+      Style: Points
+      Size (Pixels): 3
+      Color Transformer: FlatColor
+      Color: 255; 205; 35
+      Position Transformer: XYZ
+  Global Options:
+    Background Color: 35; 39; 47
+    Fixed Frame: map
+    Frame Rate: 20
+  Name: GLIM Map
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 12
+      Pitch: 0.7
+      Yaw: 0.8
+      Focal Point:
+        X: 1
+        Y: 0
+        Z: 0
+Window Geometry:
+  Width: 1200
+  Height: 800
