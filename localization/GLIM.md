@@ -13,6 +13,9 @@ gtsam_points v1.2.0 (`00f9fca52b8a24abce3d7ce04f290f135a7615e6`),
 GLIM v1.2.0 (`241484f0cbc7886649d4c2566c5518f7e6fcd8d9`), and its ROS 2
 wrapper v1.2.0 (`dc567a1d17c69a6deb8e2f275d0d5c90af6990b0`). CPU-only
 GLIM, local submapping, global mapping and the ROS TF/map extension are built.
+The build copies its GTSAM and gtsam_points into `/opt/glim-deps` and pins
+CMake and GLIM's runtime loader to that prefix: ROS Jazzy may also provide an
+incompatible `libgtsam.so.4`. Other simulator nodes keep their ROS library path.
 Source licenses are retained in the image; GLIM is MIT licensed
 ([license](GLIM_LICENSE.txt)). The normal simulation image and parked Layer 0
 experiments remain available unchanged.
@@ -62,7 +65,9 @@ this workspace. A native smoke test loaded all three CPU modules and
 preprocessed one recorded simulator scan (2,119 input and output points, all
 relative times zero). This does not run SLAM or validate accuracy. The image
 build, ROS wrapper and live test have not been executed here because Docker
-and ROS are unavailable. The bridge and launch contract have ROS-free tests; the opt-in integration test checks delivery,
+and ROS are unavailable. The linkage guard was tested natively with a competing
+same-SONAME library; the bridge and launch contract have ROS-free tests. The
+opt-in integration test checks delivery,
 nonempty odometry/map, TF, and shutdown dump, but does not establish trajectory
 or loop-closure accuracy. The profile, CPU performance, shutdown persistence,
 map geometry and behavior during tracking loss must be checked on the target

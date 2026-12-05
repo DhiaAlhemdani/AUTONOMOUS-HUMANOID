@@ -87,6 +87,8 @@ class GlimAdapterTest(unittest.TestCase):
                 self.assertEqual(nodes['g1_glim_cloud_adapter'].kwargs['executable'], 'g1_glim_cloud_adapter')
                 self.assertEqual(nodes['glim_ros'].kwargs['package'], 'glim_ros')
                 self.assertEqual(nodes['glim_ros'].kwargs['executable'], 'glim_rosnode')
+                self.assertEqual(nodes['glim_ros'].kwargs['additional_env']['LD_LIBRARY_PATH'].split(os.pathsep)[0], '/opt/glim-deps/lib')
+                self.assertNotIn('additional_env', nodes['g1_sim'].kwargs)
                 self.assertEqual(nodes['glim_ros'].kwargs['parameters'][0]['dump_path'], str(Path(tmp) / 'run/dump'))
                 sim = nodes['g1_sim'].kwargs['parameters'][0]
                 self.assertEqual(sim['fusion_odometry'], 'external')

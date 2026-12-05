@@ -34,7 +34,11 @@ def _start(context):
                    output='screen', parameters=[{'use_sim_time': True}])
     # This is the upstream executable, not our own SLAM implementation.
     # librviz_viewer.so publishes the global map and TF without opening a GUI.
+    # ROS Jazzy can ship another libgtsam.so.4 with an incompatible ABI.
+    # Only GLIM gets the private version; other simulation nodes retain ROS libraries.
+    glim_lib_path = os.pathsep.join(filter(None, ['/opt/glim-deps/lib', os.environ.get('LD_LIBRARY_PATH', '')]))
     glim = Node(package='glim_ros', executable='glim_rosnode', name='glim_ros', output='screen',
+             additional_env={'LD_LIBRARY_PATH': glim_lib_path},
              sigterm_timeout='60', sigkill_timeout='10',
              parameters=[{'use_sim_time': True,
                           'config_path': PathJoinSubstitution([FindPackageShare('g1_sim'), 'glim_config']),

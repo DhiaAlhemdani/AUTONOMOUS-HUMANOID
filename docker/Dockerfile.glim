@@ -9,7 +9,6 @@ ARG GTSAM_POINTS_REV=00f9fca52b8a24abce3d7ce04f290f135a7615e6
 ARG GLIM_REV=241484f0cbc7886649d4c2566c5518f7e6fcd8d9
 ARG GLIM_ROS_REV=dc567a1d17c69a6deb8e2f275d0d5c90af6990b0
 ARG GLIM_BUILD_JOBS=1
-ENV LD_LIBRARY_PATH=/usr/local/lib:${LD_LIBRARY_PATH}
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential cmake libboost-all-dev libeigen3-dev libfmt-dev libspdlog-dev \
@@ -46,6 +45,19 @@ RUN git init -q /tmp/gtsam_points \
     && cp /tmp/gtsam_points/LICENSE /opt/humanoid/licenses/gtsam_points/ \
     && rm -rf /tmp/gtsam_points /tmp/gtsam-points-build && ldconfig
 
+# Isolate our GTSAM from the ROS Jazzy GTSAM. Both expose libgtsam.so.4,
+# but 4.2 and 4.3 have incompatible C++ ABIs. Keep the expensive source builds
+# above cacheable and copy their relocatable CMake packages to a private prefix.
+RUN mkdir -p /opt/glim-deps/include /opt/glim-deps/lib/cmake \
+    && cp -a /usr/local/include/gtsam /usr/local/include/gtsam_unstable \
+       /usr/local/include/gtsam_points /usr/local/include/nanoflann.hpp /opt/glim-deps/include/ \
+    && cp -a /usr/local/lib/libgtsam* /usr/local/lib/libmetis-gtsam* \
+       /usr/local/lib/libcephes-gtsam* /usr/local/lib/libCppUnitLite.a /opt/glim-deps/lib/ \
+    && cp -a /usr/local/lib/cmake/GTSAM /usr/local/lib/cmake/GTSAM_UNSTABLE \
+       /usr/local/lib/cmake/GTSAMCMakeTools /usr/local/lib/cmake/gtsam_points /opt/glim-deps/lib/cmake/
+
+COPY docker/verify-glim-linkage.sh /usr/local/bin/verify-glim-linkage
+
 # Build the actual upstream implementation and ROS wrapper in a separate overlay.
 RUN mkdir -p /opt/glim_ws/src \
     && git init -q /opt/glim_ws/src/glim \
@@ -59,20 +71,20 @@ RUN mkdir -p /opt/glim_ws/src \
     && mkdir -p /opt/humanoid/licenses/glim \
     && cp /opt/glim_ws/src/glim/LICENSE /opt/humanoid/licenses/glim/ \
     && cp /opt/glim_ws/src/glim_ros2/package.xml /opt/humanoid/licenses/glim/glim_ros2-package.xml \
-    && CMAKE_BUILD_PARALLEL_LEVEL="$GLIM_BUILD_JOBS" bash -c 'source /opt/ros/jazzy/setup.bash && source /workspace/install/setup.bash && cd /opt/glim_ws && colcon build --merge-install --packages-select glim glim_ros --parallel-workers 1 --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_WITH_CUDA=OFF -DBUILD_WITH_VIEWER=OFF -DBUILD_WITH_OPENCV=OFF -DBUILD_WITH_CV_BRIDGE=OFF' \
+    && CMAKE_BUILD_PARALLEL_LEVEL="$GLIM_BUILD_JOBS" bash -c 'source /opt/ros/jazzy/setup.bash && source /workspace/install/setup.bash && export LD_LIBRARY_PATH=/opt/glim-deps/lib:${LD_LIBRARY_PATH:-} && cd /opt/glim_ws && colcon build --merge-install --packages-select glim glim_ros --parallel-workers 1 --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_WITH_CUDA=OFF -DBUILD_WITH_VIEWER=OFF -DBUILD_WITH_OPENCV=OFF -DBUILD_WITH_CV_BRIDGE=OFF -DGTSAM_DIR=/opt/glim-deps/lib/cmake/GTSAM -DGTSAM_UNSTABLE_DIR=/opt/glim-deps/lib/cmake/GTSAM_UNSTABLE -Dgtsam_points_DIR=/opt/glim-deps/lib/cmake/gtsam_points -DCMAKE_CXX_FLAGS=-I/opt/glim-deps/include' \
     && test -f /opt/glim_ws/install/lib/libodometry_estimation_cpu.so \
     && test -f /opt/glim_ws/install/lib/libsub_mapping.so \
     && test -f /opt/glim_ws/install/lib/libglobal_mapping.so \
     && test -f /opt/glim_ws/install/lib/librviz_viewer.so \
     && test -x /opt/glim_ws/install/lib/glim_ros/glim_rosnode \
-    && bash -c 'source /opt/ros/jazzy/setup.bash && source /workspace/install/setup.bash && source /opt/glim_ws/install/setup.bash && for lib in /opt/glim_ws/install/lib/glim_ros/glim_rosnode /opt/glim_ws/install/lib/libodometry_estimation_cpu.so /opt/glim_ws/install/lib/libsub_mapping.so /opt/glim_ws/install/lib/libglobal_mapping.so /opt/glim_ws/install/lib/librviz_viewer.so; do ldd "$lib" > /tmp/glim-ldd.txt && if grep -q "not found" /tmp/glim-ldd.txt; then cat /tmp/glim-ldd.txt; exit 1; fi; done' \
+    && bash -c 'source /opt/ros/jazzy/setup.bash && source /workspace/install/setup.bash && source /opt/glim_ws/install/setup.bash && export LD_LIBRARY_PATH=/opt/glim-deps/lib:${LD_LIBRARY_PATH:-} && verify-glim-linkage /opt/glim-deps/lib /opt/glim_ws/install/lib/glim_ros/glim_rosnode /opt/glim_ws/install/lib/libodometry_estimation_cpu.so /opt/glim_ws/install/lib/libsub_mapping.so /opt/glim_ws/install/lib/libglobal_mapping.so /opt/glim_ws/install/lib/librviz_viewer.so' \
     && rm -rf /opt/glim_ws/src /opt/glim_ws/build /opt/glim_ws/log
 
 # Exercise actual module loading and global-shutter preprocessing at image build
 # time. The synthetic scan is a loader smoke test, not a SLAM accuracy test.
 COPY tools/glim_smoke /tmp/glim-smoke
 RUN python3 -c 'import struct; f=open("/tmp/glim-scan.bin", "wb"); [f.write(struct.pack("<fff", 2.0+i*0.01, 1.0+j*0.01, 0.5+(i+j)*0.001)) for i in range(40) for j in range(40)]; f.close()' \
-    && bash -c 'source /opt/ros/jazzy/setup.bash && source /workspace/install/setup.bash && source /opt/glim_ws/install/setup.bash && cmake -S /tmp/glim-smoke -B /tmp/glim-smoke-build && cmake --build /tmp/glim-smoke-build --parallel 1 && /tmp/glim-smoke-build/g1_glim_smoke /workspace/install/share/g1_sim/glim_config /tmp/glim-scan.bin' \
+    && bash -c 'source /opt/ros/jazzy/setup.bash && source /workspace/install/setup.bash && source /opt/glim_ws/install/setup.bash && export LD_LIBRARY_PATH=/opt/glim-deps/lib:${LD_LIBRARY_PATH:-} && cmake -S /tmp/glim-smoke -B /tmp/glim-smoke-build -DGTSAM_DIR=/opt/glim-deps/lib/cmake/GTSAM -DGTSAM_UNSTABLE_DIR=/opt/glim-deps/lib/cmake/GTSAM_UNSTABLE -Dgtsam_points_DIR=/opt/glim-deps/lib/cmake/gtsam_points -DCMAKE_CXX_FLAGS=-I/opt/glim-deps/include && cmake --build /tmp/glim-smoke-build --parallel 1 && /tmp/glim-smoke-build/g1_glim_smoke /workspace/install/share/g1_sim/glim_config /tmp/glim-scan.bin' \
     && rm -rf /tmp/glim-smoke /tmp/glim-smoke-build /tmp/glim-scan.bin
 
 COPY docker/glim-entrypoint.sh /glim-entrypoint.sh
