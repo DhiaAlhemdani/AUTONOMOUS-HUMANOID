@@ -50,6 +50,16 @@ class WalkingIcpEvaluationTest(unittest.TestCase):
         self.assertIsNone(report['icp_info_lost_updates'])
         self.assertIsNone(report['icp_loss_transitions'])
 
+    def test_first_truth_error_threshold_is_reported(self):
+        q = (1, 0, 0, 0)
+        truth = [(0., (0, 0, 0), q), (.1, (.1, 0, 0), q), (.2, (.2, 0, 0), q)]
+        odom = [(0., (0, 0, 0), q), (.1, (.1, 0, 0), q), (.2, (1., 0, 0), q)]
+        report = make_report(truth, odom, complete=False, duration=120, lost_updates=0,
+                             loss_transitions=0, frame_rejections={'truth': 0, 'odom': 0}, backend='kiss')
+        first = report['icp']['first_error_threshold_exceedance']
+        self.assertEqual(first['translation_0_5m']['stamp_s'], .2)
+        self.assertIsNone(first['rotation_10deg'])
+
     def test_insufficient_data_is_reported_not_invented(self):
         report = make_report([], [], complete=False, duration=120, lost_updates=0,
                              loss_transitions=0, frame_rejections={'truth': 0, 'odom': 0})

@@ -16,7 +16,7 @@ class HoldControlTest(unittest.TestCase):
         self.assertFalse(state.press('forward', False))
         self.assertIsNone(state.command(.3, .2, True))
         for name, expected in [('forward', (1., 0., 0.)), ('backward', (-.5, 0., 0.)),
-                               ('left', (1., 0., .2)), ('right', (1., 0., -.2))]:
+                               ('left', (1., 0., 1.)), ('right', (1., 0., -1.))]:
             self.assertTrue(state.press(name, True))
             self.assertEqual(state.command(99, 99, True), expected)
         state.stop()
@@ -126,6 +126,9 @@ class PanelInteractionTest(unittest.TestCase):
         self.node.status_received_at = time.monotonic()
         self.panel.loop()
         self.assertIn('tracking/accuracy unknown', self.panel.slam.config.call_args.kwargs['text'])
+        self.node.slam_status['kiss_diagnostics'] = {'warning_latched': 'implausible_odometry_increment'}
+        self.panel.loop()
+        self.assertIn('KISS warning:', self.panel.slam.config.call_args.kwargs['text'])
         self.node.slam_status['odometry_wall_age_s'] = 10.
         self.panel.loop()
         self.assertIn('missing or stale', self.panel.slam.config.call_args.kwargs['text'])

@@ -180,7 +180,7 @@ class G1SimNode(Node):
             JointState, '/g1_sim/joint_position_commands', self.on_command, 10)
         if self.sim.locomotion is not None:
             self.create_subscription(Twist, '/g1/cmd_vel', self.on_velocity_command, 10)
-            self.get_logger().warn('EXPERIMENTAL locomotion policy active: simulation only; /g1/cmd_vel requires a continuous command stream.')
+            self.get_logger().warn('EXPERIMENTAL locomotion policy active: simulation only; /g1/cmd_vel requires a continuous command stream. Yaw commands beyond +/-0.2 rad/s exceed the published policy range and are unvalidated.')
         self.startup_readiness = None
         self._startup_last_check = self._startup_last_report = 0.0
         if self.experiment_startup_barrier:

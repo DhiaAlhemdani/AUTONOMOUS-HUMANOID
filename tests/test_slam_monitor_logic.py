@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 from g1_sim.slam_status import SlamStatus
 from g1_sim.icp_diagnostics import IcpDiagnostics
+from g1_sim.kiss_diagnostics import KissDiagnostics
 
 
 def module(**items):
@@ -34,6 +35,7 @@ class SlamMonitorLogicTest(unittest.TestCase):
         self.node.last_icp_wall = None
         self.node.last_odom_wall = None
         self.node.icp_diagnostics = IcpDiagnostics()
+        self.node.kiss_diagnostics = KissDiagnostics()
         self.logger = MagicMock()
         self.node.get_logger = lambda: self.logger
         self.node.report = MagicMock()
@@ -42,7 +44,7 @@ class SlamMonitorLogicTest(unittest.TestCase):
         self.patcher.stop()
 
     def test_kiss_odom_freshness_is_not_tracking_confidence(self):
-        msg = module(header=module(frame_id='odom'), child_frame_id='g1_tracking_link',
+        msg = module(header=module(frame_id='odom', stamp=module(sec=1, nanosec=0)), child_frame_id='g1_tracking_link',
                      pose=module(pose=module(position=module(x=0., y=0., z=0.),
                                              orientation=module(x=0., y=0., z=0., w=1.))))
         with patch.object(self.module.time, 'monotonic', return_value=42.):
@@ -53,6 +55,17 @@ class SlamMonitorLogicTest(unittest.TestCase):
             self.node.on_kiss_odom(msg)
         self.assertEqual(self.node.last_odom_wall, 42.)
         self.assertIsNone(self.node.stats.icp_lost)
+
+    def test_kiss_sparse_cloud_warns_and_is_latched(self):
+        self.node.stats.odometry_mode = 'kiss'
+        msg = module(header=module(frame_id='g1_tracking_link', stamp=module(sec=1, nanosec=0)),
+                     width=0, height=1, fields=[], is_bigendian=False, point_step=12, data=b'')
+        self.node.on_kiss_cloud(msg)
+        self.assertEqual(self.node.kiss_diagnostics.warning, 'sparse_input_cloud')
+        self.assertIn('G1_KISS_DIAGNOSTIC_EVENT', self.logger.warn.call_args_list[0].args[0])
+        self.node.report.assert_called_once()
+        self.node.on_kiss_cloud(msg)
+        self.node.report.assert_called_once()
 
     def test_cloud_and_tracking_tf_are_observed_without_an_estimate(self):
         stamp = types.SimpleNamespace(sec=3, nanosec=500000000)

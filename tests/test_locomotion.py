@@ -86,11 +86,11 @@ class G1LocomotionTest(unittest.TestCase):
                                self.sim.qpos_indices, self.sim.dof_indices, policy_path=path)
 
     def test_command_ranges_are_atomic(self):
-        self.sim.set_velocity_command(.4, 0., .2)
-        for cmd in [(float('nan'), 0, 0), (0, .31, 0), (0, 0, .21), (2, 0, 0)]:
+        self.sim.set_velocity_command(.4, 0., 1.)
+        for cmd in [(float('nan'), 0, 0), (0, .31, 0), (0, 0, 1.01), (0, 0, -1.01), (2, 0, 0)]:
             with self.assertRaises(ValueError):
                 self.sim.set_velocity_command(*cmd)
-            np.testing.assert_allclose(self.ctrl.command, [.4, 0, .2])
+            np.testing.assert_allclose(self.ctrl.command, [.4, 0, 1.])
 
     def test_observation_history_is_term_major_oldest_first(self):
         class Session:

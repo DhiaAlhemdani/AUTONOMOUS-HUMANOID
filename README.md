@@ -241,8 +241,10 @@ ros2 topic pub -r 5 /g1/cmd_vel geometry_msgs/msg/Twist \
 
 Use Ctrl+C to stop publishing; after one wall-clock second without a valid message
 the controller requests zero velocity (not an emergency stop). For a moving
-left turn, publish `linear.x: 0.3` with `angular.z: 0.2` instead. The policy
-accepts x in [-0.5, 1.0], y in [-0.3, 0.3] and yaw in [-0.2, 0.2]; out-of-range,
+left turn, publish `linear.x: 0.3` with `angular.z: 0.2` instead. The simulation
+accepts x in [-0.5, 1.0], y in [-0.3, 0.3] and yaw in [-1.0, 1.0] in this simulation.
+Yaw beyond the published policy range [-0.2, 0.2] rad/s is an explicit, unvalidated
+simulation override and can cause falls or mapping failure. Out-of-range,
 non-finite or non-planar commands are rejected. Joint-position commands are
 rejected while this policy controls the joints. There is no real-time scheduling
 guarantee, collision avoidance, fall recovery or safety system.
@@ -274,7 +276,9 @@ Hold a direction button with the mouse to move; release it, move the pointer
 out of the button, or focus another window to request zero velocity. Left/right
 are **forward-moving** turns, not in-place rotation. Speed and yaw sliders set
 bounded requested velocities; the panel defaults to **1.0 m/s forward** and
-caps reverse at 0.5 m/s. A 1.0 m/s request, especially during turns, has not
+caps reverse at 0.5 m/s. The turn slider defaults to 1.0 rad/s; anything above
+0.2 rad/s exceeds the policy's published range and is unvalidated. A 1.0 m/s
+request, especially during turns, has not
 been validated and may cause falls or SLAM loss; actual speed is not guaranteed.
 Lower the slider before moving if needed. The panel also
 shows SLAM status when available. Status counts and subscriber detection do
@@ -347,7 +351,16 @@ independent aligned trajectory report, never for SLAM. `icp_loss_transitions`
 and `icp_info_lost_updates` are `null` for KISS because the wrapper does not
 provide RTAB-Map's loss signal. Fresh output or a visible robot **does not prove
 tracking or accuracy**; stop moving if odometry goes stale or appears wrong.
-Do not reset odometry while mapping. Direct ROS launch uses
+The subscriber-only monitor logs `G1_KISS_DIAGNOSTICS` with bounded scan,
+odometry-increment and per-LiDAR coverage histories. The optional truth evaluator
+reports the first aligned error above 0.5 m or 10 degrees; correlate timestamps
+in the diagnostic log, not callback order. The KISS wrapper exposes no registration
+correspondence or residual statistics, so the logs cannot prove why registration
+failed. A sparse cloud, odometry timestamp gap or a large pose increment latches
+`G1_KISS_DIAGNOSTIC_EVENT` and a panel warning to stop moving. These are heuristic
+checks: they can false-alarm or miss slow drift. They do not stop the robot,
+suppress TF, reset odometry, or prove tracking; restart in a new map directory
+for a new trial. Do not reset odometry while mapping. Direct ROS launch uses
 `odometry_backend:=kiss`; the legacy ICP smoothing and LiDAR-only comparison
 flags are incompatible with this mode. With `--kiss-icp`, evaluation remains
 opt-in. FAST-LIO2 is **not implemented**: it needs an explicit instantaneous

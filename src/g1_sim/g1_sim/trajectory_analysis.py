@@ -134,6 +134,10 @@ def analyze(truth_samples, estimate_samples, *, max_truth_gap=0.05, moving_speed
         'truth_displacement_m': gt_displacement, 'estimate_displacement_m': est_displacement,
         'truth_matched_path_length_m': float(sum(np.linalg.norm(b - a) for a, b in zip(truth_positions, truth_positions[1:]))),
         'translation_error_m': _summary(errors), 'rotation_error_deg': _summary(angles),
+        'first_error_threshold_exceedance': {
+            'translation_0_5m': next(({'stamp_s': t, 'error_m': e} for t, e in zip(stamps, errors) if e > 0.5), None),
+            'rotation_10deg': next(({'stamp_s': t, 'error_deg': e} for t, e in zip(stamps, angles) if e > 10.0), None),
+            'note': 'Evaluation-only truth comparison, first-pose aligned; thresholds are diagnostic, not tracking-loss claims.'},
         'moving_translation_error_m': _summary(moving),
         'rotation_components_by_fixture_phase_deg': phases,
         'rotation_components_definition': 'ZYX Euler of truth_rotation^-1 times first-pose-aligned estimate; signed, local axes',

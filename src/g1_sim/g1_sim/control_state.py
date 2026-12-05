@@ -27,8 +27,8 @@ class HoldControl:
         if self.active is None:
             return None
         forward, turn = self.DIRECTIONS[self.active]
-        # Fixed limits stay within the policy's supported command ranges.
+        # Simulation override: yaw > 0.2 rad/s is outside the policy's published range.
         # The policy accepts up to 1 m/s forward, but only 0.5 m/s in reverse.
         speed = max(0., min(float(speed), .5 if forward < 0 else 1.))
-        yaw = max(0., min(float(yaw), .2))
+        yaw = max(0., min(float(yaw), 1.))
         return (forward * speed, 0., turn * yaw)

@@ -28,8 +28,10 @@ DEFAULT = np.array([-.1, -.1, 0, 0, 0, 0, 0, 0, 0, .3, .3, .3, .3, -.2, -.2,
                     .25, -.25, 0, 0, 0, 0, .97, .97, .15, -.15, 0, 0, 0, 0])
 KP = np.array([100, 100, 100, 150, 40, 40] * 2 + [200, 200, 200] + [40] * 14)
 KD = np.array([2, 2, 2, 4, 2, 2] * 2 + [5, 5, 5] + [10] * 14)
-COMMAND_MIN = np.array([-.5, -.3, -.2])
-COMMAND_MAX = np.array([1., .3, .2])
+
+# Simulation-only override: yaw beyond +/-0.2 exceeds the published deployment contract.
+COMMAND_MIN = np.array([-.5, -.3, -1.])
+COMMAND_MAX = np.array([1., .3, 1.])
 POLICY_PERIOD = .02
 
 
@@ -98,7 +100,7 @@ class VelocityPolicy:
     def set_command(self, command):
         value = np.asarray(command, dtype=float)
         if value.shape != (3,) or not np.isfinite(value).all() or np.any(value < COMMAND_MIN) or np.any(value > COMMAND_MAX):
-            raise ValueError('Velocity command must be finite and within vx [-0.5, 1], vy [-0.3, 0.3], yaw [-0.2, 0.2]')
+            raise ValueError('Velocity command must be finite and within vx [-0.5, 1], vy [-0.3, 0.3], yaw [-1, 1] (simulation override; beyond +/-0.2 is unvalidated)')
         self.command = value.copy()
 
     def update(self):

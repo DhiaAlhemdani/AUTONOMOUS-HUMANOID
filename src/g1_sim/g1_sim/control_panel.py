@@ -86,13 +86,13 @@ class ControlPanel:
         ttk.Label(frame, text='Left / right turn while moving forward. Reverse max: 0.5 m/s.', style='Body.TLabel').pack(anchor='w', pady=(12, 4))
 
         self.speed = tk.DoubleVar(value=1.0)
-        self.yaw = tk.DoubleVar(value=.15)
+        self.yaw = tk.DoubleVar(value=1.0)
         self.speed_text = ttk.Label(frame, style='Body.TLabel')
         self.speed_text.pack(anchor='w', pady=(4, 0))
         ttk.Scale(frame, from_=0., to=1.0, variable=self.speed).pack(fill='x')
         self.yaw_text = ttk.Label(frame, style='Body.TLabel')
         self.yaw_text.pack(anchor='w', pady=(4, 0))
-        ttk.Scale(frame, from_=0., to=.2, variable=self.yaw).pack(fill='x')
+        ttk.Scale(frame, from_=0., to=1.0, variable=self.yaw).pack(fill='x')
 
         ttk.Separator(frame).pack(fill='x', pady=14)
         ttk.Label(frame, text='MAPPING STATUS', style='Status.TLabel').pack(anchor='w')
@@ -149,7 +149,7 @@ class ControlPanel:
         self.output.config(text=(f'Command: vx {command[0]:+.2f} m/s  ·  yaw {command[2]:+.2f} rad/s'
                                  if command else 'Command: idle'))
         self.speed_text.config(text=f'Requested forward speed  {self.speed.get():.2f} m/s')
-        self.yaw_text.config(text=f'Turn rate  {self.yaw.get():.2f} rad/s')
+        self.yaw_text.config(text=f'Requested turn rate  {self.yaw.get():.2f} rad/s (experimental > 0.2)')
         status, received = self.node.slam_status, self.node.status_received_at
         if status is None or received is None:
             text = 'No SLAM status received (optional)'
@@ -166,6 +166,10 @@ class ControlPanel:
             age = status.get('icp_info_wall_age_s')
             if status.get('odometry_mode') == 'kiss':
                 odom_age = status.get('odometry_wall_age_s')
+                diagnostic = status.get('kiss_diagnostics')
+                warning = diagnostic.get('warning_latched') if isinstance(diagnostic, dict) else None
+                if warning:
+                    text += f'\nKISS warning: {warning} — stop moving'
                 if now - received > 12 or not isinstance(odom_age, (int, float)) or not math.isfinite(odom_age) or odom_age < 0 or odom_age + now - received > 5:
                     text += '\nKISS odometry: missing or stale — stop moving'
                 else:

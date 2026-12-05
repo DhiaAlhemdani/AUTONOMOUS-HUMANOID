@@ -3,6 +3,8 @@ import json
 import math
 import time
 
+import numpy as np
+
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
@@ -14,6 +16,7 @@ from tf2_msgs.msg import TFMessage
 
 from .slam_status import SlamStatus
 from .icp_diagnostics import IcpDiagnostics
+from .kiss_diagnostics import KissDiagnostics
 
 
 def stamp_s(stamp):
@@ -30,6 +33,7 @@ class SlamMonitor(Node):
                                 self.get_parameter('odometry_mode').value)
         self.last_info_wall = self.last_graph_wall = self.last_icp_wall = self.last_odom_wall = None
         self.icp_diagnostics = IcpDiagnostics()
+        self.kiss_diagnostics = KissDiagnostics()
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
         self.pub = self.create_publisher(String, '/g1/slam/status', qos)
         self.create_subscription(Info, '/rtabmap/info', self.on_info, 50)
@@ -43,6 +47,9 @@ class SlamMonitor(Node):
             self.create_subscription(PointCloud2, '/g1/fusion/geometry', self.on_cloud, cloud_qos)
         elif self.stats.odometry_mode == 'kiss':
             self.create_subscription(Odometry, '/g1/fusion/icp_odom', self.on_kiss_odom, 10)
+            cloud_qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT)
+            self.create_subscription(PointCloud2, '/g1/fusion/lidar_geometry', self.on_kiss_cloud, cloud_qos)
+            self.create_subscription(String, '/g1/lidar/wall_coverage', self.on_kiss_coverage, 10)
         self.create_timer(5.0, self.report)
         self.report()
 
@@ -71,12 +78,44 @@ class SlamMonitor(Node):
                 self.get_logger().warn('ICP tracking resumed; continuity and map accuracy are not verified.')
             self.report()
 
+    def _kiss_event(self, event):
+        if event is not None:
+            self.get_logger().warn('G1_KISS_DIAGNOSTIC_EVENT ' + json.dumps(event, allow_nan=False))
+            self.get_logger().warn('KISS diagnostic warning latched: stop moving; odometry and map continuity are unverified. No automatic reset.')
+            self.report()
+
     def on_kiss_odom(self, msg):
         q, p = msg.pose.pose.orientation, msg.pose.pose.position
         values = (q.x, q.y, q.z, q.w, p.x, p.y, p.z)
+        now = time.monotonic()
+        qnorm = math.hypot(*values[:4])
         if (msg.header.frame_id == 'odom' and msg.child_frame_id == 'g1_tracking_link'
-                and all(math.isfinite(v) for v in values) and sum(v*v for v in values[:4]) > 1e-12):
-            self.last_odom_wall = time.monotonic()
+                and all(math.isfinite(v) for v in values) and math.isfinite(qnorm) and qnorm > 1e-6):
+            self.last_odom_wall = now
+        self._kiss_event(self.kiss_diagnostics.observe_odom(
+            stamp_s(msg.header.stamp), now, msg.header.frame_id, msg.child_frame_id,
+            (p.x, p.y, p.z), (q.x, q.y, q.z, q.w)))
+
+    def on_kiss_cloud(self, msg):
+        # This simulator publishes packed little-endian XYZ float32; do not infer
+        # a layout for any different PointCloud2 source.
+        points = None
+        try:
+            layout = [(f.name, f.offset, f.datatype, f.count) for f in msg.fields]
+            if (layout == [('x', 0, 7, 1), ('y', 4, 7, 1), ('z', 8, 7, 1)]
+                    and not msg.is_bigendian and msg.height == 1 and msg.point_step == 12
+                    and len(msg.data) == msg.width * 12):
+                points = np.frombuffer(msg.data, dtype='<f4').reshape(-1, 3)
+        except (ValueError, TypeError, AttributeError):
+            pass
+        self._kiss_event(self.kiss_diagnostics.observe_scan(
+            stamp_s(msg.header.stamp), time.monotonic(), msg.header.frame_id, msg.width, msg.height, points))
+
+    def on_kiss_coverage(self, msg):
+        try:
+            self.kiss_diagnostics.observe_coverage(json.loads(msg.data), time.monotonic())
+        except (ValueError, TypeError):
+            pass
 
     def on_cloud(self, msg):
         self.icp_diagnostics.observe_cloud(stamp_s(msg.header.stamp), time.monotonic(),
@@ -97,6 +136,12 @@ class SlamMonitor(Node):
         result['odometry_wall_age_s'] = None if self.last_odom_wall is None else now - self.last_odom_wall
         if self.stats.odometry_mode == 'kiss':
             result['odometry_tracking_status'] = 'unknown: KISS-ICP does not report a verified tracking-loss signal'
+            result['kiss_diagnostics'] = self.kiss_diagnostics.status()
+            trace = {'status': result['kiss_diagnostics'], 'recent_scans': list(self.kiss_diagnostics.scans),
+                     'recent_odometry': list(self.kiss_diagnostics.odometry),
+                     'recent_coverage': list(self.kiss_diagnostics.coverage_history),
+                     'note': 'Bounded receive-order history; compare timestamps, not arrival order. No registration residuals are exposed by this KISS wrapper.'}
+            self.get_logger().info('G1_KISS_DIAGNOSTICS ' + json.dumps(trace, allow_nan=False))
         payload = json.dumps(result, allow_nan=False)
         self.pub.publish(String(data=payload))
         self.get_logger().info('G1_SLAM_STATUS ' + payload)
