@@ -49,6 +49,10 @@ int main(int argc, char **argv) {
             out << stamp << ',' << p.x() << ',' << p.y() << ',' << p.z() << ',' << q.w() << ',' << q.x() << ',' << q.y() << ',' << q.z() << '\n';
             if (!out) throw std::runtime_error("Failed to write poses");
             last = stamp; ++scans;
+            if (scans % 100 == 0) {
+                std::cout << "Replay processed " << scans << " scans, last stamp_ns="
+                          << stamp << std::endl;
+            }
         }
         if (!scans) throw std::runtime_error("No scans");
         out.close(); if (!out) throw std::runtime_error("Failed to close poses");

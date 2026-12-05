@@ -11,7 +11,8 @@ class LaunchSourceTest(unittest.TestCase):
         assignments = {ast.unparse(node.targets[0]): ast.unparse(node.value)
                        for node in ast.walk(tree) if isinstance(node, ast.Assign) and len(node.targets) == 1}
         self.assertEqual(assignments["mapper_parameters['subscribe_scan_cloud']"], 'True')
-        self.assertEqual(assignments["mapper_parameters['Grid/Sensor']"], "ParameterValue('2', value_type=str)")
+        self.assertEqual(assignments["mapper_parameters['Grid/Sensor']"], "ParameterValue('2' if rgbd_enabled else '0', value_type=str)")
+        self.assertEqual(assignments["mapper_parameters['RGBD/CreateOccupancyGrid']"], "ParameterValue('true', value_type=str)")
         self.assertEqual(assignments["mapper_parameters['Grid/RayTracing']"], "ParameterValue('false', value_type=str)")
         self.assertIn("scan_topic = '/g1/lidar/combined' if rgbd_enabled else '/g1/fusion/lidar_geometry'", source)
         self.assertIn("('scan_cloud', scan_topic)", source)

@@ -67,8 +67,11 @@ class RecordingTest(unittest.TestCase):
             writer.truth(stamp, (0., 0., 0., 1., 0., 0., 0.))
         writer.close(clean=True)
         output = Path(self.tmp.name) / 'output'
-        subprocess.run([sys.executable, '-m', 'g1_sim.replay_kiss', str(self.path), '--output', str(output),
-                        '--runner', os.environ['G1_KISS_REPLAY_RUNNER']], check=True)
+        run = subprocess.run([sys.executable, '-m', 'g1_sim.replay_kiss', str(self.path), '--output', str(output),
+                              '--runner', os.environ['G1_KISS_REPLAY_RUNNER']], check=True, text=True, capture_output=True)
+        self.assertIn('Verified 5 scans and 5 evaluation truth poses', run.stdout)
+        self.assertIn('Starting baseline:', run.stdout)
+        self.assertIn('Starting threshold_100:', run.stdout)
         report = json.loads((output / 'report.json').read_text())
         self.assertEqual(len(report['configs']), 4)
         for config in report['configs'].values():
@@ -77,6 +80,23 @@ class RecordingTest(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             subprocess.run([sys.executable, '-m', 'g1_sim.replay_kiss', str(self.path), '--output', str(output),
                             '--runner', os.environ['G1_KISS_REPLAY_RUNNER']], check=True, capture_output=True)
+
+    @unittest.skipUnless(os.environ.get('G1_KISS_REPLAY_RUNNER'), 'Set G1_KISS_REPLAY_RUNNER to exercise compiled KISS')
+    def test_runner_reports_progress_during_long_configuration(self):
+        import struct
+        rng = np.random.default_rng(8)
+        points = rng.uniform([-3, -3, -1], [3, 3, 2], size=(300, 3)).astype('<f4').tobytes()
+        path = Path(self.tmp.name) / 'frames.bin'
+        with path.open('wb') as f:
+            f.write(b'G1KISS01')
+            for i in range(100):
+                f.write(struct.pack('<qI', (i + 1) * 100_000_000, 300))
+                f.write(points)
+        run = subprocess.run([os.environ['G1_KISS_REPLAY_RUNNER'], str(path),
+                              str(Path(self.tmp.name) / 'poses.csv'), '0.1', '2'],
+                             check=True, text=True, capture_output=True)
+        self.assertIn('Replay processed 100 scans', run.stdout)
+        self.assertIn('Processed 100 scans', run.stdout)
 
     def test_rejects_unexpected_layout(self):
         class Msg: pass

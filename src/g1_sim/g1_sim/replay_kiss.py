@@ -22,18 +22,22 @@ def main():
         parser.error('Replay runner requires a little-endian host')
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=False)
+    print(f'Opening recording {args.recording}', flush=True)
     db, meta = open_recording(args.recording)
     configs = [('baseline', 0.1, 2.0), ('voxel_005', 0.05, 2.0),
                ('voxel_020', 0.2, 2.0), ('threshold_100', 0.1, 1.0)]
     try:
         with tempfile.TemporaryDirectory(prefix='g1-kiss-replay-') as tmp:
             scans_file = Path(tmp) / 'scans.bin'
+            print('Verifying and exporting recorded scans and truth...', flush=True)
             truth, stamps = export_binary(db, meta, scans_file)
+            print(f'Verified {len(stamps)} scans and {len(truth)} evaluation truth poses; starting sequential replay.', flush=True)
             report = {'recording': str(Path(args.recording).resolve()), 'recording_metadata': meta,
                       'note': 'Same recorded scan sequence per configuration; single-thread KISS; no ROS/TF. Truth is evaluation-only. DDS loss before recording is not detectable.',
                       'configs': {}}
             for name, voxel, threshold in configs:
                 poses_path = output / (name + '.csv')
+                print(f'Starting {name}: voxel={voxel} m, initial threshold={threshold} m, {len(stamps)} scans', flush=True)
                 subprocess.run([args.runner, str(scans_file), str(poses_path), str(voxel), str(threshold)], check=True)
                 estimates, actual = [], []
                 with poses_path.open(newline='') as f:

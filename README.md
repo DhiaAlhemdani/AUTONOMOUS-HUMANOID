@@ -420,7 +420,8 @@ docker --context default run --rm -v g1-rtabmap:/data autonomous-humanoid:sim \
   cat "/data/kiss-$stamp/replay/report.json" > "kiss-replay-$stamp.json"
 ```
 
-The replay is a standalone C++ KISS pipeline, not a ROS node; it never reads
+The replay reports its current configuration and progress every 100 scans; it
+can take several minutes. The replay is a standalone C++ KISS pipeline, not a ROS node; it never reads
 truth, publishes TF, or feeds the live mapper. It verifies recording hashes,
 processes every recorded scan sequentially in each independent configuration,
 and checks exact output timestamp/count equality. It compares the live-default
@@ -963,7 +964,8 @@ The two `sensor_msgs/PointCloud2` topics `/g1/lidar/left/points` and
 simulation time (nominally 10 Hz, potentially slower in wall time), and
 RTAB-Map subscribes to both with exact timestamp synchronization. KISS walking
 mode instead disables RGB-D and maps `/g1/fusion/lidar_geometry` in
-`g1_tracking_link`. Both configurations use `Grid/Sensor=2`.
+`g1_tracking_link`. RGB-D mapping uses `Grid/Sensor=2` (scan and depth);
+scan-only KISS uses `Grid/Sensor=0` and creates scan-derived local grids.
 It is configured with `Grid/3D=true` and `Grid/RayTracing=false`: a merged cloud
 has no per-point sensor origin, so ray-clearing from the base would be invalid.
 Ground segmentation and occupancy filtering still apply; do not treat the map as

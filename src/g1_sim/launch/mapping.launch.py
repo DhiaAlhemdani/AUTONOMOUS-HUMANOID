@@ -133,7 +133,11 @@ def _start_nodes(context):
     if lidar:
         # LiDAR is always included; the KISS auto mode disables RGB-D entirely.
         mapper_parameters['subscribe_scan_cloud'] = True
-        mapper_parameters['Grid/Sensor'] = ParameterValue('2', value_type=str)
+        # RTAB-Map: 0 = scan, 2 = scan + depth. Scan-only must select 0.
+        mapper_parameters['Grid/Sensor'] = ParameterValue('2' if rgbd_enabled else '0', value_type=str)
+        if not rgbd_enabled:
+            # Precompute and retain scan-derived local grids for map assembly.
+            mapper_parameters['RGBD/CreateOccupancyGrid'] = ParameterValue('true', value_type=str)
         # A merged cloud has no per-point origins: never ray-clear from base_link.
         mapper_parameters['Grid/RayTracing'] = ParameterValue('false', value_type=str)
     if slam_mode != 'off':
