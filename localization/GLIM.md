@@ -397,3 +397,59 @@ docker --context default logs g1-sim 2>&1 | python3 tools/glim_diagnostics/summa
 Stop the diagnostic viewer promptly with Ctrl+C to limit trace logs. The
 summary reports only what was present in that capture. Do not rely on changing
 `debug` with `ros2 param set` during a run: upstream reads it on startup.
+
+## IMU-to-motion consistency probe (simulation only)
+
+For a specific test of the Warp host-mirror hypothesis, use the passive
+`tools/glim_diagnostics/imu_motion_check.py` in the existing running container.
+No image rebuild is needed. It subscribes only to `/g1/imu` and
+`/g1/ground_truth/imu_pose`. Ground truth is **only** read for this diagnostic;
+it is not published or fed to GLIM. This is a separate observer and adds some
+CPU and ROS overhead. It checks accelerometer consistency, not gyro or GLIM
+registration, and is not a test of map accuracy.
+
+For each contiguous 1-s simulation-time window with exact timestamp-matched
+pairs, the probe compares the change in average IMU-site truth velocity from
+pose differences over the first and last approximately 0.2 s, with the
+weighted integral of the published IMU specific force. It uses truth
+orientation only within the diagnostic to rotate specific force to world and
+assumes world gravity `[0, 0, -9.81] m/s²`; `--gravity` can change its
+magnitude if the scene actually uses another value. See [ROS REP 145](https://www.ros.org/reps/rep-0145.html)
+for specific-force convention. The integral's boundary weights correspond to
+the velocity averaging intervals. Each complete window is printed and flushed
+immediately; the final JSON summarizes the RMS and five largest window
+residuals, exact-pair counts, frame errors, dropped pairs, gap resets and
+approximate truth displacement/path. Path length sums sample-to-sample
+movement and can include jitter; segments across large gaps are excluded and
+counted. Partial windows are not analyzed. Timestamp gaps >30 ms reset a partial
+window; smaller gaps can still reduce fidelity. Unmatched pending pairs are
+counted when the bounded buffer overflows. Exact ROS timestamps do **not**
+prove the underlying sensor calculations are physically synchronized. A residual can come from
+sampling, numerical integration, finite-difference smoothing, time alignment,
+incorrect gravity/orientation assumptions, or genuine sensor/motion mismatch.
+There is no calibrated pass/fail threshold and no inference about cause.
+
+Compare a fresh CPU-physics run and a fresh Warp-physics run using the same
+GPU GLIM image, similar start/scene, commanded speed and safe path; the robot
+motion and the two solvers are not identical, so repeat and avoid causal
+claims from one run. Keep RViz and map subscribers off in both. Use distinct
+output and log names. Start each run with the commands in **Build and run**,
+but omit `--map-viewer`, select `--glim-backend gpu` for both and change only
+`--cpu` versus `--gpu` for physics. Allow GLIM to flush on shutdown and use a
+fresh `--slam-directory` each time. During each run, after startup, from the
+host checkout execute (change the log name for the Warp run):
+
+```sh
+docker --context default exec -i g1-sim /humanoid-entrypoint.sh python3 - \
+  --seconds 120 < tools/glim_diagnostics/imu_motion_check.py 2>&1 | tee ~/g1-imu-cpu-$(date +%Y%m%d-%H%M%S).txt
+```
+
+Include stationary, slow straight walking, and stationary intervals. The probe
+does not command motion; stop if the simulator becomes unstable. Compare
+individual moving and stationary windows, matched sample counts, accepted
+window counts, gap counts, path/coverage and logged conditions—not just RMS,
+which depends on the proportion of stationary time. For fair comparisons, also
+capture the existing pose diagnostic and simulator performance separately, and
+check that their instrumentation and routes are comparable. The probe has
+ROS-free mathematical, mocked wiring and native MuJoCo free-body tests, but has
+not been run on the target ROS/GPU host.
