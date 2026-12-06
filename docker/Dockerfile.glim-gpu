@@ -38,6 +38,9 @@ RUN git init -q /tmp/gtsam_points_gpu \
 
 # Rebuild both GLIM and its ROS wrapper with CUDA enabled: the ROS wrapper
 # registers GPU nonlinear-factor linearization when BUILD_WITH_CUDA is ON.
+# The pinned wrapper needs synchronized frame/pose snapshots when an optimizer
+# update does not insert a new submap. Fail the build if the patch no longer fits.
+COPY docker/patches/glim_ros2-map-snapshot.patch /tmp/glim_ros2-map-snapshot.patch
 RUN mkdir -p /opt/glim_gpu_ws/src \
     && git init -q /opt/glim_gpu_ws/src/glim \
     && git -C /opt/glim_gpu_ws/src/glim remote add origin https://github.com/koide3/glim.git \
@@ -47,6 +50,8 @@ RUN mkdir -p /opt/glim_gpu_ws/src \
     && git -C /opt/glim_gpu_ws/src/glim_ros2 remote add origin https://github.com/koide3/glim_ros2.git \
     && git -C /opt/glim_gpu_ws/src/glim_ros2 fetch -q --depth 1 origin "$GLIM_ROS_REV" \
     && git -C /opt/glim_gpu_ws/src/glim_ros2 checkout -q --detach FETCH_HEAD \
+    && git -C /opt/glim_gpu_ws/src/glim_ros2 apply --check /tmp/glim_ros2-map-snapshot.patch \
+    && git -C /opt/glim_gpu_ws/src/glim_ros2 apply /tmp/glim_ros2-map-snapshot.patch \
     && CMAKE_BUILD_PARALLEL_LEVEL="$GLIM_BUILD_JOBS" bash -c 'source /opt/ros/jazzy/setup.bash && source /workspace/install/setup.bash && export LD_LIBRARY_PATH=/opt/glim-deps/lib:/usr/local/cuda/lib64:${LD_LIBRARY_PATH:-} && cd /opt/glim_gpu_ws && colcon build --merge-install --packages-select glim glim_ros --parallel-workers 1 --cmake-args -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DBUILD_WITH_CUDA=ON -DBUILD_WITH_VIEWER=OFF -DBUILD_WITH_OPENCV=OFF -DBUILD_WITH_CV_BRIDGE=OFF -DGTSAM_DIR=/opt/glim-deps/lib/cmake/GTSAM -DGTSAM_UNSTABLE_DIR=/opt/glim-deps/lib/cmake/GTSAM_UNSTABLE -Dgtsam_points_DIR=/opt/glim-deps/lib/cmake/gtsam_points -DCMAKE_CXX_FLAGS=-I/opt/glim-deps/include' \
     && grep -q BUILD_GTSAM_POINTS_GPU /opt/glim_gpu_ws/build/glim_ros/compile_commands.json \
     && test -f /opt/glim_gpu_ws/install/lib/libodometry_estimation_gpu.so \

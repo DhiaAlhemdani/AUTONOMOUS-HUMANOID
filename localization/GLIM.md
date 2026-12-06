@@ -33,8 +33,21 @@ it requires `--gpu`, is experimental with GLIM, and does not change the SLAM
 backend or fix an empty map. Failed capture does not silently fall back.
 
 The optional `docker/Dockerfile.glim-gpu` builds pinned CUDA-enabled
-`gtsam_points`, GLIM, and its ROS wrapper on top of the CPU overlay. CUDA
-Toolkit 12.6.3 comes from NVIDIA's development image. The default CUDA
+`gtsam_points`, GLIM, and its ROS wrapper on top of the CPU overlay. It applies
+`docker/patches/glim_ros2-map-snapshot.patch` to the pinned ROS wrapper: map
+publication captures submap frames and poses from the same callback, including
+updates that do not add a submap. The pinned upstream callback instead appends
+one frame per update and can index beyond its pose vector after such an update.
+A local ROS-free C++ harness reproduces the original out-of-bounds access and
+checks the patched callback with repeated updates, subscriber changes and
+throttling. **This patch has not been built or run on the target GPU/ROS stack.**
+It changes only the GPU overlay on a future rebuild, not an existing image or
+the CPU overlay; it is not evidence of a fix for map drift, the reported crash,
+or dense global optimization. The GPU build currently requires the CPU GLIM
+base image, so rebuilding when that image is absent can consume substantial
+additional disk space. Preserve existing images and maps.
+
+CUDA Toolkit 12.6.3 comes from NVIDIA's development image. The default CUDA
 architecture is **75**, for the previously tested RTX 2060; other GPUs may need
 `--build-arg GLIM_CUDA_ARCHITECTURES=86` (or their own compute capability).
 CMake generates native code and PTX for the selected architecture; compilation
