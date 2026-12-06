@@ -8,8 +8,10 @@ never publish or feed simulated truth to SLAM. Wall-clock duration is bounded.
 import argparse
 from bisect import bisect_left
 from collections import deque
+import hashlib
 import json
 import math
+import re
 import struct
 import sys
 import time
@@ -254,6 +256,70 @@ class Telemetry:
                                'max_points': self.map_max_points, 'last_payload_bytes': self.map_last_bytes}}
 
 
+def read_scan_config(path):
+    """Read a snapshot of the image config, not GLIM's live internal state."""
+    try:
+        with open(path, 'rb') as f:
+            data = f.read()
+        # The pinned config uses C/C++ comments and no comment markers in strings.
+        text = re.sub(r'/\*.*?\*/|//[^\n]*', '', data.decode('utf-8'), flags=re.S)
+        cfg = json.loads(text)['preprocess']
+        near, far = cfg['distance_near_thresh'], cfg['distance_far_thresh']
+        target, rate = cfg['random_downsample_target'], cfg['random_downsample_rate']
+        random_grid = cfg['use_random_grid_downsampling']
+        if (type(random_grid) is not bool or type(target) is not int or
+            any(type(v) not in (int, float) or not math.isfinite(v) for v in (near, far, rate)) or
+            near < 0 or far <= near or rate < 0):
+            raise ValueError('invalid preprocess parameters')
+        return {'status': 'loaded', 'path': path, 'sha256': hashlib.sha256(data).hexdigest(),
+                'distance_near_thresh': near, 'distance_far_thresh': far,
+                'use_random_grid_downsampling': random_grid,
+                'random_downsample_target': target, 'random_downsample_rate': rate}
+    except (OSError, ValueError, KeyError, TypeError, UnicodeError) as exc:
+        return {'status': 'unavailable', 'path': path, 'error': str(exc)}
+
+
+def scan_counts(msg, config):
+    """Count observed XYZT adapter input; predict only the passthrough branch.
+
+    No GLIM callback is tapped. Invalid/unsupported layouts are reported instead
+    of claiming a preprocessing result. The adapter sends one packed LE row.
+    """
+    import numpy as np
+    width, height = int(msg.width), int(msg.height)
+    fields = {n: [f for f in msg.fields if f.name == n] for n in ('x', 'y', 'z', 'time')}
+    if (height != 1 or width < 0 or msg.is_bigendian or msg.point_step != 16 or
+        msg.row_step != width * 16 or len(msg.data) < msg.row_step or
+        any(len(fields[n]) != 1 or fields[n][0].datatype != 7 or fields[n][0].count != 1 or
+            fields[n][0].offset != offset
+            for n, offset in (('x', 0), ('y', 4), ('z', 8), ('time', 12)))):
+        raise ValueError('unsupported adapter cloud layout (expected packed little-endian XYZT float32)')
+    xyz = np.frombuffer(msg.data, dtype='<f4', count=width * 4).reshape(width, 4)[:, :3].astype(np.float64)
+    finite = np.isfinite(xyz).all(axis=1)
+    result = {'observed_input_points': width, 'finite_xyz_points': int(finite.sum()),
+              'nonfinite_xyz_points': int((~finite).sum()),
+              'predicted_downsampled_points': None, 'predicted_filtered_points': None,
+              'prediction_status': 'config_unavailable'}
+    if config.get('status') != 'loaded':
+        return result
+    squared = np.sum(xyz[finite] * xyz[finite], axis=1)
+    near2, far2 = config['distance_near_thresh']**2, config['distance_far_thresh']**2
+    result.update({'input_points_within_range': int(((squared > near2) & (squared < far2)).sum()),
+                   'input_points_at_or_inside_near': int((squared <= near2).sum()),
+                   'input_points_at_or_beyond_far': int((squared >= far2).sum())})
+    target = config['random_downsample_target']
+    rate = target / width if target > 0 and width else config['random_downsample_rate']
+    result['sampling_rate_parameter'] = rate if width else None
+    if width and config['use_random_grid_downsampling'] and rate >= .99:
+        # Pinned gtsam_points returns a full clone before voxelizing at >= .99.
+        result.update({'prediction_status': 'random_grid_passthrough_assuming_config_and_delivery',
+                       'predicted_downsampled_points': width,
+                       'predicted_filtered_points': result['input_points_within_range']})
+    else:
+        result['prediction_status'] = 'not_predicted_for_this_sampling_branch'
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--seconds', type=int, default=90, help='wall-clock capture duration (1 to 600 s)')
@@ -262,9 +328,14 @@ def main():
     parser.add_argument('--checkpoint-seconds', type=int, default=15, help='telemetry checkpoint wall interval (1 to 600)')
     parser.add_argument('--samples-jsonl', action='store_true',
                         help='emit timestamped matched pose samples and summaries as JSON Lines on stdout')
+    parser.add_argument('--scan-stats', action='store_true', help='stream adapter input and conditional preprocess predictions')
+    parser.add_argument('--scan-config', default='/workspace/install/share/g1_sim/glim_gpu_config/config_preprocess.json',
+                        help='image preprocess config snapshot (default: GPU profile)')
     args = parser.parse_args()
     if not 1 <= args.seconds <= 600 or not 1 <= args.checkpoint_seconds <= 600:
         parser.error('durations must be between 1 and 600 seconds')
+    if args.scan_stats and not args.samples_jsonl:
+        parser.error('--scan-stats requires --samples-jsonl')
     if args.subscribe_map and not args.telemetry:
         parser.error('--subscribe-map requires --telemetry')
     import rclpy
@@ -356,6 +427,34 @@ def main():
                              reliability=ReliabilityPolicy.RELIABLE)
             node.create_subscription(PointCloud2, '/glim_ros/map', telemetry.map_cb, qos)
 
+    scan_config = read_scan_config(args.scan_config) if args.scan_stats else None
+    scan_counters = {'received': 0, 'valid_layout': 0, 'invalid_layout': 0,
+                     'invalid_stamp': 0, 'nonincreasing_stamp': 0, 'last_stamp_ns': None}
+    if args.scan_stats:
+        from sensor_msgs.msg import PointCloud2
+        from rclpy.qos import qos_profile_sensor_data
+        def scan_cb(msg):
+            now = time.time_ns()  # observer callback wall time; not GLIM processing time
+            stamp = stamp_ns(msg.header.stamp)
+            scan_counters['received'] += 1
+            if stamp <= 0:
+                scan_counters['invalid_stamp'] += 1
+            if scan_counters['last_stamp_ns'] is not None and stamp <= scan_counters['last_stamp_ns']:
+                scan_counters['nonincreasing_stamp'] += 1
+            scan_counters['last_stamp_ns'] = stamp
+            row = {'kind': 'scan', 'stamp_ns': stamp, 'observer_wall_time_ns': now,
+                   'frame_id': str(msg.header.frame_id)}
+            try:
+                row.update(scan_counts(msg, scan_config))
+                scan_counters['valid_layout'] += 1
+                if scan_counters['valid_layout'] == 1:
+                    print('SCAN READY: received an adapter cloud.', file=sys.stderr, flush=True)
+            except (ValueError, TypeError, BufferError) as exc:
+                row['error'] = str(exc)
+                scan_counters['invalid_layout'] += 1
+            print(json.dumps(row, allow_nan=False), flush=True)
+        node.create_subscription(PointCloud2, '/g1/glim/points', scan_cb, qos_profile_sensor_data)
+
     start = time.monotonic()
     def snapshot(kind):
         result = {'note': 'Diagnostic only: independently first-pose aligned streams, not an absolute map accuracy or loop-closure test.',
@@ -364,14 +463,20 @@ def main():
             result['kind'] = kind
         if args.samples_jsonl:
             result['wall_elapsed_s'] = time.monotonic() - start
+        if args.scan_stats:
+            result['scan_counters'] = dict(scan_counters)
         if telemetry is not None:
             result['telemetry'] = telemetry.result(time.monotonic() - start, node.count_subscribers('/glim_ros/map'))
         return result
 
     if args.samples_jsonl:
-        print(json.dumps({'kind': 'start', 'schema': 'g1-glim-pose-samples-v1',
-                          'wall_duration_s': args.seconds, 'max_match_delta_ns': odom.max_delta_ns,
-                          'note': 'Passive observer; each estimate stream is independently first-pose aligned to IMU truth.'}), flush=True)
+        metadata = {'kind': 'start', 'schema': 'g1-glim-pose-samples-v1',
+                    'wall_duration_s': args.seconds, 'max_match_delta_ns': odom.max_delta_ns,
+                    'note': 'Passive observer; each estimate stream is independently first-pose aligned to IMU truth.'}
+        if args.scan_stats:
+            metadata['scan_config_snapshot'] = scan_config
+            metadata['scan_note'] = 'Observed adapter input; predicted preprocess counts are conditional, not GLIM internal measurements.'
+        print(json.dumps(metadata, allow_nan=False), flush=True)
     else:
         print(f'Collecting for {args.seconds} wall-clock seconds; no commands will be sent.', flush=True)
     status = 'error'

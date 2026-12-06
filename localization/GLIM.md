@@ -233,8 +233,65 @@ path. `Ctrl+C` in the capture terminal may terminate `docker exec` before the
 container process can emit a final summary; checkpoints and flushed samples
 can still be useful. This comparison provides capture-relative trajectory
 errors, not absolute map accuracy or raw scan replay, and independent first
-alignments are not a direct map-to-odom transform. The optional sample output
-and target GPU/ROS runtime have not been tested together.
+alignments are not a direct map-to-odom transform. The pose sample mode has been
+used in a target GPU/ROS run; the scan mode below has not yet been validated there.
+
+### Timestamped input scan counts
+
+Add `--scan-stats` to the pose capture to collect a `scan` JSONL record for
+each observed `/g1/glim/points` message, with its simulation header timestamp,
+observer wall-clock callback time, frame, input point count, finite XYZ count,
+and range classifications. The same file includes time-matched pose samples;
+compare timestamps, not wall duration, when examining their relationship.
+Wait for **both** `READY` and `SCAN READY` on stderr before starting motion.
+The scan subscriber is passive, does not subscribe to the global map, and uses
+best-effort sensor QoS. It can drop messages; the observer receiving a cloud does
+not prove GLIM received it. The adapter skips empty source clouds entirely, so
+this topic alone cannot count those. Callback processing and JSONL output add
+CPU and I/O overhead and may affect performance. The wall timestamp is the
+observer's callback time, **not** GLIM's processing time; don't assume an exact
+match to a warning in the log. Check final counters and gaps between header
+stamps, and preserve launch logs for warnings.
+
+At startup, the diagnostic snapshots the specified image config file, including
+its SHA-256 and parameters. The default is
+`/workspace/install/share/g1_sim/glim_gpu_config/config_preprocess.json`, the
+GPU launch profile in this repository. For another profile use `--scan-config`
+with its file path. Verify that it is actually the path used by the running
+GLIM node and has not changed since launch: a file snapshot cannot inspect the
+node's already-loaded configuration. Unsupported or unavailable configuration
+is recorded as such, and stage predictions are left null.
+
+Under the pinned `gtsam_points` implementation, random-grid sampling clones
+the input when its configured sampling rate is at least 0.99. Only for that
+branch does the diagnostic report **predicted**, not directly measured,
+downsampled and distance-filtered counts, assuming the same config and input
+reached GLIM. The filtered prediction applies the pinned strict near/far range
+and finite-XYZ checks; GLIM may skip a cloud before preprocessing. For other
+sampling branches these predictions remain null; the counts in the JSONL are
+not GLIM callback measurements. The default 10,000-point target passes through
+inputs of at most 10,101 points; the current two-LiDAR model casts at most
+5,760 rays per combined scan. Verify the running config and actual counts
+rather than assuming this applies to a different image or sensor model. Later
+cropbox and outlier filters are outside this prediction.
+
+Start a fresh run, with the robot stationary, then in another host terminal:
+
+```sh
+OUT=$(mktemp "$HOME/g1-scan-route-XXXXXX.txt")
+echo "Capturing to $OUT; wait for READY and SCAN READY before driving."
+docker --context default exec -i g1-sim /humanoid-entrypoint.sh python3 - \\
+  --seconds 600 --samples-jsonl --scan-stats \\
+  < tools/glim_diagnostics/compare_poses.py > "$OUT"
+echo "Capture file: $OUT"
+```
+
+Duration is wall-clock, at most 600 seconds; choose a safe route, stop if
+unstable or near obstacles, and don't assume that a prior route is reproducible.
+A short stationary interval first is useful. After capture, stop the launch
+cleanly and retain the output file and shutdown logs. This mode requires NumPy
+in the running container and does not require an image rebuild because the
+script is streamed from the host checkout.
 
 ## Static-route benchmark: estimation vs map publication
 
