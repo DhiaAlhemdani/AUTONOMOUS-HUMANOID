@@ -1,6 +1,7 @@
 """ROS-free geometry and timestamp tests for the live pose diagnostic."""
 import importlib.util
 import math
+import struct
 import contextlib
 import io
 import json
@@ -124,6 +125,110 @@ class PoseDiagnosticTest(unittest.TestCase):
         self.assertEqual(result['global_pose_imu']['matched'], 1)
         self.assertTrue(node.destroyed)
         self.assertEqual(set(node.callbacks), {'/g1/ground_truth/imu_pose', '/glim_ros/odom', '/glim_ros/pose'})
+
+    def test_stream_stats_nonmonotonic_and_empty(self):
+        stats = m.StreamStats()
+        self.assertIsNone(stats.result(0)['received_hz_wall'])
+        for stamp in (0, 10, 20, 20, 15):
+            stats.add(stamp, 'imu_link')
+        result = stats.result(2.)
+        self.assertEqual(result['messages'], 5)
+        self.assertEqual(result['invalid_stamp'], 1)
+        self.assertEqual(result['nonincreasing_stamp'], 2)
+        self.assertEqual(result['frames'], ['imu_link'])
+        self.assertEqual(result['received_hz_wall'], 2.5)
+
+    def test_point_time_sampler_handles_organized_cloud_padding_and_endianness(self):
+        cloud = types.SimpleNamespace(width=2, height=2, point_step=8, row_step=20,
+            is_bigendian=True, fields=[types.SimpleNamespace(name='time', datatype=7, count=1, offset=4)],
+            data=bytearray(40))
+        for idx, value in enumerate((0., .25, float('nan'), 0.)):
+            struct.pack_into('>f', cloud.data, (idx // 2) * 20 + (idx % 2) * 8 + 4, value)
+        result = m.sample_point_times(cloud)
+        self.assertEqual(result['sampled'], 4)
+        self.assertEqual(result['nonzero'], 1)
+        self.assertEqual(result['nonfinite'], 1)
+        self.assertEqual(result['max'], .25)
+        cloud.data = cloud.data[:8]
+        self.assertEqual(m.sample_point_times(cloud)['status'], 'empty_or_invalid_layout')
+        cloud.fields = []
+        self.assertEqual(m.sample_point_times(cloud)['status'], 'missing_or_not_float32')
+
+    def test_telemetry_clock_rate_and_input_metadata(self):
+        telemetry = m.Telemetry()
+        def stamp(ns): return types.SimpleNamespace(sec=ns // 1_000_000_000, nanosec=ns % 1_000_000_000)
+        with patch.object(m.time, 'monotonic', side_effect=[10., 14.]):
+            telemetry.clock_cb(types.SimpleNamespace(clock=stamp(1_000_000_000)))
+            telemetry.clock_cb(types.SimpleNamespace(clock=stamp(3_000_000_000)))
+        imu = types.SimpleNamespace(header=types.SimpleNamespace(stamp=stamp(2_000_000_000), frame_id='imu_link'),
+            linear_acceleration=types.SimpleNamespace(x=0., y=0., z=9.81))
+        telemetry.imu_cb(imu)
+        cloud = types.SimpleNamespace(header=types.SimpleNamespace(stamp=stamp(2_000_000_000), frame_id='g1_tracking_link'),
+            width=1, height=1, point_step=4, row_step=4, is_bigendian=False,
+            fields=[types.SimpleNamespace(name='time', datatype=7, count=1, offset=0)], data=struct.pack('<f', 0.))
+        telemetry.lidar_cb(cloud)
+        result = telemetry.result(4., 0)
+        self.assertEqual(result['real_time_factor_between_clock_samples'], .5)
+        self.assertEqual(result['lidar']['sampled_point_times']['nonzero'], 0)
+        self.assertAlmostEqual(result['imu']['first_finite_acceleration']['norm_m_s2'], 9.81)
+
+    def test_telemetry_global_map_is_only_measured_when_subscribed(self):
+        telemetry = m.Telemetry(False)
+        result = telemetry.result(2., 0)
+        self.assertFalse(result['global_map']['diagnostic_subscribed'])
+        self.assertIsNone(result['global_map']['last_points'])
+        self.assertIsNone(result['real_time_factor_between_clock_samples'])
+        telemetry = m.Telemetry(True)
+        stamp = types.SimpleNamespace(sec=1, nanosec=0)
+        msg = types.SimpleNamespace(header=types.SimpleNamespace(stamp=stamp, frame_id='map'),
+                                    width=10, height=1, data=bytes(160))
+        telemetry.map_cb(msg)
+        msg.width = 20
+        telemetry.map_cb(msg)
+        result = telemetry.result(1., 1)['global_map']
+        self.assertEqual(result['first_points'], 10)
+        self.assertEqual(result['last_points'], 20)
+        self.assertEqual(result['max_points'], 20)
+        self.assertEqual(result['last_payload_bytes'], 160)
+        self.assertEqual(result['nonincreasing_stamp'], 1)
+
+    def test_telemetry_wiring_optional_map_subscriber(self):
+        class Node:
+            def __init__(self): self.callbacks = {}
+            def create_subscription(self, kind, topic, callback, qos): self.callbacks[topic] = callback
+            def count_subscribers(self, topic): return int(topic in self.callbacks)
+            def destroy_node(self): pass
+        for subscribe_map in (False, True):
+            node = Node()
+            active = [True]
+            def spin_once(node, timeout_sec): active[0] = False
+            rclpy = types.ModuleType('rclpy')
+            rclpy.init = lambda: None
+            rclpy.shutdown = lambda: None
+            rclpy.ok = lambda: active[0]
+            rclpy.spin_once = spin_once
+            qos = types.SimpleNamespace(qos_profile_sensor_data=object(), QoSProfile=lambda **kwargs: kwargs,
+                 DurabilityPolicy=types.SimpleNamespace(TRANSIENT_LOCAL=1),
+                 ReliabilityPolicy=types.SimpleNamespace(RELIABLE=1))
+            mods = {'rclpy': rclpy, 'rclpy.node': types.SimpleNamespace(Node=lambda name: node),
+                    'rclpy.qos': qos, 'geometry_msgs': types.ModuleType('geometry_msgs'),
+                    'geometry_msgs.msg': types.SimpleNamespace(PoseStamped=object),
+                    'nav_msgs': types.ModuleType('nav_msgs'), 'nav_msgs.msg': types.SimpleNamespace(Odometry=object),
+                    'sensor_msgs': types.ModuleType('sensor_msgs'),
+                    'sensor_msgs.msg': types.SimpleNamespace(Imu=object, PointCloud2=object),
+                    'rosgraph_msgs': types.ModuleType('rosgraph_msgs'),
+                    'rosgraph_msgs.msg': types.SimpleNamespace(Clock=object)}
+            argv = ['diagnostic', '--seconds', '1', '--telemetry'] + (['--subscribe-map'] if subscribe_map else [])
+            output = io.StringIO()
+            with patch.dict(sys.modules, mods), patch.object(sys, 'argv', argv), contextlib.redirect_stdout(output):
+                m.main()
+            result = json.loads(output.getvalue().split('\n', 1)[1])
+            self.assertEqual('/glim_ros/map' in node.callbacks, subscribe_map)
+            self.assertEqual(result['telemetry']['global_map']['diagnostic_subscribed'], subscribe_map)
+            self.assertEqual(result['telemetry']['global_map']['observed_subscribers_including_this_node'], int(subscribe_map))
+            self.assertIn('/clock', node.callbacks)
+            self.assertIn('/g1/glim/points', node.callbacks)
+            self.assertIn('/g1/imu', node.callbacks)
 
     def test_empty_result_reports_no_metrics(self):
         result = m.PoseSeries().result()

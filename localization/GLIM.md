@@ -183,6 +183,148 @@ GLIM's `/glim_ros/odom` and `/glim_ros/pose` are IMU poses in odom and map
 respectively; comparing either to the torso without the extrinsic would be
 wrong. The live script cannot run locally without the target ROS environment.
 
+## Static-route benchmark: estimation vs map publication
+
+This is a **target-host experiment**, not a test that has already passed.
+It uses the passive diagnostic above plus optional telemetry; no commands or
+truth are sent to SLAM. The upstream [GLIM paper](https://arxiv.org/html/2407.10344v1)
+describes its fixed-lag estimator, multiresolution registration and submap
+optimization. [rosbag2](https://github.com/ros2/rosbag2#simulation-time)
+documents simulated-time recording. This experiment does not assume that
+paper results apply to our simulation.
+
+**Setup:** update the host checkout; no image rebuild is needed because the
+script is streamed into the already-running container. Use a fresh, unique
+`--slam-directory` under `/data` each run and preserve previous maps. Launch
+with `--glim-slam --glim-backend gpu`; Warp physics `--gpu` and GPU GLIM are
+separate choices. Check for `G1_GLIM_BACKEND requested=gpu` and the successful
+CUDA preflight in the launch output. Keep `--glim-debug` off for performance
+measurements. The simulator window and control panel may remain enabled for
+all trials. Do not launch RViz for the first two trials (omit `--map-viewer`),
+and ensure no other client subscribes to `/glim_ros/map` in trial A.
+
+**Trial A — no global map subscriber:** after the nodes have started, run in
+another host terminal from the repository root:
+
+```sh
+docker --context default exec -i g1-sim /humanoid-entrypoint.sh python3 - \
+  --seconds 90 --telemetry < tools/glim_diagnostics/compare_poses.py | tee /tmp/g1-glim-A.txt
+```
+
+Use a short stationary interval, followed by a slow, safe path in the static
+scene. The tool does not move the robot or enforce collision avoidance. Stop
+or abort if it becomes unstable. It writes a JSON checkpoint every 15 wall
+seconds and a final JSON; checkpoints can survive a later crash in the host
+file. The tool itself subscribes to LiDAR and IMU as well as poses and clock,
+so it has some observation cost even in trial A. The map-subscriber count is
+the ROS graph's current discovery view; allow discovery time and confirm it is
+zero. Other clients or a transient discovery result invalidate this trial.
+
+**Trial B — map publication without RViz:** restart the entire stack with a
+new run directory, the same hardware, graphics and backend options. Again omit
+`--map-viewer` and repeat as closely as practical:
+
+```sh
+docker --context default exec -i g1-sim /humanoid-entrypoint.sh python3 - \
+  --seconds 90 --telemetry --subscribe-map < tools/glim_diagnostics/compare_poses.py | tee /tmp/g1-glim-B.txt
+```
+
+The diagnostic is now itself a reliable, transient-local depth-one subscriber
+of the complete map; this **deliberately changes GLIM's workload**. A count of
+one means only this observer is discovered; if it is higher, find the extra
+subscribers. GLIM's map publish is driven by updates and throttled, so no
+message during a short trial is **not** proof that no map exists. Point counts
+and serialized payload bytes measure output size, not spatial accuracy, unique
+voxels or backend memory. This trial includes Python/DDS receipt cost as well
+as map construction/publication; it cannot isolate those costs individually.
+
+For a rendering comparison, a third fresh run with `--map-viewer` can display
+the map while the diagnostic uses `--telemetry` **without** `--subscribe-map`.
+This additionally changes RViz and robot-visual workload, so compare it only
+as an end-to-end visualization trial, not as an isolated SLAM measurement.
+GLIM's RViz launch explicitly uses software rendering. Manual paths are not
+identical; repeat runs and compare trajectory and simulated duration before
+attributing any difference to subscription or rendering.
+
+For each trial, record host resource snapshots in another terminal during the
+capture (the exact GPU is not attributed to a process by the aggregate query):
+
+```sh
+for i in 1 2 3 4 5 6; do
+  date -u '+%Y-%m-%dT%H:%M:%SZ'
+  docker --context default stats --no-stream g1-sim
+  nvidia-smi --query-gpu=timestamp,utilization.gpu,memory.used --format=csv
+  sleep 15
+done | tee /tmp/g1-glim-resources.txt
+```
+
+Use a different resources filename for each run. Docker stats is container-wide
+CPU and memory, and GPU utilization/memory are device-wide: neither separates
+GLIM from Warp, graphics or other processes. A crash may prevent later samples;
+preserve the output and launch log. The fixed `/tmp` names above overwrite if
+reused, so copy them elsewhere before rerunning. For finer attribution, a
+process-level profiler is a separate follow-up.
+
+Interpret the telemetry cautiously:
+
+* Local and global pose errors are independently aligned at their first matched
+  IMU pose; they report drift during capture, not full-history optimized map
+  accuracy. Look at matched counts, duration, timestamp difference and movement.
+* Real-time factor is the simulated-clock span divided by wall time between the
+  first and last received clock messages. ROS receive rates are observer rates,
+  not proof that GLIM processed every input. Non-increasing stamps, lost samples
+  and low rates need investigation. The IMU acceleration is only the first
+  finite sample; it is meaningful for gravity checking only if stationary.
+* Per-point times are sampled from at most 32 points of one scan, not validated
+  across all points or frames. Our bridge intentionally reports zero for an
+  instantaneous scan. Do not invent time offsets.
+* Live telemetry does **not** measure wall-plane separation, surface thickness
+  or historical loop-closure accuracy; point counts alone cannot establish it.
+
+### Offline surface profile
+
+After a clean shutdown, GLIM's [offline viewer](https://koide3.github.io/glim/quickstart.html)
+can open the saved dump and export a PLY point cloud. For a simple quantitative
+check, use `tools/glim_diagnostics/plane_profile.py` on the **host**. Choose a
+small region in the exported **map coordinate frame** that contains one
+approximately axis-aligned, flat, static wall and no corners, furniture or
+other surfaces. Then histogram the coordinate approximately normal to the
+wall. This example's bounds are illustrative only; measure your own region:
+
+```sh
+python3 tools/glim_diagnostics/plane_profile.py /path/to/exported-map.ply \\
+  --axis x --bounds 1.0 2.0 -0.5 0.5 0.5 1.5 --bin-size 0.02
+```
+
+The output reports the total and ROI point counts and counts in nonempty bins.
+Multiple separated bands can indicate ghosting, but can also be real surfaces,
+a sloped wall, noisy points, or a poor ROI. A broad single band can hide small
+misalignment. Repeat with several bin widths and visually inspect the selected
+area; this is **not** a calibrated truth-plane distance, independent trajectory
+accuracy or automated duplicate detector. Map coordinates have an arbitrary
+gauge and may differ across runs. The script streams scalar-vertex ASCII or
+binary little/big-endian PLY and rejects unsupported list-valued vertex fields;
+it does not modify the input.
+
+For repeatable input, record a separate run's raw topics to a **new persistent
+path** with enough disk space, e.g. inside the running container:
+
+```sh
+docker --context default exec -it g1-sim /humanoid-entrypoint.sh \
+  ros2 bag record --use-sim-time -o /data/glim-benchmark-bag-NEW \
+  /clock /g1/glim/points /g1/imu /g1/ground_truth/imu_pose /tf /tf_static
+```
+
+Replace the example path with a fresh one, stop the recorder cleanly with
+Ctrl+C, and inspect it with `ros2 bag info`. Recording has CPU and disk cost,
+can drop messages, and must not be combined with the resource-isolation runs.
+For replay, use a **separate isolated ROS graph** with no simulator or other
+clock/TF publishers; feed GLIM only its LiDAR/IMU input, and use truth solely
+for evaluation. The upstream `glim_rosbag` supports throttled offline playback;
+that is useful for accuracy comparisons but is **not** a real-time performance
+measurement. Replay wiring, dump evaluation and surface-separation metrics are
+not yet implemented or validated for this benchmark.
+
 ## Diagnosing an empty global map
 
 The raw live cloud and `/glim_ros/aligned_points` are not the global map. The

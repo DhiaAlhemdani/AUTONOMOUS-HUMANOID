@@ -10,6 +10,7 @@ from bisect import bisect_left
 from collections import deque
 import json
 import math
+import struct
 import time
 
 
@@ -125,12 +126,133 @@ class PoseSeries:
                 'translation_error_m': stats(self.errors_m), 'rotation_error_deg': stats(self.errors_deg)}
 
 
+
+class StreamStats:
+    """Bounded counters; rates are observer delivery rates, not producer rates."""
+    def __init__(self):
+        self.count = self.invalid_stamp = self.nonincreasing_stamp = 0
+        self.first_stamp = self.last_stamp = None
+        self.frames = set()
+
+    def add(self, stamp, frame=None):
+        self.count += 1
+        if frame is not None and len(self.frames) < 16:
+            self.frames.add(str(frame)[:128])
+        if stamp <= 0:
+            self.invalid_stamp += 1
+            return
+        if self.last_stamp is not None and stamp <= self.last_stamp:
+            self.nonincreasing_stamp += 1
+        if self.first_stamp is None:
+            self.first_stamp = stamp
+        self.last_stamp = stamp
+
+    def result(self, wall_seconds):
+        span = ((self.last_stamp - self.first_stamp) / 1e9
+                if self.first_stamp is not None and self.last_stamp is not None else None)
+        return {'messages': self.count, 'received_hz_wall': self.count / wall_seconds if wall_seconds > 0 else None,
+                'stamp_span_s': span, 'invalid_stamp': self.invalid_stamp,
+                'nonincreasing_stamp': self.nonincreasing_stamp, 'frames': sorted(self.frames)}
+
+
+def sample_point_times(msg, sample_limit=32):
+    """Examine a bounded sample of an XYZT cloud, not proof every point is zero."""
+    fields = [f for f in msg.fields if f.name == 'time']
+    if len(fields) != 1 or fields[0].datatype != 7 or fields[0].count != 1:
+        return {'status': 'missing_or_not_float32', 'sampled': 0}
+    field = fields[0]
+    count = msg.width * msg.height
+    if (count <= 0 or msg.point_step < 4 or field.offset < 0 or
+            field.offset + 4 > msg.point_step or msg.row_step < msg.width * msg.point_step or
+            len(msg.data) < msg.row_step * msg.height):
+        return {'status': 'empty_or_invalid_layout', 'sampled': 0}
+    indexes = [i * (count - 1) // (min(count, sample_limit) - 1)
+               for i in range(min(count, sample_limit))] if count > 1 else [0]
+    fmt = '>f' if msg.is_bigendian else '<f'
+    values = [struct.unpack_from(fmt, msg.data,
+              (i // msg.width) * msg.row_step + (i % msg.width) * msg.point_step + field.offset)[0]
+              for i in indexes]
+    finite = [v for v in values if math.isfinite(v)]
+    return {'status': 'sampled', 'sampled': len(values), 'nonfinite': len(values) - len(finite),
+            'nonzero': sum(v != 0.0 for v in finite),
+            'min': min(finite) if finite else None, 'max': max(finite) if finite else None}
+
+
+class Telemetry:
+    def __init__(self, map_enabled=False):
+        self.clock = StreamStats()
+        self.lidar = StreamStats()
+        self.imu = StreamStats()
+        self.map = StreamStats()
+        self.map_enabled = map_enabled
+        self.first_clock = self.last_clock = None
+        self.first_clock_wall = self.last_clock_wall = None
+        self.last_scan_points = self.last_scan_time_sample = None
+        self.imu_accel = None
+        self.map_first_points = self.map_last_points = self.map_max_points = None
+        self.map_last_bytes = None
+
+    def clock_cb(self, msg):
+        stamp = stamp_ns(msg.clock)
+        now = time.monotonic()
+        self.clock.add(stamp)
+        if stamp > 0:
+            if self.first_clock is None:
+                self.first_clock, self.first_clock_wall = stamp, now
+            self.last_clock, self.last_clock_wall = stamp, now
+
+    def lidar_cb(self, msg):
+        self.lidar.add(stamp_ns(msg.header.stamp), msg.header.frame_id)
+        self.last_scan_points = msg.width * msg.height
+        # Sampling one scan avoids per-point work on every callback.
+        if self.last_scan_time_sample is None and self.last_scan_points:
+            self.last_scan_time_sample = sample_point_times(msg)
+
+    def imu_cb(self, msg):
+        self.imu.add(stamp_ns(msg.header.stamp), msg.header.frame_id)
+        if self.imu_accel is None:
+            v = msg.linear_acceleration
+            xyz = [float(v.x), float(v.y), float(v.z)]
+            if all(math.isfinite(x) for x in xyz):
+                self.imu_accel = {'xyz_m_s2': xyz, 'norm_m_s2': math.sqrt(sum(x*x for x in xyz))}
+
+    def map_cb(self, msg):
+        self.map.add(stamp_ns(msg.header.stamp), msg.header.frame_id)
+        points = msg.width * msg.height
+        if self.map_first_points is None:
+            self.map_first_points = points
+        self.map_last_points = points
+        self.map_max_points = points if self.map_max_points is None else max(self.map_max_points, points)
+        self.map_last_bytes = len(msg.data)
+
+    def result(self, elapsed, map_subscribers):
+        clock_wall = (self.last_clock_wall - self.first_clock_wall
+                      if self.first_clock_wall is not None and self.last_clock_wall is not None else 0.)
+        clock_sim = ((self.last_clock - self.first_clock) / 1e9
+                     if self.first_clock is not None and self.last_clock is not None else None)
+        return {'wall_seconds': elapsed, 'clock': self.clock.result(elapsed),
+                'sim_seconds_between_clock_samples': clock_sim,
+                'real_time_factor_between_clock_samples': clock_sim / clock_wall if clock_wall > 0 else None,
+                'lidar': {**self.lidar.result(elapsed), 'last_points': self.last_scan_points,
+                          'sampled_point_times': self.last_scan_time_sample},
+                'imu': {**self.imu.result(elapsed), 'first_finite_acceleration': self.imu_accel},
+                'global_map': {**self.map.result(elapsed), 'diagnostic_subscribed': self.map_enabled,
+                               'observed_subscribers_including_this_node': map_subscribers,
+                               'first_points': self.map_first_points, 'last_points': self.map_last_points,
+                               'max_points': self.map_max_points, 'last_payload_bytes': self.map_last_bytes}}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--seconds', type=int, default=90, help='wall-clock capture duration (1 to 600 s)')
+    parser.add_argument('--telemetry', action='store_true', help='collect input and simulation clock counters')
+    parser.add_argument('--subscribe-map', action='store_true', help='subscribe to full global map; affects GLIM workload')
+    parser.add_argument('--checkpoint-seconds', type=int, default=15, help='telemetry checkpoint wall interval (1 to 600)')
     args = parser.parse_args()
-    if not 1 <= args.seconds <= 600:
-        parser.error('--seconds must be between 1 and 600')
+    if not 1 <= args.seconds <= 600 or not 1 <= args.checkpoint_seconds <= 600:
+        parser.error('durations must be between 1 and 600 seconds')
+    if args.subscribe_map and not args.telemetry:
+        parser.error('--subscribe-map requires --telemetry')
     import rclpy
     from rclpy.node import Node
     from geometry_msgs.msg import PoseStamped
@@ -191,17 +313,43 @@ def main():
     node.create_subscription(PoseStamped, '/g1/ground_truth/imu_pose', truth_cb, 100)
     node.create_subscription(Odometry, '/glim_ros/odom', odom_cb, 100)
     node.create_subscription(PoseStamped, '/glim_ros/pose', global_cb, 100)
+    telemetry = None
+    if args.telemetry:
+        from sensor_msgs.msg import Imu, PointCloud2
+        from rosgraph_msgs.msg import Clock
+        from rclpy.qos import qos_profile_sensor_data, QoSProfile, DurabilityPolicy, ReliabilityPolicy
+        telemetry = Telemetry(args.subscribe_map)
+        node.create_subscription(Clock, '/clock', telemetry.clock_cb, 10)
+        node.create_subscription(Imu, '/g1/imu', telemetry.imu_cb, qos_profile_sensor_data)
+        node.create_subscription(PointCloud2, '/g1/glim/points', telemetry.lidar_cb, qos_profile_sensor_data)
+        if args.subscribe_map:
+            qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                             reliability=ReliabilityPolicy.RELIABLE)
+            node.create_subscription(PointCloud2, '/glim_ros/map', telemetry.map_cb, qos)
+
+    start = time.monotonic()
+    def snapshot(kind):
+        result = {'note': 'Diagnostic only: independently first-pose aligned streams, not an absolute map accuracy or loop-closure test.',
+                  'counters': dict(counters), 'local_odom_imu': odom.result(), 'global_pose_imu': global_pose.result()}
+        if telemetry is not None:
+            result['kind'] = kind
+            result['telemetry'] = telemetry.result(time.monotonic() - start, node.count_subscribers('/glim_ros/map'))
+        return result
+
     print(f'Collecting for {args.seconds} wall-clock seconds; no commands will be sent.', flush=True)
     try:
-        deadline = time.monotonic() + args.seconds
+        deadline = start + args.seconds
+        next_checkpoint = start + args.checkpoint_seconds
         while rclpy.ok() and time.monotonic() < deadline:
             rclpy.spin_once(node, timeout_sec=min(.1, max(0., deadline - time.monotonic())))
+            now = time.monotonic()
+            if telemetry is not None and now >= next_checkpoint:
+                print(json.dumps(snapshot('checkpoint'), allow_nan=False), flush=True)
+                next_checkpoint = now + args.checkpoint_seconds
     except KeyboardInterrupt:
         pass
     finally:
-        result = {'note': 'Diagnostic only: independently first-pose aligned streams, not an absolute map accuracy or loop-closure test.',
-                  'counters': counters, 'local_odom_imu': odom.result(), 'global_pose_imu': global_pose.result()}
-        print(json.dumps(result, indent=2, allow_nan=False), flush=True)
+        print(json.dumps(snapshot('final'), indent=2, allow_nan=False), flush=True)
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
