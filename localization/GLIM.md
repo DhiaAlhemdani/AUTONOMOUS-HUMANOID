@@ -196,6 +196,46 @@ GLIM's `/glim_ros/odom` and `/glim_ros/pose` are IMU poses in odom and map
 respectively; comparing either to the torso without the extrinsic would be
 wrong. The live script cannot run locally without the target ROS environment.
 
+### Timestamped route capture
+
+`--samples-jsonl` streams matched observations and summaries as JSON Lines to
+stdout. Each `sample` includes the estimate and truth header timestamps in
+integer nanoseconds, signed timestamp difference, both raw IMU poses, the
+first-pose-aligned estimate, signed translation residual in the truth frame,
+and error magnitudes. Local and global streams are independently aligned.
+`start`, `ready`, `checkpoint`, and `final` records include the capture schema,
+match and loss counts, and termination status. An unclean process termination
+may leave an incomplete last line and no final record. The ready message on
+stderr means both streams matched at least once; it is not a safety check.
+The diagnostic observes no map topic unless explicitly requested with
+`--telemetry --subscribe-map`; it never drives the robot or publishes truth.
+
+Use a **fresh run** and start the capture while the robot is still, before any
+motion. Header timestamps can then be compared with saved submap frame stamps
+from the same run, accounting for lag and any unmatched samples. The previous
+run's truth is not recoverable from this capture. Choose a safe, repeatable
+route and include a stationary interval before moving. Stop driving if the
+robot is unstable or near obstacles. Capture duration is wall-clock (maximum
+600 s), so at low real-time factors it covers fewer simulation seconds. A
+capture may not cover a long route; check matched duration and losses. Start a
+new file per run; don't overwrite earlier results:
+
+```sh
+OUT=$(mktemp "$HOME/g1-route-XXXXXX.txt")
+echo "Capturing to $OUT; wait for READY before driving."
+docker --context default exec -i g1-sim /humanoid-entrypoint.sh python3 - \
+  --seconds 600 --samples-jsonl < tools/glim_diagnostics/compare_poses.py > "$OUT"
+echo "Capture file: $OUT"
+```
+
+Wait for the capture to end before shutting down GLIM and recording the dump
+path. `Ctrl+C` in the capture terminal may terminate `docker exec` before the
+container process can emit a final summary; checkpoints and flushed samples
+can still be useful. This comparison provides capture-relative trajectory
+errors, not absolute map accuracy or raw scan replay, and independent first
+alignments are not a direct map-to-odom transform. The optional sample output
+and target GPU/ROS runtime have not been tested together.
+
 ## Static-route benchmark: estimation vs map publication
 
 This is a **target-host experiment**, not a test that has already passed.

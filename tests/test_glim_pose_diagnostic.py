@@ -69,6 +69,39 @@ class PoseDiagnosticTest(unittest.TestCase):
         self.assertEqual(result['invalid'], 1)
         self.assertEqual(result['max_timestamp_difference_ms'], 0.000001)
 
+    def test_matched_samples_include_raw_and_aligned_poses_and_signed_stamps(self):
+        rows = []
+        series = m.PoseSeries(max_delta_ns=20, on_match=rows.append)
+        q = yaw(0.)
+        truth = [((2., 0., 0.), q), ((3., 0., 0.), q)]
+        series.add(100, ((7., 0., 0.), q))
+        series.add(201, ((8.5, 0., 0.), q))
+        series.match([102, 200, 210], [truth[0], truth[1], truth[1]])
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]['estimate_stamp_ns'], 100)
+        self.assertEqual(rows[0]['truth_stamp_ns'], 102)
+        self.assertEqual(rows[0]['truth_minus_estimate_stamp_ns'], 2)
+        self.assertEqual(rows[1]['truth_minus_estimate_stamp_ns'], -1)
+        self.assertEqual(rows[1]['truth_position_m'], (3., 0., 0.))
+        self.assertEqual(rows[1]['estimate_position_m'], (8.5, 0., 0.))
+        self.assertEqual(rows[1]['aligned_position_m'], (3.5, 0., 0.))
+        self.assertEqual(rows[1]['translation_residual_m'], (.5, 0., 0.))
+        self.assertEqual(rows[1]['translation_error_m'], .5)
+        self.assertEqual(rows[1]['aligned_quaternion_xyzw'], q)
+
+    def test_sample_sink_only_receives_matches(self):
+        rows = []
+        series = m.PoseSeries(max_delta_ns=5, on_match=rows.append)
+        pose = ((0., 0., 0.), yaw(0.))
+        series.add(100, pose)
+        series.add(200, pose)
+        series.match([90], [pose])
+        self.assertEqual(rows, [])
+        series.match([90, 101, 220], [pose, pose, pose])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['estimate_stamp_ns'], 100)
+        self.assertEqual(series.result()['unmatched'], 1)
+
     def test_invalid_pose_and_quaternion_normalization(self):
         pos = types.SimpleNamespace(x=1., y=2., z=3.)
         quat = types.SimpleNamespace(x=0., y=0., z=0., w=2.)
@@ -125,6 +158,54 @@ class PoseDiagnosticTest(unittest.TestCase):
         self.assertEqual(result['global_pose_imu']['matched'], 1)
         self.assertTrue(node.destroyed)
         self.assertEqual(set(node.callbacks), {'/g1/ground_truth/imu_pose', '/glim_ros/odom', '/glim_ros/pose'})
+
+    def test_jsonl_mode_emits_samples_and_final_without_map_subscription(self):
+        class Node:
+            def __init__(self): self.callbacks = {}; self.destroyed = False
+            def create_subscription(self, kind, topic, callback, depth): self.callbacks[topic] = callback
+            def destroy_node(self): self.destroyed = True
+        for interrupted in (False, True):
+            node, active = Node(), [True]
+            stamp = types.SimpleNamespace(sec=1, nanosec=0)
+            pose = types.SimpleNamespace(position=types.SimpleNamespace(x=1., y=2., z=3.),
+                orientation=types.SimpleNamespace(x=0., y=0., z=0., w=1.))
+            def msg(frame):
+                return types.SimpleNamespace(header=types.SimpleNamespace(stamp=stamp, frame_id=frame), pose=pose)
+            def spin_once(node, timeout_sec):
+                node.callbacks['/g1/ground_truth/imu_pose'](msg('ground_truth_world'))
+                node.callbacks['/glim_ros/pose'](msg('map'))
+                odom = msg('odom')
+                odom.child_frame_id = 'imu_link'
+                odom.pose = types.SimpleNamespace(pose=pose)
+                node.callbacks['/glim_ros/odom'](odom)
+                if interrupted:
+                    raise KeyboardInterrupt()
+                active[0] = False
+            rclpy = types.ModuleType('rclpy')
+            rclpy.init = lambda: None
+            rclpy.shutdown = lambda: None
+            rclpy.ok = lambda: active[0]
+            rclpy.spin_once = spin_once
+            mods = {'rclpy': rclpy, 'rclpy.node': types.SimpleNamespace(Node=lambda name: node),
+                    'geometry_msgs': types.ModuleType('geometry_msgs'),
+                    'geometry_msgs.msg': types.SimpleNamespace(PoseStamped=object),
+                    'nav_msgs': types.ModuleType('nav_msgs'),
+                    'nav_msgs.msg': types.SimpleNamespace(Odometry=object)}
+            output = io.StringIO()
+            with patch.dict(sys.modules, mods), patch.object(sys, 'argv',
+                    ['diagnostic', '--seconds', '1', '--samples-jsonl']), contextlib.redirect_stdout(output):
+                m.main()
+            rows = [json.loads(line) for line in output.getvalue().splitlines()]
+            self.assertEqual(rows[0]['kind'], 'start')
+            self.assertEqual(rows[0]['schema'], 'g1-glim-pose-samples-v1')
+            samples = [row for row in rows if row['kind'] == 'sample']
+            self.assertEqual({row['stream'] for row in samples}, {'local_odom_imu', 'global_pose_imu'})
+            self.assertEqual(samples[0]['estimate_stamp_ns'], 1_000_000_000)
+            self.assertEqual(rows[-1]['kind'], 'final')
+            self.assertEqual(rows[-1]['capture_status'], 'interrupted' if interrupted else 'ros_shutdown')
+            self.assertEqual(rows[-1]['local_odom_imu']['matched'], 1)
+            self.assertNotIn('/glim_ros/map', node.callbacks)
+            self.assertTrue(node.destroyed)
 
     def test_stream_stats_nonmonotonic_and_empty(self):
         stats = m.StreamStats()

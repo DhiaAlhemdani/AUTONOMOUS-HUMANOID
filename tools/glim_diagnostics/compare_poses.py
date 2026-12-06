@@ -11,6 +11,7 @@ from collections import deque
 import json
 import math
 import struct
+import sys
 import time
 
 
@@ -47,8 +48,9 @@ def stamp_ns(stamp):
 
 class PoseSeries:
     """Match estimated IMU poses to nearest IMU truth, then fix first-pose gauge."""
-    def __init__(self, max_delta_ns=20_000_000):
+    def __init__(self, max_delta_ns=20_000_000, on_match=None):
         self.max_delta_ns = max_delta_ns
+        self.on_match = on_match
         self.pending = deque(maxlen=2000)
         self.received = self.unmatched = self.invalid = self.overflow = 0
         self.alignment = None
@@ -109,6 +111,16 @@ class PoseSeries:
             self.max_truth_displacement = max(self.max_truth_displacement, math.dist(truth_p, self.first_truth))
             self.max_match_delta_ms = max(self.max_match_delta_ms, delta / 1e6)
             self.last_stamp = timestamp
+            if self.on_match is not None:
+                self.on_match({
+                    'estimate_stamp_ns': timestamp, 'truth_stamp_ns': times[nearest],
+                    'truth_minus_estimate_stamp_ns': times[nearest] - timestamp,
+                    'truth_position_m': truth_p, 'truth_quaternion_xyzw': truth_q,
+                    'estimate_position_m': est_p, 'estimate_quaternion_xyzw': est_q,
+                    'aligned_position_m': aligned, 'aligned_quaternion_xyzw': aligned_q,
+                    'translation_residual_m': tuple(a-b for a, b in zip(aligned, truth_p)),
+                    'translation_error_m': self.errors_m[-1], 'rotation_error_deg': self.errors_deg[-1],
+                })
         self.pending = kept
 
     def result(self):
@@ -248,6 +260,8 @@ def main():
     parser.add_argument('--telemetry', action='store_true', help='collect input and simulation clock counters')
     parser.add_argument('--subscribe-map', action='store_true', help='subscribe to full global map; affects GLIM workload')
     parser.add_argument('--checkpoint-seconds', type=int, default=15, help='telemetry checkpoint wall interval (1 to 600)')
+    parser.add_argument('--samples-jsonl', action='store_true',
+                        help='emit timestamped matched pose samples and summaries as JSON Lines on stdout')
     args = parser.parse_args()
     if not 1 <= args.seconds <= 600 or not 1 <= args.checkpoint_seconds <= 600:
         parser.error('durations must be between 1 and 600 seconds')
@@ -261,7 +275,22 @@ def main():
     rclpy.init()
     node = Node('g1_glim_pose_diagnostic')
     truth_times, truth_poses = [], []
-    odom, global_pose = PoseSeries(), PoseSeries()
+    matched_streams = set()
+
+    def sample_sink(stream):
+        if not args.samples_jsonl:
+            return None
+        def emit(sample):
+            print(json.dumps({'kind': 'sample', 'stream': stream, **sample}, allow_nan=False), flush=True)
+            if stream not in matched_streams:
+                matched_streams.add(stream)
+                if len(matched_streams) == 2:
+                    print(json.dumps({'kind': 'ready', 'note': 'Both streams have a first matched pose.'}), flush=True)
+                    print('READY: both pose streams matched truth; capture is running.', file=sys.stderr, flush=True)
+        return emit
+
+    odom = PoseSeries(on_match=sample_sink('local_odom_imu'))
+    global_pose = PoseSeries(on_match=sample_sink('global_pose_imu'))
     counters = {'truth_received': 0, 'invalid_truth': 0, 'truth_out_of_order': 0,
                 'wrong_odom_frame': 0, 'wrong_global_frame': 0, 'wrong_truth_frame': 0}
 
@@ -331,25 +360,38 @@ def main():
     def snapshot(kind):
         result = {'note': 'Diagnostic only: independently first-pose aligned streams, not an absolute map accuracy or loop-closure test.',
                   'counters': dict(counters), 'local_odom_imu': odom.result(), 'global_pose_imu': global_pose.result()}
-        if telemetry is not None:
+        if telemetry is not None or args.samples_jsonl:
             result['kind'] = kind
+        if args.samples_jsonl:
+            result['wall_elapsed_s'] = time.monotonic() - start
+        if telemetry is not None:
             result['telemetry'] = telemetry.result(time.monotonic() - start, node.count_subscribers('/glim_ros/map'))
         return result
 
-    print(f'Collecting for {args.seconds} wall-clock seconds; no commands will be sent.', flush=True)
+    if args.samples_jsonl:
+        print(json.dumps({'kind': 'start', 'schema': 'g1-glim-pose-samples-v1',
+                          'wall_duration_s': args.seconds, 'max_match_delta_ns': odom.max_delta_ns,
+                          'note': 'Passive observer; each estimate stream is independently first-pose aligned to IMU truth.'}), flush=True)
+    else:
+        print(f'Collecting for {args.seconds} wall-clock seconds; no commands will be sent.', flush=True)
+    status = 'error'
     try:
         deadline = start + args.seconds
         next_checkpoint = start + args.checkpoint_seconds
         while rclpy.ok() and time.monotonic() < deadline:
             rclpy.spin_once(node, timeout_sec=min(.1, max(0., deadline - time.monotonic())))
             now = time.monotonic()
-            if telemetry is not None and now >= next_checkpoint:
+            if (telemetry is not None or args.samples_jsonl) and now >= next_checkpoint:
                 print(json.dumps(snapshot('checkpoint'), allow_nan=False), flush=True)
                 next_checkpoint = now + args.checkpoint_seconds
+        status = 'completed' if rclpy.ok() else 'ros_shutdown'
     except KeyboardInterrupt:
-        pass
+        status = 'interrupted'
     finally:
-        print(json.dumps(snapshot('final'), indent=2, allow_nan=False), flush=True)
+        result = snapshot('final')
+        if args.samples_jsonl:
+            result['capture_status'] = status
+        print(json.dumps(result, indent=None if args.samples_jsonl else 2, allow_nan=False), flush=True)
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
