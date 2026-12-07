@@ -6,6 +6,7 @@ set -euo pipefail
 # It is opt-in and applies only to this container.
 mode=standalone
 map_viewer=false
+viewer_max_fps=
 control_panel=false
 host_ipc=false
 gpu=true
@@ -60,6 +61,12 @@ while (($#)); do
             esac
             if [[ "$1" != --glim-backend ]]; then slam_option_set=true; fi; shift ;;
         --slam-evaluate) slam_evaluate=true; slam_option_set=true ;;
+        --viewer-max-fps)
+            if (($# < 2)) || [[ ! "${2:-}" =~ ^[0-9]{1,3}$ ]] || ((10#${2:-0} > 240)); then
+                echo '--viewer-max-fps requires an integer from 0 to 240; 0 is uncapped.' >&2
+                exit 1
+            fi
+            viewer_max_fps=$((10#$2)); shift ;;
         --map-viewer) map_viewer=true ;;
         --control-panel) control_panel=true ;;
         --cuda-graph) cuda_graph=true ;;
@@ -98,13 +105,17 @@ while (($#)); do
             fi
             imu_noise_seed="$2"; noise_seed_set=true; shift ;;
         *)
-            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam|--walking-slam|--glim-slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--glim-backend cpu|gpu] [--glim-debug] [--glim-fixture-image] [--glim-feature-fixture] [--slam-start origin|offset] [--slam-evaluate] [--map-viewer] [--control-panel] [--host-ipc] [--gpu|--cpu] [--cuda-graph] [--physics-profile] [--icp-smooth-guess] [--kiss-icp] [--kiss-registration-diagnostics] [--kiss-record-scans] [--icp-evaluate] [--icp-lidar-comparison] [--locomotion] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
+            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam|--walking-slam|--glim-slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--glim-backend cpu|gpu] [--glim-debug] [--glim-fixture-image] [--glim-feature-fixture] [--slam-start origin|offset] [--slam-evaluate] [--map-viewer] [--viewer-max-fps 0-240] [--control-panel] [--host-ipc] [--gpu|--cpu] [--cuda-graph] [--physics-profile] [--icp-smooth-guess] [--kiss-icp] [--kiss-registration-diagnostics] [--kiss-record-scans] [--icp-evaluate] [--icp-lidar-comparison] [--locomotion] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
             exit 1 ;;
     esac
     shift
 done
 if [[ "$mode" == standalone && "$map_viewer" == true ]]; then
     echo '--map-viewer requires --mapping, --mapping-sweep or --slam.' >&2
+    exit 1
+fi
+if [[ -n "$viewer_max_fps" && "$mode" != --glim-slam ]]; then
+    echo '--viewer-max-fps currently requires --glim-slam.' >&2
     exit 1
 fi
 
@@ -299,6 +310,9 @@ if [[ "$fusion_ablation" == true ]]; then
 fi
 if [[ "$map_viewer" == true ]]; then
     command+=(map_viewer:=true)
+fi
+if [[ -n "$viewer_max_fps" ]]; then
+    command+=("viewer_max_fps:=${viewer_max_fps}.0")
 fi
 if [[ "$physics_profiling" == true ]]; then
     if [[ "$mode" == standalone && "$control_panel" != true ]]; then

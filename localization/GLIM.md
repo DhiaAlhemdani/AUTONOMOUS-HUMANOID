@@ -41,8 +41,14 @@ The existing `--physics-profile` option now also reaches the GLIM simulator and
 adds nested CUDA and wall timing; this instrumentation adds overhead, so do not
 compare its real-time factor directly with an unprofiled run. The GLIM launch
 also accepts `viewer_max_fps` (0 means uncapped) and `performance_logging` for
-direct ROS launch. Logging changes no physics or SLAM configuration. These
-measurements and any CUDA-graph speedup must be verified on the target host.
+direct ROS launch. For the viewer wrapper, `--viewer-max-fps 20` caps MuJoCo
+viewer synchronization to at most 20 per wall second; `--viewer-max-fps 0` is
+uncapped (the default). This changes visual refresh, not the physics timestep,
+controller or sensor publication cadence; it does not cap RViz. A lower cap
+can make the viewer less smooth and may or may not improve throughput. Compare
+steady-state performance and walking with the same graph, sensors, viewer and
+GLIM settings. GLIM workload can change as the map grows. Logging changes no
+physics or SLAM configuration. Any speedup must be verified on the target host.
 
 The optional `docker/Dockerfile.glim-gpu` builds pinned CUDA-enabled
 `gtsam_points`, GLIM, and its ROS wrapper on top of the CPU overlay. It applies

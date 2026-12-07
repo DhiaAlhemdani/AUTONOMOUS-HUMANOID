@@ -152,6 +152,23 @@ print(json.dumps(sys.argv[1:]))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('requires --gpu', result.stderr)
 
+    def test_glim_viewer_sync_cap_is_opt_in_and_validated(self):
+        base = ('--glim-slam', '--glim-backend', 'gpu', '--glim-feature-fixture',
+                '--slam-directory', '/data/glim')
+        result = self.run_viewer(*base)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(a.startswith('viewer_max_fps:=') for a in json.loads(result.stdout)))
+        for value, expected in [('20', '20.0'), ('0', '0.0'), ('030', '30.0'), ('240', '240.0')]:
+            result = self.run_viewer(*base, '--viewer-max-fps', value)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('viewer_max_fps:=' + expected, json.loads(result.stdout))
+        for value in ('-1', '241', '20.5', 'nan', 'inf', '999999999999999999'):
+            result = self.run_viewer(*base, '--viewer-max-fps', value)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('--viewer-max-fps requires', result.stderr)
+        self.assertNotEqual(self.run_viewer(*base, '--viewer-max-fps').returncode, 0)
+        self.assertNotEqual(self.run_viewer('--viewer-max-fps', '20').returncode, 0)
+
     def test_physics_profiling_is_opt_in_and_forwarded(self):
         for options in [('--physics-profile',),
                         ('--physics-profile', '--locomotion', '--control-panel'),
