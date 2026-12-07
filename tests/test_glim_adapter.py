@@ -131,6 +131,14 @@ class GlimAdapterTest(unittest.TestCase):
                 self.assertIs(sim['feature_rich_fixture'].kwargs['value_type'], bool)
                 self.assertEqual(sim['cuda_graph'].args[0].args[0], 'cuda_graph')
                 self.assertIs(sim['cuda_graph'].kwargs['value_type'], bool)
+                for name, value_type in (('performance_logging', bool), ('physics_profiling', bool), ('viewer_max_fps', float)):
+                    self.assertEqual(sim[name].args[0].args[0], name)
+                    self.assertIs(sim[name].kwargs['value_type'], value_type)
+                declarations = {a.args[0]: a for a in launch.generate_launch_description().args[0]
+                                if a.args and isinstance(a.args[0], str)}
+                self.assertEqual(declarations['performance_logging'].kwargs['default_value'], 'true')
+                self.assertEqual(declarations['physics_profiling'].kwargs['default_value'], 'false')
+                self.assertEqual(declarations['viewer_max_fps'].kwargs['default_value'], '0.0')
                 self.assertFalse(sim['enable_rgbd'])
                 self.assertTrue(sim['enable_sensors'])
                 with self.assertRaises(FileExistsError):

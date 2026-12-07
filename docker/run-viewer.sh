@@ -180,8 +180,8 @@ if [[ "$mode" == --glim-slam ]]; then
         echo '--glim-slam requires a new absolute --slam-directory.' >&2
         exit 1
     fi
-    if [[ -n "$localization_map" || "$slam_odometry" != icp || "$slam_start" != origin || "$slam_evaluate" == true || "$sensor_fusion" == true || "$multi_lidar" == true || "$evaluate_fusion" == true || "$fusion_ablation" == true || "$physics_profiling" == true ]]; then
-        echo '--glim-slam configures its own sensors; legacy SLAM, fusion and profiling options are not supported.' >&2
+    if [[ -n "$localization_map" || "$slam_odometry" != icp || "$slam_start" != origin || "$slam_evaluate" == true || "$sensor_fusion" == true || "$multi_lidar" == true || "$evaluate_fusion" == true || "$fusion_ablation" == true ]]; then
+        echo '--glim-slam configures its own sensors; legacy SLAM and fusion options are not supported.' >&2
         exit 1
     fi
 fi

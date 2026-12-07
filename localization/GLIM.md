@@ -32,6 +32,18 @@ The optional `--cuda-graph` flag enables graph replay for **Warp physics only**;
 it requires `--gpu`, is experimental with GLIM, and does not change the SLAM
 backend or fix an empty map. Failed capture does not silently fall back.
 
+GLIM launches log `G1_PERFORMANCE` about every 10 wall seconds: the real-time
+factor is simulated seconds per wall second, and stage times are wall time per
+simulator tick. `physics_and_policy` includes GPU stepping, synchronization,
+host mirror and policy; `lidar_raycast` uses the CPU mirror. The summaries do
+not attribute work in other processes (GLIM, RViz or GPU contention) directly.
+The existing `--physics-profile` option now also reaches the GLIM simulator and
+adds nested CUDA and wall timing; this instrumentation adds overhead, so do not
+compare its real-time factor directly with an unprofiled run. The GLIM launch
+also accepts `viewer_max_fps` (0 means uncapped) and `performance_logging` for
+direct ROS launch. Logging changes no physics or SLAM configuration. These
+measurements and any CUDA-graph speedup must be verified on the target host.
+
 The optional `docker/Dockerfile.glim-gpu` builds pinned CUDA-enabled
 `gtsam_points`, GLIM, and its ROS wrapper on top of the CPU overlay. It applies
 `docker/patches/glim_ros2-map-snapshot.patch` to the pinned ROS wrapper: map

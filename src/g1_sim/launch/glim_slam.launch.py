@@ -57,6 +57,9 @@ def _start(context):
                           'slam_landmarks': True,
                           'feature_rich_fixture': ParameterValue(LaunchConfiguration('feature_rich_fixture'), value_type=bool),
                           'viewer': ParameterValue(LaunchConfiguration('viewer'), value_type=bool),
+                          'viewer_max_fps': ParameterValue(LaunchConfiguration('viewer_max_fps'), value_type=float),
+                          'performance_logging': ParameterValue(LaunchConfiguration('performance_logging'), value_type=bool),
+                          'physics_profiling': ParameterValue(LaunchConfiguration('physics_profiling'), value_type=bool),
                           'publish_robot_visuals': ParameterValue(LaunchConfiguration('map_viewer'), value_type=bool)}])
     adapter = Node(package='g1_sim', executable='g1_glim_cloud_adapter', name='g1_glim_cloud_adapter',
                    output='screen', parameters=[{'use_sim_time': True}])
@@ -97,6 +100,9 @@ def generate_launch_description():
         DeclareLaunchArgument('glim_backend', default_value='cpu', choices=['cpu', 'gpu']),
         DeclareLaunchArgument('feature_rich_fixture', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('viewer', default_value='false', choices=['true', 'false']),
+        DeclareLaunchArgument('viewer_max_fps', default_value='0.0', description='Maximum viewer refreshes per wall second; 0 is uncapped'),
+        DeclareLaunchArgument('performance_logging', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('physics_profiling', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('map_viewer', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('control_panel', default_value='false', choices=['true', 'false']),
         OpaqueFunction(function=_start),

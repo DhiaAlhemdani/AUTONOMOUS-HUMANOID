@@ -156,6 +156,7 @@ print(json.dumps(sys.argv[1:]))
         for options in [('--physics-profile',),
                         ('--physics-profile', '--locomotion', '--control-panel'),
                         ('--physics-profile', '--walking-slam', '--slam-directory', '/data/walk'),
+                        ('--physics-profile', '--glim-slam', '--glim-backend', 'gpu', '--glim-feature-fixture', '--slam-directory', '/data/glim'),
                         ('--physics-profile', '--mapping')]:
             result = self.run_viewer(*options)
             self.assertEqual(result.returncode, 0, result.stderr)
