@@ -1,0 +1,10 @@
+# Only the small simulator overlay is needed; omit wheelhouses and other data.
+**
+!src/
+!src/g1_sim/
+!src/g1_sim/g1_sim/
+!src/g1_sim/g1_sim/scene.py
+!src/g1_sim/g1_sim/simulation.py
+!src/g1_sim/g1_sim/node.py
+!src/g1_sim/launch/
+!src/g1_sim/launch/glim_slam.launch.py

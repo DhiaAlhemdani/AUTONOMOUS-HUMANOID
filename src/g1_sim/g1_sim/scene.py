@@ -18,3 +18,17 @@ SLAM_WALL_TILES = tuple(
      (0.92, 0.92, 0.92, 1) if ((row * 23 + col * 17 + row * col * 11) % 7 < 3) else (0.07, 0.07, 0.07, 1))
     for row in range(5) for col in range(8)
 )
+
+
+# Opt-in, fixed, collidable geometric landmarks for the GLIM observability
+# experiment. Y-facing faces complement the floor and the existing X-facing
+# wall. Asymmetric sizes/spacing avoid an intentionally repetitive pattern.
+# They are simulation-only, not a claim about real-world infrastructure.
+FEATURE_RICH_BOXES = (
+    ('feature_rich_1', (8.9, -3.0, 0.9), (0.50, 0.25, 0.9), (0.25, 0.72, 0.30, 1)),
+    ('feature_rich_2', (9.1, -0.35, 1.1), (0.60, 0.30, 1.1), (0.75, 0.60, 0.15, 1)),
+    ('feature_rich_3', (8.9, 2.6, 0.8), (0.45, 0.25, 0.8), (0.35, 0.70, 0.70, 1)),
+    ('feature_rich_4', (8.1, 5.75, 1.0), (0.65, 0.25, 1.0), (0.70, 0.35, 0.65, 1)),
+    ('feature_rich_5', (3.5, -5.9, 0.9), (0.65, 0.25, 0.9), (0.75, 0.45, 0.25, 1)),
+    ('feature_rich_6', (0.5, 5.8, 0.75), (0.50, 0.25, 0.75), (0.35, 0.45, 0.75, 1)),
+)

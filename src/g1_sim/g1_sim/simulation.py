@@ -6,7 +6,7 @@ from contextlib import nullcontext
 import mujoco
 import numpy as np
 
-from .scene import MAPPING_BOXES, SLAM_WALL_TILES
+from .scene import FEATURE_RICH_BOXES, MAPPING_BOXES, SLAM_WALL_TILES
 
 
 class G1Simulation:
@@ -17,7 +17,7 @@ class G1Simulation:
 
     def __init__(self, model_path, *, with_sensors=False, motion_mode='physics', with_lidar=False,
                  fixture_profile='straight', slam_landmarks=False, slam_start='origin', physics_backend='cpu',
-                 locomotion=False, cuda_graph=False):
+                 locomotion=False, cuda_graph=False, feature_rich_fixture=False):
         if physics_backend not in ('cpu', 'warp_cuda'):
             raise ValueError('Unknown physics backend')
         if cuda_graph and physics_backend != 'warp_cuda':
@@ -44,6 +44,11 @@ class G1Simulation:
             raise ValueError('tethered_test requires the sensor scene')
         if with_lidar and not with_sensors:
             raise ValueError('Multi-LiDAR requires the mapping sensor scene')
+        if not isinstance(feature_rich_fixture, bool):
+            raise ValueError('Feature-rich fixture flag must be boolean')
+        if feature_rich_fixture and (not with_sensors or not with_lidar):
+            raise ValueError('Feature-rich fixture requires the sensor and multi-LiDAR scene')
+        self.feature_rich_fixture = feature_rich_fixture
         self.motion_mode = motion_mode
         if with_sensors:
             # Modify the in-memory model only; the pinned upstream files are untouched.
@@ -68,6 +73,11 @@ class G1Simulation:
             for name, pos, size, rgba in MAPPING_BOXES:
                 spec.worldbody.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_BOX,
                                         pos=pos, size=size, rgba=rgba)
+            if feature_rich_fixture:
+                for name, pos, size, rgba in FEATURE_RICH_BOXES:
+                    # Group 0 is ray-visible; normal collision remains enabled.
+                    spec.worldbody.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_BOX,
+                                            pos=pos, size=size, rgba=rgba, group=0)
             if slam_landmarks:
                 for name, pos, size, rgba in SLAM_WALL_TILES:
                     spec.worldbody.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_BOX,

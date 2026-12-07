@@ -127,6 +127,8 @@ class GlimAdapterTest(unittest.TestCase):
                 self.assertEqual(nodes['glim_ros'].kwargs['parameters'][0]['dump_path'], str(Path(tmp) / 'run/dump'))
                 sim = nodes['g1_sim'].kwargs['parameters'][0]
                 self.assertEqual(sim['fusion_odometry'], 'external')
+                self.assertEqual(sim['feature_rich_fixture'].args[0].args[0], 'feature_rich_fixture')
+                self.assertIs(sim['feature_rich_fixture'].kwargs['value_type'], bool)
                 self.assertEqual(sim['cuda_graph'].args[0].args[0], 'cuda_graph')
                 self.assertIs(sim['cuda_graph'].kwargs['value_type'], bool)
                 self.assertFalse(sim['enable_rgbd'])

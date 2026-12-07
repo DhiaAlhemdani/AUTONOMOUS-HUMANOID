@@ -325,6 +325,22 @@ print(json.dumps(sys.argv[1:]))
                         ('--glim-slam', '--slam-directory', '/data/a', '--kiss-icp')]:
             self.assertNotEqual(self.run_viewer(*options).returncode, 0)
 
+    def test_feature_fixture_image_is_explicit_and_default_off(self):
+        common = ('--gpu', '--glim-slam', '--glim-backend', 'gpu', '--slam-directory', '/data/fixture-test')
+        baseline = self.run_viewer(*common, '--glim-fixture-image')
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        args = json.loads(baseline.stdout)
+        self.assertIn('autonomous-humanoid:glim-fixture', args)
+        self.assertIn('feature_rich_fixture:=false', args)
+        enabled = self.run_viewer(*common, '--glim-feature-fixture')
+        self.assertEqual(enabled.returncode, 0, enabled.stderr)
+        args = json.loads(enabled.stdout)
+        self.assertIn('autonomous-humanoid:glim-fixture', args)
+        self.assertIn('feature_rich_fixture:=true', args)
+        self.assertNotEqual(self.run_viewer('--glim-feature-fixture').returncode, 0)
+        self.assertNotEqual(self.run_viewer('--cpu', '--glim-slam', '--glim-backend', 'cpu',
+                                            '--glim-feature-fixture', '--slam-directory', '/data/a').returncode, 0)
+
     def test_glim_gpu_backend_is_independent_of_physics_backend(self):
         # CPU physics still passes an NVIDIA GPU through for GLIM CUDA work.
         result = self.run_viewer('--cpu', '--glim-slam', '--glim-backend', 'gpu',

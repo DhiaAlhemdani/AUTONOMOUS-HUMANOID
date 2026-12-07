@@ -16,6 +16,8 @@ use_kiss_icp=false
 glim_backend=cpu
 glim_backend_set=false
 glim_debug=false
+glim_fixture_image=false
+glim_feature_fixture=false
 kiss_registration_diagnostics=false
 kiss_record_scans=false
 icp_evaluate=false
@@ -62,6 +64,8 @@ while (($#)); do
         --control-panel) control_panel=true ;;
         --cuda-graph) cuda_graph=true ;;
         --glim-debug) glim_debug=true ;;
+        --glim-fixture-image) glim_fixture_image=true ;;
+        --glim-feature-fixture) glim_fixture_image=true; glim_feature_fixture=true ;;
         --physics-profile) physics_profiling=true ;;
         --icp-smooth-guess) icp_smooth_guess=true ;;
         --kiss-icp) use_kiss_icp=true ;;
@@ -94,7 +98,7 @@ while (($#)); do
             fi
             imu_noise_seed="$2"; noise_seed_set=true; shift ;;
         *)
-            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam|--walking-slam|--glim-slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--glim-backend cpu|gpu] [--glim-debug] [--slam-start origin|offset] [--slam-evaluate] [--map-viewer] [--control-panel] [--host-ipc] [--gpu|--cpu] [--cuda-graph] [--physics-profile] [--icp-smooth-guess] [--kiss-icp] [--kiss-registration-diagnostics] [--kiss-record-scans] [--icp-evaluate] [--icp-lidar-comparison] [--locomotion] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
+            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam|--walking-slam|--glim-slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--glim-backend cpu|gpu] [--glim-debug] [--glim-fixture-image] [--glim-feature-fixture] [--slam-start origin|offset] [--slam-evaluate] [--map-viewer] [--control-panel] [--host-ipc] [--gpu|--cpu] [--cuda-graph] [--physics-profile] [--icp-smooth-guess] [--kiss-icp] [--kiss-registration-diagnostics] [--kiss-record-scans] [--icp-evaluate] [--icp-lidar-comparison] [--locomotion] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
             exit 1 ;;
     esac
     shift
@@ -165,6 +169,10 @@ if [[ "$glim_backend_set" == true && "$mode" != --glim-slam ]]; then
 fi
 if [[ "$glim_debug" == true && "$mode" != --glim-slam ]]; then
     echo '--glim-debug requires --glim-slam.' >&2
+    exit 1
+fi
+if [[ "$glim_fixture_image" == true && ( "$mode" != --glim-slam || "$glim_backend" != gpu ) ]]; then
+    echo '--glim-fixture-image and --glim-feature-fixture require --glim-slam --glim-backend gpu.' >&2
     exit 1
 fi
 if [[ "$mode" == --glim-slam ]]; then
@@ -264,7 +272,8 @@ case "$mode" in
     --mapping-sweep)
         command=(ros2 launch g1_sim mapping.launch.py viewer:=true motion_mode:=kinematic_sweep) ;;
     --glim-slam)
-        command=(ros2 launch g1_sim glim_slam.launch.py viewer:=true "run_directory:=$slam_directory" "glim_backend:=$glim_backend" "glim_debug:=$glim_debug") ;;
+        command=(ros2 launch g1_sim glim_slam.launch.py viewer:=true "run_directory:=$slam_directory" "glim_backend:=$glim_backend" "glim_debug:=$glim_debug")
+        if [[ "$glim_fixture_image" == true ]]; then command+=("feature_rich_fixture:=$glim_feature_fixture"); fi ;;
     --walking-slam)
         command=(ros2 launch g1_sim walking_slam.launch.py viewer:=true "run_directory:=$slam_directory") ;;
     --slam)
@@ -331,7 +340,9 @@ if [[ ( "$mode" == --walking-slam || "$mode" == --glim-slam || ( "$mode" == stan
 fi
 image=autonomous-humanoid:sim
 if [[ "$mode" == --glim-slam ]]; then
-    if [[ "$glim_backend" == gpu ]]; then image=autonomous-humanoid:glim-gpu; else image=autonomous-humanoid:glim; fi
+    if [[ "$glim_backend" == gpu ]]; then
+        if [[ "$glim_fixture_image" == true ]]; then image=autonomous-humanoid:glim-fixture; else image=autonomous-humanoid:glim-gpu; fi
+    else image=autonomous-humanoid:glim; fi
 fi
 gpu_options=()
 render_software=1

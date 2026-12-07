@@ -37,6 +37,7 @@ class G1SimNode(Node):
         self.declare_parameter('sensor_fusion', False)
         self.declare_parameter('fusion_odometry', 'fused')
         self.declare_parameter('slam_landmarks', False)
+        self.declare_parameter('feature_rich_fixture', False)
         self.declare_parameter('slam_start', 'origin')
         self.declare_parameter('fusion_ablation', False)
         self.declare_parameter('experiment_startup_barrier', False)
@@ -79,9 +80,11 @@ class G1SimNode(Node):
         self.sim = G1Simulation(path, with_sensors=self.sensors_enabled, motion_mode=motion_mode,
                                 with_lidar=self.lidar_enabled, fixture_profile=self.fixture_profile,
                                 slam_landmarks=self.get_parameter('slam_landmarks').value,
+                                feature_rich_fixture=self.get_parameter('feature_rich_fixture').value,
                                 slam_start=self.get_parameter('slam_start').value,
                                 physics_backend=self.get_parameter('physics_backend').value, locomotion=locomotion_enabled,
                                 cuda_graph=self.get_parameter('cuda_graph').value)
+        self.get_logger().info(f'G1_FEATURE_FIXTURE enabled={str(self.sim.feature_rich_fixture).lower()}; simulation-only, collidable landmarks')
         if self.sim.warp_physics is not None:
             gpu = self.sim.warp_physics
             self.get_logger().info(f'GPU_PHYSICS backend=warp_cuda device={gpu.device_name} name={gpu.description}; cuda_graph={gpu.cuda_graph is not None}; sensor mirror=cpu')
@@ -140,6 +143,7 @@ class G1SimNode(Node):
                 self.test_config_pub = self.create_publisher(String, '/g1/fusion/test_config', source_qos)
                 config = {'motion_mode': motion_mode, 'fixture_profile': self.fixture_profile,
                           'slam_landmarks': self.get_parameter('slam_landmarks').value,
+                          'feature_rich_fixture': self.get_parameter('feature_rich_fixture').value,
                           'slam_start': self.get_parameter('slam_start').value,
                           'physics_backend': self.sim.physics_backend, 'locomotion': locomotion_enabled,
                           'imu_noise_profile': self.imu_noise.profile, 'imu_noise_seed': self.imu_noise.seed,

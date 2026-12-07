@@ -293,6 +293,87 @@ cleanly and retain the output file and shutdown logs. This mode requires NumPy
 in the running container and does not require an image rebuild because the
 script is streamed from the host checkout.
 
+## Optional feature-rich fixture experiment
+
+This is an **experimental simulation-only scene**, not a GLIM fix or a map
+accuracy claim. The normal scene is unchanged unless `feature_rich_fixture` is
+true. The opt-in fixture adds six asymmetric, static, **collidable**, LiDAR-
+visible boxes, with faces normal to the Y direction. Their positions and sizes
+are defined in `g1_sim/scene.py`. They are deliberately outside the previously
+captured route, but the checks below do **not** prove collision clearance for a
+walking robot or a different route. Watch the MuJoCo view; use a slow safe
+route, keep clear of every obstacle, and stop if the robot is unstable.
+
+A frozen-stand-posture raycast probe used the prior run's 15 sampled IMU truth
+poses from 25–39 simulation seconds, with the pinned Menagerie model. The
+experimental obstacles accounted for 284–656 first-return rays per sampled
+combined scan. The median planarity-weighted Y-normal fraction increased from
+approximately 0.00035 to 0.0795; the minimum sampled IMU-point XY distance to a
+fixture AABB was 1.57 m (1.54 m over the capture's 873 truth samples). **These
+are not body clearance, dynamic walking, actual GLIM correspondence, trajectory
+accuracy, or safety measurements.** The probe holds joints at the stand
+keyframe and reconstructs the pelvis from the captured IMU pose, so it cannot
+replicate the original articulated gait. Truth is used only for this offline
+geometry check, never supplied to SLAM.
+
+To reproduce with MuJoCo, NumPy, and SciPy installed, a checkout of the pinned
+Menagerie model and the prior pose JSONL on the machine running Python:
+
+```bash
+PYTHONPATH=src/g1_sim python3 tools/glim_diagnostics/fixture_probe.py \\
+  --model /path/to/unitree_g1/scene.xml --route /path/to/pose-samples.jsonl \\
+  --start 25 --end 39 --interval 1 > fixture-probe.jsonl
+```
+
+The probe reports first returns, estimated local-normal statistics, and the
+distance from the sampled IMU point to each fixture's XY footprint. The local
+normal proxy uses 20 nearest neighbors within 0.5 m; it is not GLIM's Hessian
+or a guaranteed observability measure. Different trajectories or time ranges
+need their own probe; raw scans and full joint states were not recorded.
+
+### GPU image and controlled comparison
+
+The small overlay uses the **existing** `autonomous-humanoid:glim-gpu` as its
+base and refreshes only simulator Python modules and the GLIM launch file.
+It does not rebuild CUDA or GLIM and does not change or delete the base tag.
+It also does **not** retrofit the map-publisher fix into an older base image.
+Build it on the Docker host from this checkout (requires enough free space for
+the added image layer):
+
+```bash
+docker --context default build -f docker/Dockerfile.glim-fixture \\
+  -t autonomous-humanoid:glim-fixture .
+```
+
+Use **the same overlay image** and otherwise identical settings for both
+trials: `--glim-fixture-image` selects the overlay with the original geometry;
+`--glim-feature-fixture` selects that same overlay and adds the boxes. Both
+require `--glim-slam --glim-backend gpu`. For example, start one trial at a
+time, with a fresh `--slam-directory`:
+
+```bash
+# Baseline: overlay image, original scene.
+DOCKER_CONTEXT=default docker/run-viewer.sh --gpu --glim-slam --glim-backend gpu \\
+  --glim-fixture-image --slam-directory /data/glim-fixture-base-$(date +%Y%m%d-%H%M%S) \\
+  --map-viewer --control-panel
+
+# Separate trial: same image and settings, feature-rich scene.
+DOCKER_CONTEXT=default docker/run-viewer.sh --gpu --glim-slam --glim-backend gpu \\
+  --glim-feature-fixture --slam-directory /data/glim-fixture-rich-$(date +%Y%m%d-%H%M%S) \\
+  --map-viewer --control-panel
+```
+
+Check `G1_FEATURE_FIXTURE enabled=false` or `enabled=true` in the simulator
+log and inspect the scene before moving. For each trial, capture timestamped
+local/global pose errors and scan counts using the command above with
+`--samples-jsonl --scan-stats`, wait for both readiness messages, and save the
+output and shutdown log. Compare local translation RMSE, maximum and final
+errors, matched time/path coverage, timestamp loss, and ghosting. A manually
+repeated route is **not identical**: changes in motion, viewpoints and CPU/GPU
+load can explain differences. A controlled same-trajectory experiment would
+need a separately recorded full simulator state or a suitable replay harness.
+The overlay and fixture have not yet been tested on the target GPU/ROS runtime.
+
 ## Static-route benchmark: estimation vs map publication
 
 This is a **target-host experiment**, not a test that has already passed.

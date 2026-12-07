@@ -55,6 +55,7 @@ def _start(context):
                           'motion_mode': 'physics', 'locomotion': True, 'physics_backend': backend,
                           'cuda_graph': ParameterValue(LaunchConfiguration('cuda_graph'), value_type=bool),
                           'slam_landmarks': True,
+                          'feature_rich_fixture': ParameterValue(LaunchConfiguration('feature_rich_fixture'), value_type=bool),
                           'viewer': ParameterValue(LaunchConfiguration('viewer'), value_type=bool),
                           'publish_robot_visuals': ParameterValue(LaunchConfiguration('map_viewer'), value_type=bool)}])
     adapter = Node(package='g1_sim', executable='g1_glim_cloud_adapter', name='g1_glim_cloud_adapter',
@@ -94,6 +95,7 @@ def generate_launch_description():
         DeclareLaunchArgument('cuda_graph', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('glim_debug', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('glim_backend', default_value='cpu', choices=['cpu', 'gpu']),
+        DeclareLaunchArgument('feature_rich_fixture', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('viewer', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('map_viewer', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('control_panel', default_value='false', choices=['true', 'false']),
