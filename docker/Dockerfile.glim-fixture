@@ -1,0 +1,9 @@
+# Tiny experimental overlay on the user's existing GPU GLIM image. It does not
+# rebuild CUDA/GLIM or overwrite the base image. Both baseline and fixture
+# trials should use this same tag, toggling only the launch parameter.
+ARG BASE_IMAGE=autonomous-humanoid:glim-gpu
+FROM ${BASE_IMAGE}
+COPY src/g1_sim/g1_sim/scene.py src/g1_sim/g1_sim/simulation.py src/g1_sim/g1_sim/node.py /tmp/g1-fixture-overlay/
+RUN python3 -c 'import glob, os, shutil; p=glob.glob("/workspace/install/lib/python*/site-packages/g1_sim"); assert len(p)==1, p; [shutil.copy2(os.path.join("/tmp/g1-fixture-overlay", n), p[0]) for n in ("scene.py", "simulation.py", "node.py")]' \
+    && rm -rf /tmp/g1-fixture-overlay
+COPY src/g1_sim/launch/glim_slam.launch.py /workspace/install/share/g1_sim/launch/glim_slam.launch.py

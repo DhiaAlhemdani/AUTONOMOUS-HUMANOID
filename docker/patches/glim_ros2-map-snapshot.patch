@@ -1,0 +1,44 @@
+--- a/src/glim_ros/rviz_viewer.cpp
++++ b/src/glim_ros/rviz_viewer.cpp
+@@ -288,14 +288,19 @@
+     trajectory->update_anchor(stamp_endpoint_R, T_world_endpoint_R);
+   }
+ 
++  // Capture frames and poses from the same callback. Optimization can update
++  // existing submaps without adding a new one; appending only the latest frame
++  // on every callback would desynchronize the cache from the pose vector.
++  std::vector<gtsam_points::PointCloud::ConstPtr> submap_frames;
++  submap_frames.reserve(submaps.size());
+   std::vector<Eigen::Isometry3d, Eigen::aligned_allocator<Eigen::Isometry3d>> submap_poses(submaps.size());
+   for (int i = 0; i < submaps.size(); i++) {
++    submap_frames.push_back(submaps[i]->frame);
+     submap_poses[i] = submaps[i]->T_world_origin;
+   }
+ 
+   // Invoke a submap concatenation task in the RvizViewer thread
+-  invoke([this, latest_submap, submap_poses] {
+-    this->submaps.push_back(latest_submap->frame);
++  invoke([this, submap_frames, submap_poses] {
+ 
+     if (!map_pub->get_subscription_count()) {
+       return;
+@@ -311,7 +316,7 @@
+     logger->warn("Publishing global map is computationally demanding and not recommended");
+ 
+     int total_num_points = 0;
+-    for (const auto& submap : this->submaps) {
++    for (const auto& submap : submap_frames) {
+       total_num_points += submap->size();
+     }
+ 
+@@ -322,8 +327,8 @@
+     merged->points = merged->points_storage.data();
+ 
+     int begin = 0;
+-    for (int i = 0; i < this->submaps.size(); i++) {
+-      const auto& submap = this->submaps[i];
++    for (int i = 0; i < submap_frames.size(); i++) {
++      const auto& submap = submap_frames[i];
+       std::transform(submap->points, submap->points + submap->size(), merged->points + begin, [&](const Eigen::Vector4d& p) { return submap_poses[i] * p; });
+       begin += submap->size();
+     }

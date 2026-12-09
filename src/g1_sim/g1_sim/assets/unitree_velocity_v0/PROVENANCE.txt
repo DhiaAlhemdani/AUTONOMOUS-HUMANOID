@@ -1,0 +1,8 @@
+Unitree Robotics unitree_rl_lab G1 29-DoF velocity v0 policy and deployment configuration
+Source: https://github.com/unitreerobotics/unitree_rl_lab
+Revision: 4960b84732b0c2ec593dccbfe963fda1bcd7b1e3
+Paths: deploy/robots/g1_29dof/config/policy/velocity/v0/exported/policy.onnx
+       deploy/robots/g1_29dof/config/policy/velocity/v0/params/deploy.yaml
+Policy SHA-256: 610c27e463a8f666aa50a06346678c00b4df3859f10b54bcc1f817c28251406f
+Copyright (c) Unitree Robotics Co., Ltd. Licensed under Apache-2.0; see LICENSE.
+The policy is used for simulation only; no real robot control is implemented.

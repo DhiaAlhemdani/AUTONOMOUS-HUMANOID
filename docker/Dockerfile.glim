@@ -1,0 +1,102 @@
+# syntax=docker/dockerfile:1
+# Optional GLIM overlay. The existing simulation image and parked SLAM modes
+# stay unchanged. All source revisions below are upstream immutable commits.
+ARG SIM_IMAGE=autonomous-humanoid:sim
+FROM ${SIM_IMAGE}
+
+ARG GTSAM_REV=3ad4b4c3cb28394c9597f48fa02dad361c8450e3
+ARG GTSAM_POINTS_REV=00f9fca52b8a24abce3d7ce04f290f135a7615e6
+ARG GLIM_REV=241484f0cbc7886649d4c2566c5518f7e6fcd8d9
+ARG GLIM_ROS_REV=dc567a1d17c69a6deb8e2f275d0d5c90af6990b0
+ARG GLIM_BUILD_JOBS=1
+ENV LD_LIBRARY_PATH=/usr/local/lib:${LD_LIBRARY_PATH}
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential cmake libboost-all-dev libeigen3-dev libfmt-dev libspdlog-dev \
+    ros-jazzy-ament-cmake-auto ros-jazzy-cv-bridge ros-jazzy-image-transport \
+    ros-jazzy-rosbag2-cpp ros-jazzy-rosbag2-compression \
+    && rm -rf /var/lib/apt/lists/*
+
+# GTSAM 4.3a0 and gtsam_points v1.2.0, with unstable and CPU support.
+# Limit parallelism to reduce memory pressure; never use -march=native in an image.
+RUN git init -q /tmp/gtsam \
+    && git -C /tmp/gtsam remote add origin https://github.com/borglab/gtsam.git \
+    && git -C /tmp/gtsam fetch -q --depth 1 origin "$GTSAM_REV" \
+    && git -C /tmp/gtsam checkout -q --detach FETCH_HEAD \
+    && cmake -S /tmp/gtsam -B /tmp/gtsam-build -DCMAKE_BUILD_TYPE=Release \
+       -DGTSAM_BUILD_TESTS=OFF -DGTSAM_BUILD_EXAMPLES_ALWAYS=OFF \
+       -DGTSAM_BUILD_UNSTABLE=ON -DGTSAM_USE_SYSTEM_EIGEN=ON \
+       -DGTSAM_BUILD_WITH_MARCH_NATIVE=OFF -DGTSAM_WITH_TBB=OFF \
+    && cmake --build /tmp/gtsam-build --parallel "$GLIM_BUILD_JOBS" \
+    && cmake --install /tmp/gtsam-build \
+    && mkdir -p /opt/humanoid/licenses/gtsam \
+    && cp /tmp/gtsam/LICENSE* /opt/humanoid/licenses/gtsam/ \
+    && rm -rf /tmp/gtsam /tmp/gtsam-build && ldconfig
+
+RUN git init -q /tmp/gtsam_points \
+    && git -C /tmp/gtsam_points remote add origin https://github.com/koide3/gtsam_points.git \
+    && git -C /tmp/gtsam_points fetch -q --depth 1 origin "$GTSAM_POINTS_REV" \
+    && git -C /tmp/gtsam_points checkout -q --detach FETCH_HEAD \
+    && cmake -S /tmp/gtsam_points -B /tmp/gtsam-points-build -DCMAKE_BUILD_TYPE=Release \
+       -DBUILD_WITH_CUDA=OFF -DBUILD_WITH_TBB=OFF -DBUILD_WITH_OPENMP=ON \
+       -DBUILD_WITH_MARCH_NATIVE=OFF \
+    && cmake --build /tmp/gtsam-points-build --parallel "$GLIM_BUILD_JOBS" \
+    && cmake --install /tmp/gtsam-points-build \
+    && mkdir -p /opt/humanoid/licenses/gtsam_points \
+    && cp /tmp/gtsam_points/LICENSE /opt/humanoid/licenses/gtsam_points/ \
+    && rm -rf /tmp/gtsam_points /tmp/gtsam-points-build && ldconfig
+
+# Isolate our GTSAM from the ROS Jazzy GTSAM. Both expose libgtsam.so.4,
+# but 4.2 and 4.3 have incompatible C++ ABIs. Keep the expensive source builds
+# above cacheable and copy their relocatable CMake packages to a private prefix.
+RUN mkdir -p /opt/glim-deps/include /opt/glim-deps/lib/cmake \
+    && cp -a /usr/local/include/gtsam /usr/local/include/gtsam_unstable \
+       /usr/local/include/gtsam_points /usr/local/include/nanoflann.hpp /opt/glim-deps/include/ \
+    && cp -a /usr/local/lib/libgtsam* /usr/local/lib/libmetis-gtsam* \
+       /usr/local/lib/libcephes-gtsam* /usr/local/lib/libCppUnitLite.a /opt/glim-deps/lib/ \
+    && cp -a /usr/local/lib/cmake/GTSAM /usr/local/lib/cmake/GTSAM_UNSTABLE \
+       /usr/local/lib/cmake/GTSAMCMakeTools /usr/local/lib/cmake/gtsam_points /opt/glim-deps/lib/cmake/
+
+COPY docker/verify-glim-linkage.sh /usr/local/bin/verify-glim-linkage
+
+# Build the actual upstream implementation and ROS wrapper in a separate overlay.
+RUN mkdir -p /opt/glim_ws/src \
+    && git init -q /opt/glim_ws/src/glim \
+    && git -C /opt/glim_ws/src/glim remote add origin https://github.com/koide3/glim.git \
+    && git -C /opt/glim_ws/src/glim fetch -q --depth 1 origin "$GLIM_REV" \
+    && git -C /opt/glim_ws/src/glim checkout -q --detach FETCH_HEAD \
+    && git init -q /opt/glim_ws/src/glim_ros2 \
+    && git -C /opt/glim_ws/src/glim_ros2 remote add origin https://github.com/koide3/glim_ros2.git \
+    && git -C /opt/glim_ws/src/glim_ros2 fetch -q --depth 1 origin "$GLIM_ROS_REV" \
+    && git -C /opt/glim_ws/src/glim_ros2 checkout -q --detach FETCH_HEAD \
+    && mkdir -p /opt/humanoid/licenses/glim \
+    && cp /opt/glim_ws/src/glim/LICENSE /opt/humanoid/licenses/glim/ \
+    && cp /opt/glim_ws/src/glim_ros2/package.xml /opt/humanoid/licenses/glim/glim_ros2-package.xml \
+    && CMAKE_BUILD_PARALLEL_LEVEL="$GLIM_BUILD_JOBS" bash -c 'source /opt/ros/jazzy/setup.bash && source /workspace/install/setup.bash && export LD_LIBRARY_PATH=/opt/glim-deps/lib:${LD_LIBRARY_PATH:-} && cd /opt/glim_ws && colcon build --merge-install --packages-select glim glim_ros --parallel-workers 1 --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_WITH_CUDA=OFF -DBUILD_WITH_VIEWER=OFF -DBUILD_WITH_OPENCV=OFF -DBUILD_WITH_CV_BRIDGE=OFF -DGTSAM_DIR=/opt/glim-deps/lib/cmake/GTSAM -DGTSAM_UNSTABLE_DIR=/opt/glim-deps/lib/cmake/GTSAM_UNSTABLE -Dgtsam_points_DIR=/opt/glim-deps/lib/cmake/gtsam_points -DCMAKE_CXX_FLAGS=-I/opt/glim-deps/include' \
+    && test -f /opt/glim_ws/install/lib/libodometry_estimation_cpu.so \
+    && test -f /opt/glim_ws/install/lib/libsub_mapping.so \
+    && test -f /opt/glim_ws/install/lib/libglobal_mapping.so \
+    && test -f /opt/glim_ws/install/lib/librviz_viewer.so \
+    && test -x /opt/glim_ws/install/lib/glim_ros/glim_rosnode \
+    && bash -c 'source /opt/ros/jazzy/setup.bash && source /workspace/install/setup.bash && source /opt/glim_ws/install/setup.bash && export LD_LIBRARY_PATH=/opt/glim-deps/lib:${LD_LIBRARY_PATH:-} && verify-glim-linkage /opt/glim-deps/lib /opt/glim_ws/install/lib/glim_ros/glim_rosnode /opt/glim_ws/install/lib/libodometry_estimation_cpu.so /opt/glim_ws/install/lib/libsub_mapping.so /opt/glim_ws/install/lib/libglobal_mapping.so /opt/glim_ws/install/lib/librviz_viewer.so' \
+    && rm -rf /opt/glim_ws/src /opt/glim_ws/build /opt/glim_ws/log
+
+# Exercise actual module loading and global-shutter preprocessing at image build
+# time. The synthetic scan is a loader smoke test, not a SLAM accuracy test.
+COPY tools/glim_smoke /tmp/glim-smoke
+RUN python3 -c 'import struct; f=open("/tmp/glim-scan.bin", "wb"); [f.write(struct.pack("<fff", 2.0+i*0.01, 1.0+j*0.01, 0.5+(i+j)*0.001)) for i in range(40) for j in range(40)]; f.close()' \
+    && bash -c 'source /opt/ros/jazzy/setup.bash && source /workspace/install/setup.bash && source /opt/glim_ws/install/setup.bash && export LD_LIBRARY_PATH=/opt/glim-deps/lib:${LD_LIBRARY_PATH:-} && cmake -S /tmp/glim-smoke -B /tmp/glim-smoke-build -DGTSAM_DIR=/opt/glim-deps/lib/cmake/GTSAM -DGTSAM_UNSTABLE_DIR=/opt/glim-deps/lib/cmake/GTSAM_UNSTABLE -Dgtsam_points_DIR=/opt/glim-deps/lib/cmake/gtsam_points -DCMAKE_CXX_FLAGS=-I/opt/glim-deps/include && cmake --build /tmp/glim-smoke-build --parallel 1 && /tmp/glim-smoke-build/g1_glim_smoke /workspace/install/share/g1_sim/glim_config /tmp/glim-scan.bin' \
+    && rm -rf /tmp/glim-smoke /tmp/glim-smoke-build /tmp/glim-scan.bin
+
+# Keep the overlay launch in sync even when the existing simulation base image
+# was built before a launch-only update. This preserves cached dependency layers.
+COPY tools/glim_diagnostics /workspace/tools/glim_diagnostics
+COPY tests/test_glim_integration.py /workspace/tests/test_glim_integration.py
+# Refresh these simulator runtime modules without rebuilding cached GLIM/CUDA.
+COPY src/g1_sim/g1_sim/locomotion.py src/g1_sim/g1_sim/control_panel.py /tmp/g1-runtime-updates/
+RUN python3 -c 'import glob, os, shutil; p=glob.glob("/workspace/install/lib/python*/site-packages/g1_sim"); assert len(p)==1, p; [shutil.copy2(os.path.join("/tmp/g1-runtime-updates", n), p[0]) for n in ("locomotion.py", "control_panel.py")]' \
+    && rm -rf /tmp/g1-runtime-updates
+COPY src/g1_sim/launch/glim_slam.launch.py /workspace/install/share/g1_sim/launch/glim_slam.launch.py
+COPY docker/glim-entrypoint.sh /glim-entrypoint.sh
+ENTRYPOINT ["/glim-entrypoint.sh"]
+CMD ["bash"]
