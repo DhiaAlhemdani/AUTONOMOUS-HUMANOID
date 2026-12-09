@@ -15,3 +15,9 @@ gpu-wheelhouse/*.part
 # Runtime/build logs are kept in the checkout but not sent to Docker.
 /agent-*.log
 /kiss-*.log
+/stack-build-*.log
+/stack-build-manifest-*.json
+
+# Reproducibility artifacts can hold entire exported image filesystems.
+/image-preserve-*/
+/image-delta-*/

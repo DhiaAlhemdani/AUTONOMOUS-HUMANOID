@@ -86,6 +86,12 @@ DOCKER_CONTEXT=default docker/run-viewer.sh --gpu --glim-slam --glim-backend gpu
 docker --context default run --rm --gpus all -e NVIDIA_DRIVER_CAPABILITIES=compute,utility -e G1_TEST_GLIM=1 -e G1_TEST_GLIM_BACKEND=gpu autonomous-humanoid:glim-gpu python3 -m unittest discover -s /workspace/tests -p test_glim_integration.py -v
 ```
 
+`docker/build-glim-stack.sh` runs the three builds above in order and writes a
+provenance manifest (git commit, image IDs); `docker/run-viewer.sh --image TAG`
+runs any local image tag — for example a preserved variant — without
+re-tagging `glim-gpu`. See `docs/reproducible-image.md` for backup and
+image-delta procedures that never delete images or maps.
+
 Before reserving the run directory, GPU mode requires the upstream GPU
 odometry module and executes a small CUDA kernel; it fails rather than silently
 using CPU GLIM. Look for `G1_GLIM_CUDA_PROBE ... kernel=ok` and upstream's

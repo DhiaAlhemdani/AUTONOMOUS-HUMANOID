@@ -1,0 +1,248 @@
+# Reproducible working images and backups
+
+This runbook makes the locally tested image
+`autonomous-humanoid:glim-mars-holosoma-isolated-viewer-join-test`
+reproducible from the repository **without deleting any image, volume, or
+map**. It is a procedure, not a validation claim: nothing here establishes
+localization accuracy, locomotion stability, or a real-time guarantee.
+
+The full configuration and test record of the working image lives in
+[Mars G1 GLIM: current experimental image](mars-g1-glim-current-image.md)
+(recovered from laptop-only documentation commit `4104ccc`; see
+[Recovering `4104ccc`](#recovering-the-laptop-only-documentation-commit-4104ccc)
+below). Read that document first — the image tag alone does not encode the
+launch settings.
+
+## Provenance
+
+- Pull request #1 from `arena/be27b33e-autonomous-humanoid` is **merged**;
+  `main` is at merge commit `64880ed`, which includes `00cacfb` ("Allow
+  capped MuJoCo viewer sync for GLIM runs"). Nothing from that PR is missing.
+- The working image contains changes that exist **only on the laptop** — some
+  as uncommitted checkout changes, some only inside the image filesystem —
+  plus the documentation commit `4104ccc`, which never reached GitHub.
+- The images and the `g1-rtabmap` volume live on the laptop Docker host.
+  They are not available in Arena or in CI; only text artifacts (reports,
+  manifests, file lists) can travel between the two.
+
+## Phase A — Preserve images and maps (run first, always)
+
+`docker/preserve-artifacts.sh` writes image tars, inspect/history JSON, and a
+gzip tar of each volume into one directory. It only creates files; it never
+runs `rmi`, `prune`, or `volume rm`.
+
+```sh
+# From the repository root on the laptop. Write outside the checkout so the
+# multi-gigabyte tars cannot be committed by accident.
+./docker/preserve-artifacts.sh \
+  --image autonomous-humanoid:glim-mars-holosoma-isolated-viewer-join-test \
+  --image autonomous-humanoid:glim-gpu \
+  --volume g1-rtabmap \
+  --output "$HOME/image-preserve-$(date -u +%Y%m%dT%H%M%SZ)"
+```
+
+- Preserve the `glim-gpu` tag too if it exists: Phase C rebuilds it, which
+  re-points the tag at the new image. The old image stays on disk as an
+  untagged ID until pruned — and pruning is forbidden below.
+- Check the printed output directory contains `manifest.txt`, one `.tar` per
+  distinct image, and `g1-rtabmap__<stamp>.tar.gz`. Each saved tar is
+  verified with `tar -tf`, each volume tar with `tar -tzf`.
+- Expect the image tars to total roughly the uncompressed image size
+  (tens of gigabytes for the CUDA stack). The script checks free space and
+  fails early rather than filling the disk; use `--output` on a larger
+  filesystem if needed. Volume tar size depends on how many maps `g1-rtabmap`
+  holds.
+
+## Phase B — Extract what the image has that the repository does not
+
+1. Build the baseline from the **same checkout you intend to integrate into**
+   (current `main`, or this branch after merge):
+
+   ```sh
+   DOCKER_CONTEXT=default ./docker/build-glim-stack.sh sim glim glim-gpu
+   ```
+
+   Logs are `stack-build-<stage>-<UTC>.log`; `stack-build-manifest-<UTC>.json`
+   records the git commit, dirty flag, and resulting image IDs. Integrate and
+   commit first so the manifest points at a real revision.
+
+2. Diff the working image against that baseline:
+
+   ```sh
+   ./docker/image-delta.sh \
+     autonomous-humanoid:glim-mars-holosoma-isolated-viewer-join-test \
+     autonomous-humanoid:glim-gpu \
+     image-delta-work
+   ```
+
+   Output: `delta-report.txt` (added / modified / removed inventory),
+   `portable-delta/` (working-side copies of every added and modified file,
+   at container paths), `files.diff`, and both images' build histories.
+   Exports need free space for both filesystems; set `DELTA_TMPDIR` to a
+   larger disk if needed. Nothing in Docker is modified or removed.
+
+3. Triage each entry in `delta-report.txt`:
+
+   | Container path | What it is | Action |
+   | --- | --- | --- |
+   | `/workspace/<path>` | File from the checkout | Compare with the laptop checkout (`git status`, `git diff`); commit there and push |
+   | `/workspace/install/.../g1_sim/*.py` | Built copy of `src/g1_sim/g1_sim/*.py` | Edit the **source** under `src/`, never the `install/` copy |
+   | `/opt/humanoid/...` | Models/assets (Mars terrain, Holosoma policy) | Add the files to the checkout and a `COPY` line in the `Dockerfile` |
+   | `/opt/glim_ws`, `/opt/glim_gpu_ws`, `/opt/glim-deps` | Pinned dependency builds | Change only the pinned revisions or patches in `docker/Dockerfile.glim*` |
+   | `/root`, `/tmp`, caches, `*.pyc` | Test residue / nondeterminism | Do not integrate; note and ignore |
+
+   For files that exist **only inside the image** (no checkout counterpart),
+   copy them out of `portable-delta/` into the checkout at the mapped path.
+   Expected image-local items are listed under
+   [Inventory](#inventory-of-not-yet-integrated-changes).
+
+## Phase C — Rebuild and verify
+
+1. Rebuild the stack from the integrated checkout (Phase B step 1's command
+   again). Confirm the manifest's `git_commit` is the intended revision and
+   `git_dirty` is `false`.
+
+2. Launch with the verified settings from the configuration document. The
+   repository wrapper covers most of them:
+
+   ```sh
+   DOCKER_CONTEXT=default ./docker/run-viewer.sh --cpu --glim-slam \
+     --glim-backend gpu --viewer-max-fps 20 \
+     --image autonomous-humanoid:glim-mars-holosoma-isolated-viewer-join-test \
+     --slam-directory /data/glim-mars-$(date +%Y%m%d-%H%M%S) \
+     --map-viewer --control-panel
+   ```
+
+   `--cpu` selects `physics_backend:=cpu` with CUDA graph off;
+   `--glim-backend gpu` passes the GPU to GLIM; `--viewer-max-fps 20` caps
+   the MuJoCo viewer at 20 syncs per wall second; `performance_logging`
+   defaults to true in this launch; the run directory must be a **fresh**
+   absolute path under `/data` (`g1-rtabmap`).
+
+   Two settings are **not yet reproduced by the repository wrapper** and must
+   come back with the Phase B integration (or be launched directly with
+   `ros2 launch` until then):
+
+   - the NVIDIA rendering override for MuJoCo and RViz — the stock
+     `glim_slam.launch.py` hardcodes `LIBGL_ALWAYS_SOFTWARE=1` for RViz, and
+     the wrapper additionally forces software rendering container-wide when
+     physics is on CPU;
+   - the separate MuJoCo viewer process with the latest-state mailbox — the
+     in-repo viewer runs inside the simulator process.
+
+   The image tag does not encode launch settings: after any rebuild, re-check
+   `G1_GLIM_BACKEND requested=gpu physics=cpu` in the launch log rather than
+   assuming defaults.
+
+3. Verification checklist (all observational; see the configuration
+   document's limitations):
+
+   - [ ] `G1_PERFORMANCE` steady-state `real_time_factor` within the observed
+         0.65–0.77 window on the same host, after kernel warm-up and without
+         `physics_profiling` (profiling changes timing).
+   - [ ] Viewer refresh visibly capped at 20 per wall second; physics,
+         policy, and sensor cadence unchanged.
+   - [ ] Fresh `/data` directory created; GLIM map grows; Ctrl+C shutdown
+         lets GLIM save without errors.
+   - [ ] RViz shows map and robot; synchronization with the MuJoCo viewer is
+         known unfinished — record symptoms, do not treat as pass.
+   - [ ] Re-run `image-delta.sh` against the rebuilt tag. Remaining
+         differences under `/usr/lib/python*`, caches, and timestamps are
+         expected; anything under `/workspace` or `/opt/humanoid` is a real
+         integration gap.
+   - [ ] Stability and map accuracy remain **unvalidated** (stationary falls
+         were observed; loop closure and route accuracy need controlled
+         trials). Do not treat a smooth window as validation.
+
+## Phase D — Promotion to `glim-gpu` (only after Phase C)
+
+Promotion was planned but never confirmed. When — and only when — the
+checklist passes, move the intended final tag without deleting anything:
+
+```sh
+# 1. Keep a durable name on the current glim-gpu image (if it still exists):
+docker tag autonomous-humanoid:glim-gpu "autonomous-humanoid:glim-gpu-$(date -u +%Y%m%d)"
+
+# 2. Point the final tag at the validated image:
+docker tag autonomous-humanoid:glim-mars-holosoma-isolated-viewer-join-test \
+  autonomous-humanoid:glim-gpu
+```
+
+`docker tag` only adds or re-points names; no image data is removed. Leave
+every tag (including the variant test tag) in place. **Never run**
+`docker image prune`, `docker system prune`, or `docker rmi` on the stack
+while any needed image might be untagged — that is how the working image
+would be lost. The Phase A tars remain the recovery path regardless.
+
+## Recovering the laptop-only documentation commit `4104ccc`
+
+The commit exists only in the laptop checkout and its push failed. Its
+content has been recovered verbatim into this repository as
+[`mars-g1-glim-current-image.md`](mars-g1-glim-current-image.md), so the
+documentation is no longer hostage to that checkout. Until the pull request
+containing it is merged, keep the original commit safe:
+
+```sh
+# On the laptop checkout that has 4104ccc:
+git log --oneline -3                     # confirm the commit is there
+git format-patch -1 4104ccc --stdout > 4104ccc.patch   # portable backup
+
+# When ready to push it (adjust the branch name to taste):
+git fetch origin main
+git rebase origin/main                   # main now includes PR #1 / 64880ed
+git push -u origin HEAD
+gh pr create --base main --title "Document the current Mars GLIM image" \
+  --body "Recovers the documentation that previously failed to push."
+```
+
+If the push fails again, the error text distinguishes the usual causes: an
+authentication failure means the GitHub connection needs attention (reconnect
+GitHub in Arena or re-authenticate on the laptop); "fetch first" /
+non-fast-forward means rebase as above; a protected branch means push a
+different branch and open a PR instead. Do not discard `4104ccc` until the
+recreated file is merged — then the patch file can be dropped.
+
+## Inventory of not-yet-integrated changes
+
+Confirmed by the configuration document and repository inspection; Phase B's
+delta is the authoritative list:
+
+- Mars terrain from
+  [space_robotics_gz_envs](https://github.com/AndrejOrsula/space_robotics_gz_envs)
+  with collision heightfield and no raised starting pad (not in the repo — no
+  match for "Mars" anywhere).
+- Experimental Holosoma FastSAC walking policy and its wiring (not in the
+  repo).
+- Terrain-contact and foot-collision geometry changes (not in the repo).
+- Parallel individual first-return LiDAR: the repo's `lidar.py` uses batched
+  `mj_multiRay`; the image uses individual raycasts in parallel, with
+  serial-reference tests on CPU and `warp_cuda` (tests not in the repo).
+- Separate MuJoCo viewer process with latest-state mailbox (repo viewer is
+  in-process; only the 20 FPS cap from `00cacfb` is present).
+- NVIDIA RViz launch override (stock launch hardcodes software rendering).
+- Possible laptop-side `docker/run-viewer.sh` changes; the repo now accepts
+  `--image TAG`, which covers running a variant tag without re-tagging.
+- Any other files in `4104ccc` beyond the recovered document — check
+  `4104ccc.patch` against this branch.
+
+## Guarantees and non-guarantees of these helpers
+
+- The scripts never delete images, volumes, containers that hold data, or
+  files outside their output directory. `image-delta.sh` removes only the
+  helper containers it created (never started) and its own temporary
+  exports.
+- Large artifacts stay out of Git: `.gitignore` and `.dockerignore` exclude
+  `image-preserve-*/`, `image-delta-*/`, and `stack-build-*` outputs.
+- The helpers do not run the simulation, do not validate accuracy or
+  stability, and do not sync anything to Arena or GHCR. CI builds CPU tests
+  only; CUDA behavior is validated solely on the target host.
+
+## Tests
+
+`tests/test_reproducibility_toolkit.py` exercises all three scripts against
+a fake `docker` (13 tests), including the never-delete guarantees, and
+`tests/test_viewer_script.py` covers `--image`. Run them with:
+
+```sh
+python3 -m unittest tests.test_reproducibility_toolkit tests.test_viewer_script -v
+```
