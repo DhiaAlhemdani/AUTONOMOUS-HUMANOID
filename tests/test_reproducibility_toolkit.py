@@ -241,11 +241,12 @@ class PreserveArtifactsTest(ToolkitTestCase):
             '--image', 'missing:tag', '--image', 'real:tag',
             '--volume', 'g1-rtabmap', '--output', str(out))
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn('image not found: missing:tag', result.stderr)
+        self.assertIn('image inspect failed for missing:tag', result.stderr)
+        self.assertIn('No such image', result.stderr)
         self.assertEqual(len(list(out.glob('*.tar'))), 1)
         self.assertEqual(len(list(out.glob('g1-rtabmap__*.tar.gz'))), 1)
         manifest = (out / 'manifest.txt').read_text()
-        self.assertIn('failure\timage not found: missing:tag', manifest)
+        self.assertIn('failure\timage inspect failed for missing:tag', manifest)
         self.assertIn('failures=1', manifest)
         self.assert_no_destructive_docker()
 
@@ -265,7 +266,8 @@ class PreserveArtifactsTest(ToolkitTestCase):
         result = self.run_preserve('--image', 'real:tag', '--volume', 'missing-vol',
                                    '--output', str(out))
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn('volume not found: missing-vol', result.stderr)
+        self.assertIn('volume inspect failed for missing-vol', result.stderr)
+        self.assertIn('no such volume', result.stderr)
         self.assertEqual(len(list(out.glob('*.tar'))), 1)
         self.assert_no_destructive_docker()
 
@@ -322,7 +324,8 @@ class ImageDeltaTest(ToolkitTestCase):
         out = self.directory / 'delta'
         result = self.run_script(SCRIPTS[1], 'missing:tag', 'base:test', str(out))
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn('Working image not found', result.stderr)
+        self.assertIn('Working image inspect failed for missing:tag', result.stderr)
+        self.assertIn('No such image', result.stderr)
         self.assertNotIn('export', [call[0] for call in self.shim_calls()])
 
 

@@ -51,11 +51,13 @@ mkdir -p "$output"
 output=$(cd "$output" && pwd)
 
 if ! working_id=$(docker image inspect -f '{{.Id}}' "$working_tag" 2>/dev/null); then
-    echo "Working image not found: $working_tag" >&2
+    detail=$(docker image inspect -f '{{.Id}}' "$working_tag" 2>&1 >/dev/null | head -1) || true
+    echo "Working image inspect failed for $working_tag${detail:+: $detail}" >&2
     exit 1
 fi
 if ! baseline_id=$(docker image inspect -f '{{.Id}}' "$baseline_tag" 2>/dev/null); then
-    echo "Baseline image not found: $baseline_tag" >&2
+    detail=$(docker image inspect -f '{{.Id}}' "$baseline_tag" 2>&1 >/dev/null | head -1) || true
+    echo "Baseline image inspect failed for $baseline_tag${detail:+: $detail}" >&2
     exit 1
 fi
 docker image history --no-trunc "$working_tag" > "$output/working-history.txt"

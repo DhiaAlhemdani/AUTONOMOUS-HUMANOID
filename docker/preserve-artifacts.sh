@@ -112,7 +112,10 @@ saved_id_tags=()
 
 for tag in "${images[@]}"; do
     if ! id=$(docker image inspect -f '{{.Id}}' "$tag" 2>/dev/null); then
-        fail "image not found: $tag"
+        # Re-run without hiding stderr so the failure shows Docker's real
+        # reason (no such image, wrong context, unreachable daemon, ...).
+        detail=$(docker image inspect -f '{{.Id}}' "$tag" 2>&1 >/dev/null | head -1) || true
+        fail "image inspect failed for $tag${detail:+: $detail}"
         continue
     fi
     if [[ -z "$helper_image" ]]; then
@@ -168,7 +171,9 @@ if [[ -z "$helper_image" ]]; then
 else
     for volume in "${volumes[@]}"; do
         if ! docker volume inspect "$volume" > "$output/$volume.inspect.json" 2>/dev/null; then
-            fail "volume not found: $volume"
+            detail=$(docker volume inspect "$volume" 2>&1 >/dev/null | head -1) || true
+            rm -f "$output/$volume.inspect.json"
+            fail "volume inspect failed for $volume${detail:+: $detail}"
             continue
         fi
         record volume_inspect "$volume -> $volume.inspect.json"
