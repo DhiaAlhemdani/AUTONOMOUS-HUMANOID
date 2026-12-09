@@ -138,7 +138,7 @@ for tag in "${images[@]}"; do
 
     if [[ "$space_check" == true ]]; then
         size=$(docker image inspect -f '{{.Size}}' "$tag")
-        free_bytes=$(df -Pk "$output" | awk 'NR==2 {printf "%.0f", $4 * 1024}')
+        free_bytes=$(LC_ALL=C df -Pk "$output" | LC_ALL=C awk 'NR==2 {printf "%.0f", $4 * 1024}')
         free_bytes=${free_bytes:-0}
         if ((free_bytes < size + 1073741824)); then
             fail "insufficient space in $output for $tag (need about $(( (size + 1073741824) / 1073741824 )) GiB free plus the volume backup)"

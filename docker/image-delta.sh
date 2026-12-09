@@ -94,7 +94,7 @@ trap cleanup EXIT
 
 working_size=$(docker image inspect -f '{{.Size}}' "$working_tag")
 baseline_size=$(docker image inspect -f '{{.Size}}' "$baseline_tag")
-free_bytes=$(df -Pk "$tmp" | awk 'NR==2 {printf "%.0f", $4 * 1024}')
+free_bytes=$(LC_ALL=C df -Pk "$tmp" | LC_ALL=C awk 'NR==2 {printf "%.0f", $4 * 1024}')
 free_bytes=${free_bytes:-0}
 if ((free_bytes < working_size + baseline_size + 2147483648)); then
     echo "Insufficient space in $tmp: need about $(( (working_size + baseline_size + 2147483648) / 1073741824 )) GiB" >&2
@@ -118,7 +118,9 @@ export_image "$baseline_tag" "$tmp/baseline"
 work="$tmp/working"
 base="$tmp/baseline"
 diff_file="$output/files.diff"
-diff -rq "$base" "$work" > "$diff_file" 2>&1 || true
+# Parse diff's English "Only in"/"Files ... differ" lines regardless of the
+# host locale.
+LC_ALL=C diff -rq "$base" "$work" > "$diff_file" 2>&1 || true
 
 added=() modified=() removed=() unparsed=()
 while IFS= read -r line || [[ -n "$line" ]]; do
