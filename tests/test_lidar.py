@@ -9,6 +9,7 @@ import mujoco
 import numpy as np
 
 from g1_sim.lidar import MultiLidar
+from g1_sim.scene import MAPPING_BOXES
 from g1_sim.simulation import G1Simulation
 
 MODEL_PATH = os.environ.get('G1_MODEL_PATH', '/opt/humanoid/models/unitree_g1/scene.xml')
@@ -43,15 +44,18 @@ class MultiLidarTest(unittest.TestCase):
     def test_nearest_return_does_not_see_through_box(self):
         site = self.lidar.ids['left']
         origin = self.sim.data.site_xpos[site].copy()
-        behind_box = np.array([3.9, 0.65, 0.5])
-        direction = behind_box - origin
+        # Aim through the centre of mapping_box_left from the current scene so
+        # the nearest return is the box itself, never the wall behind it.
+        box = next(b for b in MAPPING_BOXES if b[0] == 'mapping_box_left')
+        through_box = np.array(box[1])
+        direction = through_box - origin
         direction /= np.linalg.norm(direction)
         geom = np.zeros(1, np.int32)
         distance = mujoco.mj_ray(self.sim.model, self.sim.data, origin, direction,
                                  self.lidar.geom_group, 1, -1, geom)
         self.assertGreater(distance, 0)
         self.assertEqual(self.sim.model.geom(int(geom[0])).name, 'mapping_box_left')
-        self.assertLess(distance, np.linalg.norm(behind_box - origin))
+        self.assertLess(distance, np.linalg.norm(through_box - origin))
 
     def test_wall_coverage_is_union_of_actual_returns(self):
         result = self.lidar.sample()
@@ -63,7 +67,10 @@ class MultiLidarTest(unittest.TestCase):
         self.assertGreater(right, 0)
         self.assertGreater(union, max(left, right))
         self.assertLessEqual(union, left + right)
-        self.assertEqual(report['wall_total_cells'], 1200)
+        wall = next(b for b in MAPPING_BOXES if b[0] == 'mapping_wall')
+        ny = round(2 * wall[2][1] / self.lidar.WALL_CELL)
+        nz = round(2 * wall[2][2] / self.lidar.WALL_CELL)
+        self.assertEqual(report['wall_total_cells'], ny * nz)
         previous = report['accumulated_wall_cells']['union']
         self.sim.step(5000)
         self.assertGreaterEqual(self.lidar.sample()['coverage']['accumulated_wall_cells']['union'], previous)

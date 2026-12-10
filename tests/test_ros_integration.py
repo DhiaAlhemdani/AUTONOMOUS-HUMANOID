@@ -626,7 +626,7 @@ class RosIntegrationTest(unittest.TestCase):
             self.assertEqual(received[-1].header.stamp, imu.header.stamp)
             self.assertAlmostEqual(received[-1].angular_velocity.x, .42)
             self.assertAlmostEqual(received[-1].linear_acceleration.z, 9.81)
-            self.assertEqual(received[-1].orientation_covariance, imu.orientation_covariance)
+            np.testing.assert_array_equal(received[-1].orientation_covariance, imu.orientation_covariance)
             self.assertAlmostEqual(gate.gate.status()['first_forwarded_stamp_s'], 1.01)
         finally:
             executor.shutdown()
