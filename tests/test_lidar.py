@@ -1,6 +1,8 @@
 """Real MuJoCo raycasting tests for the idealized LiDAR simulation."""
 
 import os
+
+os.environ.setdefault('G1_MARS_SCENE', '0')  # non-Mars test modes; see tests/__init__.py
 import unittest
 
 import mujoco

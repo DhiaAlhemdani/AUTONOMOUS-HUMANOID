@@ -1,6 +1,8 @@
 """Exercise the ROS 2 topic interface and command callback in one executor."""
 
 import os
+
+os.environ.setdefault('G1_MARS_SCENE', '0')  # non-Mars test modes; see tests/__init__.py
 import time
 from contextlib import nullcontext
 from unittest.mock import MagicMock, patch

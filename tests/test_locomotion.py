@@ -2,6 +2,8 @@
 import hashlib
 import importlib.util
 import os
+
+os.environ.setdefault('G1_MARS_SCENE', '0')  # non-Mars test modes; see tests/__init__.py
 import tempfile
 from pathlib import Path
 import unittest

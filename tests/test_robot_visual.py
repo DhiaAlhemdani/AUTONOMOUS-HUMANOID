@@ -1,6 +1,8 @@
 """Verify the marker meshes use the pinned MuJoCo model's actual poses."""
 
 import os
+
+os.environ.setdefault('G1_MARS_SCENE', '0')  # non-Mars test modes; see tests/__init__.py
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 import unittest

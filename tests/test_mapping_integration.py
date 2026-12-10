@@ -1,6 +1,8 @@
 """Slow end-to-end smoke test: RTAB-Map must process a simulated RGB-D frame."""
 
 import os
+
+os.environ.setdefault('G1_MARS_SCENE', '0')  # non-Mars test modes; see tests/__init__.py
 import signal
 import subprocess
 import tempfile
@@ -94,11 +96,11 @@ class MappingIntegrationTest(unittest.TestCase):
                 graph_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                                        reliability=ReliabilityPolicy.RELIABLE)
                 node.create_subscription(MapGraph, '/rtabmap/mapGraph', graphs.append, graph_qos)
-                node.create_subscription(OccupancyGrid, '/rtabmap/map', grids.append, graph_qos)
-                node.create_subscription(PointCloud2, '/rtabmap/cloud_map', clouds.append, graph_qos)
-                node.create_subscription(MarkerArray, '/g1/visual_markers', markers.append, graph_qos)
-                node.create_subscription(PointCloud2, '/g1/lidar/combined', scans.append, 10)
-                node.create_subscription(String, '/g1/lidar/wall_coverage', coverage.append, graph_qos)
+                node.create_subscription(OccupancyGrid, '/rtabmap/map', lambda m: grids.append(m), graph_qos)
+                node.create_subscription(PointCloud2, '/rtabmap/cloud_map', lambda m: clouds.append(m), graph_qos)
+                node.create_subscription(MarkerArray, '/g1/visual_markers', lambda m: markers.append(m), graph_qos)
+                node.create_subscription(PointCloud2, '/g1/lidar/combined', lambda m: scans.append(m), 10)
+                node.create_subscription(String, '/g1/lidar/wall_coverage', lambda m: coverage.append(m), graph_qos)
                 try:
                     deadline = time.monotonic() + 150
                     while time.monotonic() < deadline and process.poll() is None:
@@ -181,8 +183,8 @@ class MappingIntegrationTest(unittest.TestCase):
                 from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
                 import json
                 gate_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
-                node.create_subscription(String, '/g1/ablation/delayed_attitude/gate_status', gate_status.append, gate_qos)
-                node.create_subscription(String, '/g1/fusion/startup_status', startup_status.append, gate_qos)
+                node.create_subscription(String, '/g1/ablation/delayed_attitude/gate_status', lambda m: gate_status.append(m), gate_qos)
+                node.create_subscription(String, '/g1/fusion/startup_status', lambda m: startup_status.append(m), gate_qos)
                 for cls, topic, key in [(Imu, '/g1/fusion/imu', 'imu'),
                     (PointCloud2, '/g1/fusion/geometry', 'geometry'),
                     (Odometry, '/g1/fusion/icp_odom', 'icp'),
@@ -190,7 +192,7 @@ class MappingIntegrationTest(unittest.TestCase):
                     (Odometry, '/g1/ablation/delayed_attitude/odometry', 'delayed'),
                     (Info, '/rtabmap/info', 'map'),
                     (PoseStamped, '/g1/ground_truth/base_pose', 'truth')]:
-                    node.create_subscription(cls, topic, data[key].append, 10)
+                    node.create_subscription(cls, topic, lambda m, _k=key: data[_k].append(m), 10)
                 try:
                     deadline = time.monotonic() + 300
                     while time.monotonic() < deadline and process.poll() is None:
