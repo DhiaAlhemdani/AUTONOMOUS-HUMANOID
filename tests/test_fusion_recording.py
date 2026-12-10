@@ -46,7 +46,9 @@ class FusionRecordingTest(unittest.TestCase):
                        [x for x in events() if x[0] != 'tf']]:
             with self.assertRaises(ValueError):
                 summarize(broken)
-        broken = [x for x in events() if not (x[0] == 'imu' and x[1] == 100_000_000)]
+        # A single dropped 100 Hz sample (20 ms gap) is tolerated; three
+        # consecutive (40 ms) still fail the 30 ms coverage rule.
+        broken = [x for x in events() if not (x[0] == 'imu' and x[1] in (100_000_000, 110_000_000, 120_000_000))]
         with self.assertRaisesRegex(ValueError, 'imu'):
             validate_coverage(summarize(broken), 2.0)
         broken = [x for x in events() if not (x[0] == 'imu' and x[1] < 100_000_000)]
