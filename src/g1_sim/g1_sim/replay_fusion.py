@@ -37,13 +37,36 @@ def main():
 
     import rclpy
     from rclpy.node import Node
-    from rclpy.serialization import deserialize_message, serialize_message
+    from rclpy.serialization import deserialize_message
     from rclpy.qos import qos_check_compatible, QoSCompatibility
     from geometry_msgs.msg import PoseStamped
     from nav_msgs.msg import Odometry
     from rosgraph_msgs.msg import Clock
     from sensor_msgs.msg import Imu
     from tf2_msgs.msg import TFMessage
+
+    def _content_digest(msg):
+        """Canonical field-value digest of a message.
+
+        Raw CDR bytes vary (rmw leaves struct padding uninitialized) and
+        message reprs vary with object identities and container types, so
+        transport audits hash JSON-normalised field values instead.
+        """
+        from rosidl_runtime_py import message_to_ordereddict
+
+        def jsonify(value):
+            if isinstance(value, dict):
+                return {key: jsonify(item) for key, item in value.items()}
+            if isinstance(value, (list, tuple)):
+                return [jsonify(item) for item in value]
+            if hasattr(value, 'tolist'):
+                return jsonify(value.tolist())
+            if isinstance(value, (str, int, float, bool)) or value is None:
+                return value
+            return str(value)
+
+        return json.dumps(jsonify(message_to_ordereddict(msg)),
+                          sort_keys=True, separators=(',', ':')).encode('utf-8')
 
     rclpy.init(args=[])
     node = Node('g1_fusion_replay')
@@ -62,7 +85,7 @@ def main():
             sent[topic], observed[topic] = StreamAudit(), StreamAudit()
             def witness(msg, topic=topic):
                 t = int(msg.header.stamp.sec) * 1_000_000_000 + int(msg.header.stamp.nanosec)
-                observed[topic].add(t, bytes(serialize_message(msg)))
+                observed[topic].add(t, _content_digest(msg))
             node.create_subscription(msgtype, topic, witness, 1000)
         def odom(msg, mode=mode):
             if msg.header.frame_id != 'odom' or msg.child_frame_id != 'g1_tracking_link':
@@ -112,9 +135,8 @@ def main():
         return missing
 
     def send(topic, msg):
-        raw = bytes(serialize_message(msg))
         ns = int(msg.header.stamp.sec) * 1_000_000_000 + int(msg.header.stamp.nanosec)
-        sent[topic].add(ns, raw)
+        sent[topic].add(ns, _content_digest(msg))
         pubs[topic].publish(msg)
 
     gate = AttitudeGate(1.0)

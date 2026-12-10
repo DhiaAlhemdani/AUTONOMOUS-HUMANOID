@@ -47,7 +47,7 @@ class AblationLaunchLogicTest(unittest.TestCase):
                         'sensor_fusion': 'true', 'evaluate_fusion': 'true',
                         'fusion_ablation': 'true', 'fixture_profile': 'straight',
                         'imu_noise_profile': 'none', 'imu_noise_seed': '17', 'database_path': '',
-                        'fusion_recording_path': '', 'fusion_odometry': 'fused', 'slam_mode': 'off',
+                        'fusion_recording_path': '', 'fusion_recording_duration': '27.0', 'fusion_odometry': 'fused', 'slam_mode': 'off',
                         'kiss_registration_diagnostics': 'false', 'kiss_record_scans': 'false', 'rgbd': 'auto',
                         'slam_directory': '', 'localization_map': '', 'slam_start': 'origin', 'evaluate_slam': 'false',
                         'rviz_software': 'false'}

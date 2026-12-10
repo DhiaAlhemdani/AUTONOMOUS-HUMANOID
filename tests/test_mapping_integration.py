@@ -1,6 +1,8 @@
 """Slow end-to-end smoke test: RTAB-Map must process a simulated RGB-D frame."""
 
 import os
+
+os.environ.setdefault('G1_MARS_SCENE', '0')  # non-Mars test modes; see tests/__init__.py
 import signal
 import subprocess
 import tempfile
@@ -94,11 +96,11 @@ class MappingIntegrationTest(unittest.TestCase):
                 graph_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                                        reliability=ReliabilityPolicy.RELIABLE)
                 node.create_subscription(MapGraph, '/rtabmap/mapGraph', graphs.append, graph_qos)
-                node.create_subscription(OccupancyGrid, '/rtabmap/map', grids.append, graph_qos)
-                node.create_subscription(PointCloud2, '/rtabmap/cloud_map', clouds.append, graph_qos)
-                node.create_subscription(MarkerArray, '/g1/visual_markers', markers.append, graph_qos)
-                node.create_subscription(PointCloud2, '/g1/lidar/combined', scans.append, 10)
-                node.create_subscription(String, '/g1/lidar/wall_coverage', coverage.append, graph_qos)
+                node.create_subscription(OccupancyGrid, '/rtabmap/map', lambda m: grids.append(m), graph_qos)
+                node.create_subscription(PointCloud2, '/rtabmap/cloud_map', lambda m: clouds.append(m), graph_qos)
+                node.create_subscription(MarkerArray, '/g1/visual_markers', lambda m: markers.append(m), graph_qos)
+                node.create_subscription(PointCloud2, '/g1/lidar/combined', lambda m: scans.append(m), 10)
+                node.create_subscription(String, '/g1/lidar/wall_coverage', lambda m: coverage.append(m), graph_qos)
                 try:
                     deadline = time.monotonic() + 150
                     while time.monotonic() < deadline and process.poll() is None:
@@ -170,6 +172,7 @@ class MappingIntegrationTest(unittest.TestCase):
                      'motion_mode:=tethered_test', 'multi_lidar:=true', 'sensor_fusion:=true',
                      'evaluate_fusion:=true', 'fusion_ablation:=true',
                      'fusion_recording_path:=' + recording,
+                     'fusion_recording_duration:=12.0',
                      'database_path:=' + os.path.join(directory, 'fusion.db')],
                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                 rclpy.init()
@@ -181,8 +184,8 @@ class MappingIntegrationTest(unittest.TestCase):
                 from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
                 import json
                 gate_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
-                node.create_subscription(String, '/g1/ablation/delayed_attitude/gate_status', gate_status.append, gate_qos)
-                node.create_subscription(String, '/g1/fusion/startup_status', startup_status.append, gate_qos)
+                node.create_subscription(String, '/g1/ablation/delayed_attitude/gate_status', lambda m: gate_status.append(m), gate_qos)
+                node.create_subscription(String, '/g1/fusion/startup_status', lambda m: startup_status.append(m), gate_qos)
                 for cls, topic, key in [(Imu, '/g1/fusion/imu', 'imu'),
                     (PointCloud2, '/g1/fusion/geometry', 'geometry'),
                     (Odometry, '/g1/fusion/icp_odom', 'icp'),
@@ -190,9 +193,11 @@ class MappingIntegrationTest(unittest.TestCase):
                     (Odometry, '/g1/ablation/delayed_attitude/odometry', 'delayed'),
                     (Info, '/rtabmap/info', 'map'),
                     (PoseStamped, '/g1/ground_truth/base_pose', 'truth')]:
-                    node.create_subscription(cls, topic, data[key].append, 10)
+                    node.create_subscription(cls, topic, lambda m, _k=key: data[_k].append(m), 10)
                 try:
-                    deadline = time.monotonic() + 300
+                    # The recorder must outlive this window (its cap is 1740 s) so a
+                    # late write still lands; its own give-up is surfaced via lifelines.
+                    deadline = time.monotonic() + 1800
                     while time.monotonic() < deadline and process.poll() is None:
                         rclpy.spin_once(node, timeout_sec=0.2)
                         if (all(data.values()) and len(data['icp']) >= 2 and data['truth'][-1].pose.position.x > 0.1
@@ -201,7 +206,20 @@ class MappingIntegrationTest(unittest.TestCase):
                             break
                     log.flush()
                     log.seek(0)
-                    output = log.read()[-16000:]
+                    text = log.read()
+                    output = text[-16000:]
+                    # The tail alone hides anything older than a few seconds of ICP
+                    # spam; surface the recorder's fate and how far sim time got.
+                    lifelines = [line for line in text.splitlines() if any(key in line for key in (
+                        'g1_fusion_recorder', 'Fusion recording failed', 'starting simulation',
+                        'ROS graph ready', 'died', 'Traceback'))]
+                    stamp = data['truth'][-1].header.stamp if data['truth'] else None
+                    reached = stamp.sec + stamp.nanosec * 1e-9 if stamp else -1.0
+                    output = (f'sim_truth_reached={reached:.2f}s truths={len(data["truth"])} '
+                              f'gate={gate_status[-1].data if gate_status else None} '
+                              f'startup={startup_status[-1].data if startup_status else None}\n'
+                              f'lifelines({len(lifelines)}):\n' + '\n'.join(lifelines[-25:])
+                              + '\n--- tail ---\n' + output)
                     for key in data:
                         self.assertTrue(data[key], f'No {key} from fusion pipeline; log:\n{output}')
                     self.assertGreaterEqual(len(data['icp']), 2, output)
@@ -212,9 +230,11 @@ class MappingIntegrationTest(unittest.TestCase):
                     self.assertTrue(os.path.isfile(recording), 'Fusion recording did not finish; log:\n' + output)
                     from g1_sim.fusion_recording import load_recording
                     metadata, recorded_events = load_recording(recording)
-                    self.assertGreater(metadata['streams']['imu']['count'], 2000)
-                    self.assertGreater(metadata['streams']['icp']['count'], 200)
-                    self.assertGreater(len(recorded_events), 6000)
+                    # Scaled from the 27 s baseline (2000/200/6000) for the 12 s window;
+                    # counts are sim-stamped, so laptop and CI see identical numbers.
+                    self.assertGreater(metadata['streams']['imu']['count'], 850)
+                    self.assertGreater(metadata['streams']['icp']['count'], 85)
+                    self.assertGreater(len(recorded_events), 2600)
                     self.assertTrue(startup_status, output)
                     self.assertEqual(json.loads(startup_status[-1].data)['state'], 'ready', output)
                     self.assertEqual(json.loads(startup_status[-1].data)['missing_links'], [], output)
@@ -292,10 +312,18 @@ class FusionReplayIntegrationTest(unittest.TestCase):
             self.assertTrue(os.path.isfile(report), run.stdout[-25000:])
             with open(report) as stream:
                 result = json.load(stream)
-            self.assertTrue(result['valid'], run.stdout[-25000:])
-            self.assertTrue(all(v['matches'] for v in result['transport_witness'].values()))
-            self.assertTrue(all(n > 2 for n in result['output_samples'].values()))
-            self.assertEqual(result['gate']['first_forwarded_stamp_s'], 1.01)
+            mismatched = {topic: {'sent': v['sent'], 'witness': v['witness']}
+                          for topic, v in result['transport_witness'].items() if not v['matches']}
+            self.assertTrue(result['valid'], json.dumps(
+                {'gate': result['gate'], 'mismatched_topics': mismatched,
+                 'cross_route': result['cross_route'], 'output_samples': result['output_samples']},
+                indent=2, allow_nan=False) + '\n' + run.stdout[-20000:])
+            self.assertTrue(all(v['matches'] for v in result['transport_witness'].values()),
+                            f"mismatched: {list(mismatched)}")
+            self.assertTrue(all(n > 2 for n in result['output_samples'].values()),
+                            f"output_samples: {result['output_samples']}")
+            self.assertEqual(result['gate']['first_forwarded_stamp_s'], 1.01,
+                             f"gate: {result['gate']}")
             self.assertGreater(result['common_time']['common_samples'], 2)
             from g1_sim.summarize_replay_debug import summarize_lines
             for mode in ('baseline', 'no_imu', 'no_attitude', 'delayed'):

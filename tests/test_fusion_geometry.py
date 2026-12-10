@@ -1,6 +1,8 @@
 """Geometry and physical-IMU checks without ROS or a display."""
 import math
 import os
+
+os.environ.setdefault('G1_MARS_SCENE', '0')  # non-Mars test modes; see tests/__init__.py
 import unittest
 
 import numpy as np
@@ -77,8 +79,14 @@ class FixtureProfileTest(unittest.TestCase):
         np.testing.assert_allclose(sim.data.mocap_pos[sim.fixture_id], start, atol=1e-6)
         self.assertLess(np.linalg.norm(sim.data.body('pelvis').xpos[:2] - start[:2]), .10)
         self.assertTrue(np.isfinite(sim.data.qpos).all())
-        tile = sim.model.geom('slam_tile_0_0')
-        self.assertEqual(int(tile.contype[0]), 0)
+        from g1_sim.scene import SLAM_WALL_TILES
+        if SLAM_WALL_TILES:
+            tile = sim.model.geom('slam_tile_0_0')
+            self.assertEqual(int(tile.contype[0]), 0)
+        else:
+            # The current scene defines no SLAM wall tiles; landmarks stay opt-in.
+            with self.assertRaises(KeyError):
+                sim.model.geom('slam_tile_0_0')
         with self.assertRaisesRegex(ValueError, 'sensor scene'):
             G1Simulation(MODEL_PATH, slam_landmarks=True)
 

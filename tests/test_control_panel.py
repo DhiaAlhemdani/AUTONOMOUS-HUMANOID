@@ -77,8 +77,9 @@ class PanelInteractionTest(unittest.TestCase):
         self.modules.stop()
 
     def test_default_commands_are_conservative_but_user_adjustable(self):
-        self.assertEqual(self.module.DEFAULT_SPEED, 0.4)
-        self.assertEqual(self.module.DEFAULT_YAW, 0.2)
+        # Mars tuning from the working image: slower conservative defaults.
+        self.assertEqual(self.module.DEFAULT_SPEED, 0.15)
+        self.assertEqual(self.module.DEFAULT_YAW, 0.15)
         self.panel.state.press('left', True)
         self.assertEqual(self.panel.state.command(1., 1., True), (1., 0., 1.))
 

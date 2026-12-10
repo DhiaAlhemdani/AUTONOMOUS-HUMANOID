@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import mujoco
 import numpy as np
@@ -26,6 +27,8 @@ def load_probe():
 
 class FeatureFixtureContractTest(unittest.TestCase):
     def test_shapes_are_named_static_and_outside_start_area(self):
+        if not FEATURE_RICH_BOXES:
+            self.skipTest('FEATURE_RICH_BOXES is empty; fixtures are off in the Mars scene')
         self.assertEqual(len(FEATURE_RICH_BOXES), 6)
         names = [item[0] for item in FEATURE_RICH_BOXES]
         self.assertEqual(len(names), len(set(names)))
@@ -43,6 +46,14 @@ class FeatureFixtureContractTest(unittest.TestCase):
                 G1Simulation(MODEL, with_sensors=sensors, with_lidar=lidar, feature_rich_fixture=True)
         with self.assertRaises(ValueError):
             G1Simulation(MODEL, with_sensors=True, with_lidar=True, feature_rich_fixture='false')
+
+    def test_mars_scene_rejects_the_feature_fixture_flag(self):
+        # The Mars probe guard must keep rejecting the fixture overlay while
+        # G1_MARS_SCENE=1 (its default outside this suite).
+        with patch.dict(os.environ, {'G1_MARS_SCENE': '1'}):
+            with self.assertRaisesRegex(ValueError, 'Mars probe requires'):
+                G1Simulation(MODEL, with_sensors=True, with_lidar=True,
+                             feature_rich_fixture=True)
 
     def test_overlay_inherits_existing_gpu_image(self):
         text = (ROOT / 'docker/Dockerfile.glim-fixture').read_text()
@@ -79,7 +90,17 @@ class FeatureFixtureContractTest(unittest.TestCase):
 
 @unittest.skipUnless(Path(MODEL).is_file(), 'Requires pinned Menagerie scene')
 class NativeFeatureFixtureTest(unittest.TestCase):
+    def setUp(self):
+        # The fixture overlay predates the Mars probe guard, which rejects
+        # feature_rich_fixture while G1_MARS_SCENE=1; the overlay's own
+        # runs (docker/Dockerfile.glim-fixture) disable the Mars scene.
+        env = patch.dict(os.environ, {'G1_MARS_SCENE': '0'})
+        env.start()
+        self.addCleanup(env.stop)
+
     def test_default_off_and_enabled_static_collidable_geoms(self):
+        if not FEATURE_RICH_BOXES:
+            self.skipTest('FEATURE_RICH_BOXES is empty; fixtures are off in the Mars scene')
         plain = G1Simulation(MODEL, with_sensors=True, with_lidar=True, slam_landmarks=True)
         rich = G1Simulation(MODEL, with_sensors=True, with_lidar=True, slam_landmarks=True,
                             feature_rich_fixture=True)
@@ -98,6 +119,8 @@ class NativeFeatureFixtureTest(unittest.TestCase):
 
     @unittest.skipUnless(SCIPY_AVAILABLE, 'SciPy is needed for the optional offline probe')
     def test_raycast_improves_weak_y_proxy_at_a_controlled_pose(self):
+        if not FEATURE_RICH_BOXES:
+            self.skipTest('FEATURE_RICH_BOXES is empty; fixtures are off in the Mars scene')
         probe = load_probe()
         baseline, rich = probe.create_sim(MODEL, False), probe.create_sim(MODEL, True)
         position = np.array([6.7, 0.8, 0.98]); quat = np.array([0., 0., 0., 1.])
