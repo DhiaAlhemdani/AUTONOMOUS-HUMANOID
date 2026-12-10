@@ -195,9 +195,8 @@ class MappingIntegrationTest(unittest.TestCase):
                     (PoseStamped, '/g1/ground_truth/base_pose', 'truth')]:
                     node.create_subscription(cls, topic, lambda m, _k=key: data[_k].append(m), 10)
                 try:
-                    # The recorder needs 27 SIM seconds; shared CI runners run the
-                    # pipeline at roughly a third of laptop speed. Wait longer than the
-                    # recorder's own 1500 s timeout so a late write still lands.
+                    # The recorder must outlive this window (its cap is 1740 s) so a
+                    # late write still lands; its own give-up is surfaced via lifelines.
                     deadline = time.monotonic() + 1800
                     while time.monotonic() < deadline and process.poll() is None:
                         rclpy.spin_once(node, timeout_sec=0.2)
@@ -207,7 +206,20 @@ class MappingIntegrationTest(unittest.TestCase):
                             break
                     log.flush()
                     log.seek(0)
-                    output = log.read()[-16000:]
+                    text = log.read()
+                    output = text[-16000:]
+                    # The tail alone hides anything older than a few seconds of ICP
+                    # spam; surface the recorder's fate and how far sim time got.
+                    lifelines = [line for line in text.splitlines() if any(key in line for key in (
+                        'g1_fusion_recorder', 'Fusion recording failed', 'starting simulation',
+                        'ROS graph ready', 'died', 'Traceback'))]
+                    stamp = data['truth'][-1].header.stamp if data['truth'] else None
+                    reached = stamp.sec + stamp.nanosec * 1e-9 if stamp else -1.0
+                    output = (f'sim_truth_reached={reached:.2f}s truths={len(data["truth"])} '
+                              f'gate={gate_status[-1].data if gate_status else None} '
+                              f'startup={startup_status[-1].data if startup_status else None}\n'
+                              f'lifelines({len(lifelines)}):\n' + '\n'.join(lifelines[-25:])
+                              + '\n--- tail ---\n' + output)
                     for key in data:
                         self.assertTrue(data[key], f'No {key} from fusion pipeline; log:\n{output}')
                     self.assertGreaterEqual(len(data['icp']), 2, output)

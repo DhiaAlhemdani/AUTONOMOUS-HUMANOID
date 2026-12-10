@@ -17,7 +17,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', required=True, help='New SQLite recording path; existing files are never overwritten')
     parser.add_argument('--duration', type=float, default=27.0)
-    parser.add_argument('--timeout', type=float, default=1500.0)
+    parser.add_argument('--timeout', type=float, default=1740.0)
     args = parser.parse_args()
     if not 1 < args.duration <= 60 or not 0 < args.timeout <= 3600:
         parser.error('duration must be >1 and <=60 seconds, timeout >0 and <=3600 seconds')
