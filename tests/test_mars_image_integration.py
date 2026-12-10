@@ -1,10 +1,10 @@
 """Build and launch glue for the Mars working-image payload.
 
-Dockerfile and source-contract assertions run everywhere: the CI image copies
-the Dockerfile and ``src/`` into ``/workspace``. Launcher, patch, and asset
-assertions skip when their inputs are absent, because the CI image ships
-neither ``docker/run-glim-mars.sh`` nor ``models/`` (the image carries the
-assets under ``/opt/humanoid`` instead).
+Dockerfile, source-contract, launcher, and patch assertions run everywhere:
+the CI image copies the Dockerfile, ``src/``, and ``docker/`` into
+``/workspace``. Only the binary-asset check skips when ``models/`` is absent,
+because images carry the assets under ``/opt/humanoid`` instead of the
+checkout path.
 """
 
 import re

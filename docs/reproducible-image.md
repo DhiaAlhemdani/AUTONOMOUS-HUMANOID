@@ -317,8 +317,9 @@ a fake `docker` (16 tests), including the never-delete guarantees and
 `--context` pass-through; `tests/test_viewer_script.py` covers `--image`
 (31 tests); `tests/test_mars_image_integration.py` checks the payload's
 Dockerfile glue, asset-path contracts, the Warp patch, and
-`docker/run-glim-mars.sh` (20 tests, skipping launcher/asset assertions
-where those files are absent, e.g. inside the CI image). Run them with:
+`docker/run-glim-mars.sh` (20 tests; only the binary-asset check skips
+inside images, which carry the assets under `/opt/humanoid` instead of the
+checkout path). Run them with:
 
 ```sh
 python3 -m unittest tests.test_reproducibility_toolkit tests.test_viewer_script \

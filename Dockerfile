@@ -113,7 +113,9 @@ COPY wheelhouse/SHA256SUMS /workspace/wheelhouse/SHA256SUMS
 COPY gpu-wheelhouse/SHA256SUMS /workspace/gpu-wheelhouse/SHA256SUMS
 # Source configuration is included for offline regression tests.
 COPY Dockerfile docker-compose.yml /workspace/
-COPY docker/run-viewer.sh /workspace/docker/run-viewer.sh
+# Ship every helper script and patch next to the tests that exercise them;
+# the toolkit tests fail closed when their subject script is missing.
+COPY docker/ /workspace/docker/
 COPY tests /workspace/tests
 COPY docs /workspace/docs
 COPY localization/RTABMAP_LICENSE.txt /workspace/localization/RTABMAP_LICENSE.txt
