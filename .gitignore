@@ -22,6 +22,7 @@ __pycache__/
 
 /kiss-replay-*.log
 /kiss-replay-*.json
+/g1-viewer*.log
 
 # Image preservation/delta artifacts are host-side and large; never commit
 /image-preserve-*/
