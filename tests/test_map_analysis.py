@@ -7,6 +7,7 @@ import unittest
 import numpy as np
 
 from g1_sim.map_analysis import analyze, cloud_xyz, distance_to_box_surface, transform_points
+from g1_sim.scene import MAPPING_BOXES
 
 
 class MapAnalysisTest(unittest.TestCase):
@@ -16,14 +17,26 @@ class MapAnalysisTest(unittest.TestCase):
                                    [1, 0, 1, np.sqrt(2)])
 
     def test_exact_scene_and_missing_wall(self):
-        points = np.array([[3.9, 0.05, 0.05], [3.9, 0.15, 0.15],
-                           [1.7, 0.65, 0.5], [2.2, -0.75, 0.7], [0, 0, 0]])
+        # Place points against the current MAPPING_BOXES geometry: two on
+        # the mapping wall's front face, one on each mapping box's surface,
+        # one on the floor. Deriving the positions keeps the expectations
+        # valid when the scene geometry moves.
+        left = next(b for b in MAPPING_BOXES if b[0] == 'mapping_box_left')
+        right = next(b for b in MAPPING_BOXES if b[0] == 'mapping_box_right')
+        wall = next(b for b in MAPPING_BOXES if b[0] == 'mapping_wall')
+        front = wall[1][0] - wall[2][0]
+        points = np.array([[front, 0.05, 0.05], [front, 0.15, 0.15],
+                           [left[1][0] - left[2][0], left[1][1], left[1][2]],
+                           [right[1][0] + right[2][0], right[1][1], right[1][2]],
+                           [0, 0, 0]])
         report = analyze(points)
         self.assertEqual(report['point_count'], 5)
         self.assertAlmostEqual(report['median_m'], 0.0)
         self.assertEqual(report['within_tolerance_fraction'], 1.0)
         self.assertEqual(report['wall_hit_cells'], 2)
-        self.assertEqual(report['wall_total_cells'], 1200)
+        ny = int(np.ceil(2 * wall[2][1] / 0.1))
+        nz = int(np.ceil(2 * wall[2][2] / 0.1))
+        self.assertEqual(report['wall_total_cells'], ny * nz)
         self.assertEqual(report['nearest_counts']['mapping_box_left'], 1)
         self.assertEqual(report['nearest_counts']['mapping_box_right'], 1)
 
