@@ -46,12 +46,27 @@ def main():
     from tf2_msgs.msg import TFMessage
 
     def _content_digest(msg):
-        """Canonical field-level digest.
+        """Canonical field-value digest of a message.
 
-        Raw CDR bytes are not stable across serialize calls (rmw leaves struct
-        padding uninitialized), so transport audits hash the message fields.
+        Raw CDR bytes vary (rmw leaves struct padding uninitialized) and
+        message reprs vary with object identities and container types, so
+        transport audits hash JSON-normalised field values instead.
         """
-        return str(msg).encode('utf-8')
+        from rosidl_runtime_py import message_to_ordereddict
+
+        def jsonify(value):
+            if isinstance(value, dict):
+                return {key: jsonify(item) for key, item in value.items()}
+            if isinstance(value, (list, tuple)):
+                return [jsonify(item) for item in value]
+            if hasattr(value, 'tolist'):
+                return jsonify(value.tolist())
+            if isinstance(value, (str, int, float, bool)) or value is None:
+                return value
+            return str(value)
+
+        return json.dumps(jsonify(message_to_ordereddict(msg)),
+                          sort_keys=True, separators=(',', ':')).encode('utf-8')
 
     rclpy.init(args=[])
     node = Node('g1_fusion_replay')
