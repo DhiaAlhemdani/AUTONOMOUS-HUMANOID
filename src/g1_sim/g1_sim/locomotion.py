@@ -146,3 +146,14 @@ class VelocityPolicy:
                                + failure_context())
         self.previous_action = action[0].copy()
         data.ctrl[self.act] = DEFAULT + .25 * self.previous_action
+
+
+# Experimental image-local policy selector.
+# The original controller remains available as UnitreeVelocityPolicy.
+import os as _g1_policy_os
+UnitreeVelocityPolicy = VelocityPolicy
+_g1_policy_name = _g1_policy_os.environ.get("G1_LOCOMOTION_POLICY", "holosoma")
+if _g1_policy_name == "holosoma":
+    from .holosoma_policy import HolosomaVelocityPolicy as VelocityPolicy
+elif _g1_policy_name != "unitree":
+    raise ValueError("G1_LOCOMOTION_POLICY must be holosoma or unitree")

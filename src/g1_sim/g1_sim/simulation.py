@@ -1,6 +1,8 @@
 """MuJoCo model operations independent of ROS, for headless simulation and tests."""
 
 import math
+import os
+from .mars_scene import install_mars_scene
 from contextlib import nullcontext
 
 import mujoco
@@ -50,6 +52,14 @@ class G1Simulation:
             raise ValueError('Feature-rich fixture requires the sensor and multi-LiDAR scene')
         self.feature_rich_fixture = feature_rich_fixture
         self.motion_mode = motion_mode
+        self._mars_pad_top = None
+        mars_enabled = os.environ.get('G1_MARS_SCENE', '1')
+        if mars_enabled not in ('0', '1'):
+            raise ValueError('G1_MARS_SCENE must be 0 or 1')
+        if mars_enabled == '1' and (
+                not with_sensors or motion_mode != 'physics'
+                or slam_start != 'origin' or feature_rich_fixture):
+            raise ValueError('Mars probe requires sensors, physics mode, origin start, and fixture disabled')
         if with_sensors:
             # Modify the in-memory model only; the pinned upstream files are untouched.
             spec = mujoco.MjSpec.from_file(str(model_path))
@@ -82,6 +92,10 @@ class G1Simulation:
                 for name, pos, size, rgba in SLAM_WALL_TILES:
                     spec.worldbody.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_BOX,
                                             pos=pos, size=size, rgba=rgba, contype=0, conaffinity=0)
+            if mars_enabled == '1':
+                self._mars_pad_top = install_mars_scene(spec)
+            from .mars_foot_contact import configure_mars_foot_contacts
+            configure_mars_foot_contacts(spec)
             self.model = spec.compile()
         else:
             self.model = mujoco.MjModel.from_xml_path(str(model_path))
@@ -90,6 +104,11 @@ class G1Simulation:
         if key < 0:
             raise ValueError('The model must have a stand keyframe')
         mujoco.mj_resetDataKeyframe(self.model, self.data, key)
+        if self._mars_pad_top is not None:
+            base = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, 'floating_base_joint')
+            if base < 0 or self.model.jnt_type[base] != mujoco.mjtJoint.mjJNT_FREE:
+                raise ValueError('Mars probe requires a free floating_base_joint')
+            self.data.qpos[self.model.jnt_qposadr[base] + 2] += self._mars_pad_top
         if slam_start == 'offset':
             base = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, 'floating_base_joint')
             fixture = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, 'g1_test_fixture')

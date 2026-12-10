@@ -395,3 +395,28 @@ print(json.dumps(sys.argv[1:]))
                                             '--slam-directory', '/data/no-graph', '--cuda-graph').returncode, 0)
         self.assertNotEqual(self.run_viewer('--glim-backend', 'gpu').returncode, 0)
         self.assertNotEqual(self.run_viewer('--glim-slam', '--glim-backend', 'bad', '--slam-directory', '/data/x').returncode, 0)
+
+    def test_image_override_selects_the_variant_tag(self):
+        variant = 'autonomous-humanoid:glim-mars-holosoma-isolated-viewer-join-test'
+        result = self.run_viewer('--cpu', '--glim-slam', '--glim-backend', 'gpu',
+                                 '--viewer-max-fps', '20', '--image', variant,
+                                 '--slam-directory', '/data/variant-run')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = json.loads(result.stdout)
+        self.assertIn(variant, args)
+        self.assertNotIn('autonomous-humanoid:glim-gpu', args)
+        self.assertIn('viewer_max_fps:=20.0', args)
+        self.assertIn('physics_backend:=cpu', args)
+
+    def test_image_override_applies_to_the_default_mode(self):
+        result = self.run_viewer('--image', 'custom:tag')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = json.loads(result.stdout)
+        self.assertIn('custom:tag', args)
+        self.assertNotIn('autonomous-humanoid:sim', args)
+
+    def test_image_requires_a_clean_tag_value(self):
+        self.assertNotEqual(self.run_viewer('--image').returncode, 0)
+        self.assertNotEqual(self.run_viewer('--image', 'bad tag').returncode, 0)
+        self.assertNotEqual(self.run_viewer('--image', '--cpu').returncode, 0)
+        self.assertNotEqual(self.run_viewer('--image', '').returncode, 0)

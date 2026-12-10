@@ -1,0 +1,5 @@
+Experimental simulation-only Holosoma FastSAC G1 29-DOF policy
+Source: https://github.com/amazon-far/holosoma
+Model directory commit: 8c8ed46b8abaec7677576dcb2dbcd181430f821e
+Git blob: d75ef9a17801984c1c3576d469a58bea944286c5
+Adapter is experimental and has not been validated for real hardware.

@@ -1,0 +1,5 @@
+Experimental local MuJoCo-Warp heightfield indexing fix
+Source: /usr/local/lib/python3.12/dist-packages/mujoco/mjx/third_party/mujoco_warp/_src/collision_convex.py
+Original SHA-256: 4b30f988106688770dffd4f83b79f43571ca01beef9bd1aaa5a85855d9c9a3a6
+Patched SHA-256: 913afcfe893b9e78b780b0bf1ff5d2f3787023595cb04d02bd726f5659955655
+Uses geom1_dataid for hfield_nrow, hfield_ncol, and hfield_size.

@@ -1478,6 +1478,18 @@ image, apt packages, other Python dependencies, and the pinned G1 model. Servers
 that do not support Range requests will restart a download rather than resume it.
 If downloads keep failing, check your network connection or proxy configuration.
 
+## Reproducible working images and backups
+
+[`docs/reproducible-image.md`](docs/reproducible-image.md) describes how to
+preserve a locally modified image and the `g1-rtabmap` volume, extract the
+changes a working image contains relative to a repository build, and rebuild
+the pinned `sim` → `glim` → `glim-gpu` stack with
+`docker/build-glim-stack.sh`. The helpers (`docker/preserve-artifacts.sh`,
+`docker/image-delta.sh`) never delete images, volumes, or maps, and
+`docker/run-viewer.sh --image TAG` runs a variant tag without re-tagging
+anything. The configuration record of the tested Mars/GLIM image is in
+[`docs/mars-g1-glim-current-image.md`](docs/mars-g1-glim-current-image.md).
+
 ## GitHub Actions and GHCR
 
 [The workflow](.github/workflows/docker.yml) builds and tests the image on pull

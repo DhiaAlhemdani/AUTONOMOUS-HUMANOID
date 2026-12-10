@@ -7,6 +7,7 @@ set -euo pipefail
 mode=standalone
 map_viewer=false
 viewer_max_fps=
+image_override=
 control_panel=false
 host_ipc=false
 gpu=true
@@ -67,6 +68,12 @@ while (($#)); do
                 exit 1
             fi
             viewer_max_fps=$((10#$2)); shift ;;
+        --image)
+            if (($# < 2)) || [[ -z "${2:-}" || "${2}" == -* || "${2}" == *[[:space:]]* ]]; then
+                echo '--image requires a non-empty image tag without leading dashes or whitespace.' >&2
+                exit 1
+            fi
+            image_override="$2"; shift ;;
         --map-viewer) map_viewer=true ;;
         --control-panel) control_panel=true ;;
         --cuda-graph) cuda_graph=true ;;
@@ -105,7 +112,7 @@ while (($#)); do
             fi
             imu_noise_seed="$2"; noise_seed_set=true; shift ;;
         *)
-            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam|--walking-slam|--glim-slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--glim-backend cpu|gpu] [--glim-debug] [--glim-fixture-image] [--glim-feature-fixture] [--slam-start origin|offset] [--slam-evaluate] [--map-viewer] [--viewer-max-fps 0-240] [--control-panel] [--host-ipc] [--gpu|--cpu] [--cuda-graph] [--physics-profile] [--icp-smooth-guess] [--kiss-icp] [--kiss-registration-diagnostics] [--kiss-record-scans] [--icp-evaluate] [--icp-lidar-comparison] [--locomotion] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
+            echo 'Usage: docker/run-viewer.sh [--mapping|--mapping-sweep|--slam|--walking-slam|--glim-slam --slam-directory PATH] [--localize-map PATH] [--slam-odometry icp|fused] [--glim-backend cpu|gpu] [--glim-debug] [--glim-fixture-image] [--glim-feature-fixture] [--slam-start origin|offset] [--slam-evaluate] [--map-viewer] [--viewer-max-fps 0-240] [--image TAG] [--control-panel] [--host-ipc] [--gpu|--cpu] [--cuda-graph] [--physics-profile] [--icp-smooth-guess] [--kiss-icp] [--kiss-registration-diagnostics] [--kiss-record-scans] [--icp-evaluate] [--icp-lidar-comparison] [--locomotion] [--multi-lidar] [--sensor-fusion] [--evaluate-fusion] [--fusion-ablation] [--varied-motion] [--imu-noise] [--imu-seed N]' >&2
             exit 1 ;;
     esac
     shift
@@ -357,6 +364,9 @@ if [[ "$mode" == --glim-slam ]]; then
     if [[ "$glim_backend" == gpu ]]; then
         if [[ "$glim_fixture_image" == true ]]; then image=autonomous-humanoid:glim-fixture; else image=autonomous-humanoid:glim-gpu; fi
     else image=autonomous-humanoid:glim; fi
+fi
+if [[ -n "$image_override" ]]; then
+    image="$image_override"
 fi
 gpu_options=()
 render_software=1

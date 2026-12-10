@@ -8,6 +8,9 @@ import math
 import mujoco
 import numpy as np
 
+from .native_ray_batch import cast_rays
+from .parallel_ray_batch import ParallelRayCaster
+
 from .scene import MAPPING_BOXES
 
 
@@ -54,6 +57,9 @@ class MultiLidar:
         self.is_robot_geom = np.array([int(b) in robot_bodies for b in self.model.geom_bodyid])
         self.seen_wall_cells = {'left': set(), 'right': set()}
         self.scan_count = 0
+        self._ray_caster = ParallelRayCaster(
+            self.model, self.data, self.directions, self.geom_group, self.ids
+        )
 
     def sample(self):
         """Return synchronized local and base clouds, lidar poses, and coverage."""
@@ -62,15 +68,12 @@ class MultiLidar:
         result = {}
         counts = {}
         frame_cells = {}
+        ray_results = self._ray_caster.cast()
         for side, site in self.ids.items():
             origin = self.data.site_xpos[site].copy()
             R = self.data.site_xmat[site].reshape(3, 3).copy()
-            world_dirs = np.ascontiguousarray(self.directions @ R.T).reshape(-1)
             count = len(self.directions)
-            ids = np.full(count, -1, dtype=np.int32)
-            distances = np.empty(count, dtype=np.float64)
-            mujoco.mj_multiRay(self.model, self.data, origin, world_dirs, self.geom_group,
-                               1, -1, ids, distances, count, self.MAX_RANGE)
+            ids, distances = ray_results[side]
             in_range = np.isfinite(distances) & (distances >= self.MIN_RANGE) & (distances <= self.MAX_RANGE) & (ids >= 0)
             self_hits = np.zeros(count, dtype=bool)
             self_hits[in_range] = self.is_robot_geom[ids[in_range]]
