@@ -104,6 +104,9 @@ RUN git init -q /workspace/src/kiss-icp \
     && git -C /workspace/src/kiss-icp apply /tmp/kiss-icp-registration-diagnostics.patch \
     && rm -rf /workspace/src/kiss-icp/.git /tmp/kiss-icp-registration-diagnostics.patch
 COPY tools/kiss_replay /workspace/tools/kiss_replay
+# GLIM diagnostic helpers loaded by seven test modules; the glim-gpu stage
+# copies them too (docker/Dockerfile.glim-gpu), but CI builds this stage only.
+COPY tools/glim_diagnostics /workspace/tools/glim_diagnostics
 RUN cmake -S /workspace/tools/kiss_replay -B /tmp/g1-kiss-replay-build -DKISS_SOURCE=/workspace/src/kiss-icp \
     && cmake --build /tmp/g1-kiss-replay-build -j2 \
     && cmake --install /tmp/g1-kiss-replay-build \

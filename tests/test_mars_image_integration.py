@@ -46,6 +46,12 @@ class DockerfileGlueTest(unittest.TestCase):
         self.assertIn("patch --dry-run -p1", self.text)
         self.assertIn("patch -p1", self.text)
 
+    def test_glim_diagnostics_shipped_for_the_test_modules_that_load_them(self):
+        # Seven tests import tools/glim_diagnostics by path; without this COPY
+        # every root-only build (including CI) dies with loader errors.
+        self.assertIn("COPY tools/glim_diagnostics /workspace/tools/glim_diagnostics",
+                      self.text)
+
     def test_native_ray_object_compiles_after_colcon_install(self):
         self.assertIn("native_rays.c", self.text)
         colcon_at = self.text.index("colcon build")
