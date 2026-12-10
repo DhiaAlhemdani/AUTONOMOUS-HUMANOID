@@ -25,6 +25,25 @@ launch settings.
   They are not available in Arena or in CI; only text artifacts (reports,
   manifests, file lists) can travel between the two.
 
+### Docker context split (reported 2026-12-10)
+
+The working image — the one with the verified isolated-viewer shutdown fix,
+Holosoma policy and Mars geometry — is tagged
+`autonomous-humanoid:glim-gpu` (ID
+`sha256:6b7e8e4820e886fddd7b1bf0a1fa37e45b790ec097f5ce6dc93f3b574be449af`)
+**in Docker context `default`**. The laptop's active context is
+`desktop-linux`, which holds a different, older `:local` image; commands
+that omit the context silently target the wrong engine (that is exactly how
+the first preservation attempt reported "image not found"). Every command
+below therefore passes `--context default` (the scripts' flag) or sets
+`DOCKER_CONTEXT=default` (honored by `docker` and by `run-viewer.sh`).
+Confirm you are looking at the working image before trusting any result:
+
+```sh
+docker --context default image inspect -f '{{.Id}}' autonomous-humanoid:glim-gpu
+# expect sha256:6b7e8e48... — verify the full ID, not just the prefix
+```
+
 ## Phase A — Preserve images and maps (run first, always)
 
 `docker/preserve-artifacts.sh` writes image tars, inspect/history JSON, and a
@@ -33,17 +52,32 @@ runs `rmi`, `prune`, or `volume rm`.
 
 ```sh
 # From the repository root on the laptop. Write outside the checkout so the
-# multi-gigabyte tars cannot be committed by accident.
-./docker/preserve-artifacts.sh \
-  --image autonomous-humanoid:glim-mars-holosoma-isolated-viewer-join-test \
+# multi-gigabyte tars cannot be committed by accident. Note --context default:
+# the active context (desktop-linux) does not hold the working image.
+./docker/preserve-artifacts.sh --context default \
   --image autonomous-humanoid:glim-gpu \
   --volume g1-rtabmap \
   --output "$HOME/image-preserve-$(date -u +%Y%m%dT%H%M%SZ)"
 ```
 
-- Preserve the `glim-gpu` tag too if it exists: Phase C rebuilds it, which
-  re-points the tag at the new image. The old image stays on disk as an
-  untagged ID until pruned — and pruning is forbidden below.
+- **Rebuild hazard:** Phase B/C rebuilds re-point the `glim-gpu` tag — which
+  is currently the working image itself. Preserve before any rebuild, then
+  immediately give the working image a durable second name (adds a name,
+  deletes nothing):
+
+  ```sh
+  docker --context default tag autonomous-humanoid:glim-gpu \
+    autonomous-humanoid:glim-gpu-work-6b7e8e48
+  ```
+
+- Also pass `--image autonomous-humanoid:sim` and
+  `--image autonomous-humanoid:glim` if `docker --context default images`
+  shows them: rebuilds re-point those tags too. Missing tags are recorded as
+  failures without stopping the rest.
+- The historical variant tag
+  (`autonomous-humanoid:glim-mars-holosoma-isolated-viewer-join-test`) is
+  kept only as a name in the configuration document; the working image now
+  carries `:glim-gpu`.
 - Check the printed output directory contains `manifest.txt`, one `.tar` per
   distinct image, and `g1-rtabmap__<stamp>.tar.gz`. Each saved tar is
   verified with `tar -tf`, each volume tar with `tar -tzf`.
@@ -55,22 +89,36 @@ runs `rmi`, `prune`, or `volume rm`.
 
 ## Phase B — Extract what the image has that the repository does not
 
+0. **Before anything else**, confirm the durable alias from Phase A exists —
+   the rebuild in step 1 re-points `:glim-gpu` away from the working image:
+
+   ```sh
+   docker --context default image inspect autonomous-humanoid:glim-gpu-work-6b7e8e48
+   ```
+
+   If it does not exist yet, create it now (the working image must still be
+   under `:glim-gpu` for this to work).
+
 1. Build the baseline from the **same checkout you intend to integrate into**
    (current `main`, or this branch after merge):
 
    ```sh
-   DOCKER_CONTEXT=default ./docker/build-glim-stack.sh sim glim glim-gpu
+   ./docker/build-glim-stack.sh --context default sim glim glim-gpu
    ```
 
-   Logs are `stack-build-<stage>-<UTC>.log`; `stack-build-manifest-<UTC>.json`
-   records the git commit, dirty flag, and resulting image IDs. Integrate and
-   commit first so the manifest points at a real revision.
+   **This re-points `autonomous-humanoid:glim-gpu` from the working image to
+   the repository build.** The working image survives as the durable alias
+   and in the Phase A tar — both must exist before you run this. Never prune
+   in between. Logs are `stack-build-<stage>-<UTC>.log`;
+   `stack-build-manifest-<UTC>.json` records the git commit, dirty flag, and
+   resulting image IDs. Integrate and commit first so the manifest points at
+   a real revision.
 
-2. Diff the working image against that baseline:
+2. Diff the working image (via its durable alias) against that baseline:
 
    ```sh
-   ./docker/image-delta.sh \
-     autonomous-humanoid:glim-mars-holosoma-isolated-viewer-join-test \
+   ./docker/image-delta.sh --context default \
+     autonomous-humanoid:glim-gpu-work-6b7e8e48 \
      autonomous-humanoid:glim-gpu \
      image-delta-work
    ```
@@ -99,8 +147,9 @@ runs `rmi`, `prune`, or `volume rm`.
 ## Phase C — Rebuild and verify
 
 1. Rebuild the stack from the integrated checkout (Phase B step 1's command
-   again). Confirm the manifest's `git_commit` is the intended revision and
-   `git_dirty` is `false`.
+   again — same warning: it re-points `:glim-gpu`, so the durable alias and
+   Phase A tar must still exist). Confirm the manifest's `git_commit` is the
+   intended revision and `git_dirty` is `false`.
 
 2. Launch with the verified settings from the configuration document. The
    repository wrapper covers most of them:
@@ -108,7 +157,7 @@ runs `rmi`, `prune`, or `volume rm`.
    ```sh
    DOCKER_CONTEXT=default ./docker/run-viewer.sh --cpu --glim-slam \
      --glim-backend gpu --viewer-max-fps 20 \
-     --image autonomous-humanoid:glim-mars-holosoma-isolated-viewer-join-test \
+     --image autonomous-humanoid:glim-gpu-work-6b7e8e48 \
      --slam-directory /data/glim-mars-$(date +%Y%m%d-%H%M%S) \
      --map-viewer --control-panel
    ```
@@ -117,7 +166,10 @@ runs `rmi`, `prune`, or `volume rm`.
    `--glim-backend gpu` passes the GPU to GLIM; `--viewer-max-fps 20` caps
    the MuJoCo viewer at 20 syncs per wall second; `performance_logging`
    defaults to true in this launch; the run directory must be a **fresh**
-   absolute path under `/data` (`g1-rtabmap`).
+   absolute path under `/data` (`g1-rtabmap`). The durable alias runs the
+   known-good working image; after the integrated rebuild, run the identical
+   command with `--image autonomous-humanoid:glim-gpu` to verify the new
+   build under the same settings.
 
    Two settings are **not yet reproduced by the repository wrapper** and must
    come back with the Phase B integration (or be launched directly with
@@ -154,25 +206,32 @@ runs `rmi`, `prune`, or `volume rm`.
          were observed; loop closure and route accuracy need controlled
          trials). Do not treat a smooth window as validation.
 
-## Phase D — Promotion to `glim-gpu` (only after Phase C)
+## Phase D — Status: the working image already carries `glim-gpu`
 
-Promotion was planned but never confirmed. When — and only when — the
-checklist passes, move the intended final tag without deleting anything:
+As of 2026-12-10 the working image is tagged `autonomous-humanoid:glim-gpu`
+in context `default`, so the planned promotion has effectively happened on
+the laptop. What remains is protecting that image across rebuilds:
 
-```sh
-# 1. Keep a durable name on the current glim-gpu image (if it still exists):
-docker tag autonomous-humanoid:glim-gpu "autonomous-humanoid:glim-gpu-$(date -u +%Y%m%d)"
+- Keep the Phase A tar and the durable alias
+  (`autonomous-humanoid:glim-gpu-work-6b7e8e48`) indefinitely. Removing the
+  alias would untag the working image, leaving it reachable only by raw ID
+  and vulnerable to the next prune.
+- Before **any** command that rebuilds or re-tags `:glim-gpu`, confirm both
+  exist:
 
-# 2. Point the final tag at the validated image:
-docker tag autonomous-humanoid:glim-mars-holosoma-isolated-viewer-join-test \
-  autonomous-humanoid:glim-gpu
-```
+  ```sh
+  docker --context default image inspect autonomous-humanoid:glim-gpu-work-6b7e8e48
+  ls "$HOME"/image-preserve-*/manifest.txt
+  ```
 
-`docker tag` only adds or re-points names; no image data is removed. Leave
-every tag (including the variant test tag) in place. **Never run**
-`docker image prune`, `docker system prune`, or `docker rmi` on the stack
-while any needed image might be untagged — that is how the working image
-would be lost. The Phase A tars remain the recovery path regardless.
+- `docker tag` only adds or re-points names; no image data is removed. Leave
+  every tag in place. **Never run** `docker image prune`, `docker system
+  prune`, or `docker rmi` on the stack while any needed image might be
+  untagged — that is how the working image would be lost. The Phase A tars
+  remain the recovery path regardless.
+- The end state after successful integration: `:glim-gpu` points at the
+  validated repository build, while the durable alias and the Phase A tar
+  preserve the pre-integration working image for comparison and rollback.
 
 ## Recovering the laptop-only documentation commit `4104ccc`
 
@@ -240,8 +299,9 @@ delta is the authoritative list:
 ## Tests
 
 `tests/test_reproducibility_toolkit.py` exercises all three scripts against
-a fake `docker` (13 tests), including the never-delete guarantees, and
-`tests/test_viewer_script.py` covers `--image`. Run them with:
+a fake `docker` (16 tests), including the never-delete guarantees and
+`--context` pass-through, and `tests/test_viewer_script.py` covers `--image`
+(31 tests). Run them with:
 
 ```sh
 python3 -m unittest tests.test_reproducibility_toolkit tests.test_viewer_script -v

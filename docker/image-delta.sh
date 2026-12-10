@@ -10,8 +10,12 @@ set -euo pipefail
 
 usage() {
     cat >&2 <<'EOF'
-Usage: docker/image-delta.sh <working-image-tag> <baseline-image-tag>
-          [output-directory]
+Usage: docker/image-delta.sh [--context NAME] <working-image-tag>
+          <baseline-image-tag> [output-directory]
+
+  --context NAME   Docker context holding both images (e.g. default).
+                   Without it, the CLI's active context is used;
+                   DOCKER_CONTEXT is honored as well.
 
 Compares the two images filesystem-wide and writes into the output directory
 (default: image-delta-<UTC timestamp> in the current directory):
@@ -31,17 +35,43 @@ EOF
     exit 2
 }
 
-if [[ "${1:-}" == "-h" || "${1:-}" == "--help" || $# -lt 2 || $# -gt 3 ]]; then
+context_name=
+positionals=()
+while (($#)); do
+    case "$1" in
+        --context)
+            if (($# < 2)) || [[ -z "${2:-}" ]]; then
+                echo '--context requires a Docker context name.' >&2
+                exit 2
+            fi
+            context_name="$2"; shift 2 ;;
+        -h|--help) usage ;;
+        *) positionals+=("$1"); shift ;;
+    esac
+done
+if ((${#positionals[@]} < 2 || ${#positionals[@]} > 3)); then
     usage
 fi
-working_tag=$1
-baseline_tag=$2
-output=${3:-}
+working_tag=${positionals[0]}
+baseline_tag=${positionals[1]}
+output=${positionals[2]:-}
 
 if ! command -v docker >/dev/null 2>&1; then
     echo 'docker is required on PATH.' >&2
     exit 2
 fi
+
+docker_cmd=(docker)
+if [[ -n "$context_name" ]]; then
+    docker_cmd+=(--context "$context_name")
+fi
+active_context() {
+    if [[ -n "$context_name" ]]; then
+        printf '%s' "$context_name"
+    else
+        docker context show 2>/dev/null || true
+    fi
+}
 
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 if [[ -z "$output" ]]; then
@@ -50,18 +80,20 @@ fi
 mkdir -p "$output"
 output=$(cd "$output" && pwd)
 
-if ! working_id=$(docker image inspect -f '{{.Id}}' "$working_tag" 2>/dev/null); then
-    detail=$(docker image inspect -f '{{.Id}}' "$working_tag" 2>&1 >/dev/null | head -1) || true
-    echo "Working image inspect failed for $working_tag${detail:+: $detail}" >&2
+if ! working_id=$("${docker_cmd[@]}" image inspect -f '{{.Id}}' "$working_tag" 2>/dev/null); then
+    detail=$("${docker_cmd[@]}" image inspect -f '{{.Id}}' "$working_tag" 2>&1 >/dev/null | head -1) || true
+    ctx=$(active_context)
+    echo "Working image inspect failed for $working_tag${detail:+: $detail}${ctx:+ (docker context: $ctx)}" >&2
     exit 1
 fi
-if ! baseline_id=$(docker image inspect -f '{{.Id}}' "$baseline_tag" 2>/dev/null); then
-    detail=$(docker image inspect -f '{{.Id}}' "$baseline_tag" 2>&1 >/dev/null | head -1) || true
-    echo "Baseline image inspect failed for $baseline_tag${detail:+: $detail}" >&2
+if ! baseline_id=$("${docker_cmd[@]}" image inspect -f '{{.Id}}' "$baseline_tag" 2>/dev/null); then
+    detail=$("${docker_cmd[@]}" image inspect -f '{{.Id}}' "$baseline_tag" 2>&1 >/dev/null | head -1) || true
+    ctx=$(active_context)
+    echo "Baseline image inspect failed for $baseline_tag${detail:+: $detail}${ctx:+ (docker context: $ctx)}" >&2
     exit 1
 fi
-docker image history --no-trunc "$working_tag" > "$output/working-history.txt"
-docker image history --no-trunc "$baseline_tag" > "$output/baseline-history.txt"
+"${docker_cmd[@]}" image history --no-trunc "$working_tag" > "$output/working-history.txt"
+"${docker_cmd[@]}" image history --no-trunc "$baseline_tag" > "$output/baseline-history.txt"
 
 write_identical_report() {
     {
@@ -94,8 +126,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-working_size=$(docker image inspect -f '{{.Size}}' "$working_tag")
-baseline_size=$(docker image inspect -f '{{.Size}}' "$baseline_tag")
+working_size=$("${docker_cmd[@]}" image inspect -f '{{.Size}}' "$working_tag")
+baseline_size=$("${docker_cmd[@]}" image inspect -f '{{.Size}}' "$baseline_tag")
 free_bytes=$(LC_ALL=C df -Pk "$tmp" | LC_ALL=C awk 'NR==2 {printf "%.0f", $4 * 1024}')
 free_bytes=${free_bytes:-0}
 if ((free_bytes < working_size + baseline_size + 2147483648)); then
@@ -106,10 +138,10 @@ fi
 
 export_image() {
     local tag=$1 dest=$2 cid
-    cid=$(docker create "$tag")
+    cid=$("${docker_cmd[@]}" create "$tag")
     mkdir -p "$dest"
-    docker export "$cid" | tar -x -C "$dest"
-    docker rm "$cid" >/dev/null
+    "${docker_cmd[@]}" export "$cid" | tar -x -C "$dest"
+    "${docker_cmd[@]}" rm "$cid" >/dev/null
 }
 
 echo "Exporting $working_tag ..."

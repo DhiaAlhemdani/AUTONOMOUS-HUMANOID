@@ -14,7 +14,12 @@ set -euo pipefail
 usage() {
     cat >&2 <<'EOF'
 Usage: docker/preserve-artifacts.sh --image TAG [--image TAG ...]
-          [--volume NAME ...] [--output DIR] [--no-space-check] [--no-verify]
+          [--volume NAME ...] [--context NAME] [--output DIR]
+          [--no-space-check] [--no-verify]
+
+  --context NAME   Docker context holding the images and volumes (e.g.
+                   default). Without it, the CLI's active context is used;
+                   DOCKER_CONTEXT is honored as well.
 
 Writes into DIR (default: image-preserve-<UTC timestamp> in the current
 directory):
@@ -38,10 +43,17 @@ EOF
 images=()
 volumes=()
 output=
+context_name=
 space_check=true
 verify=true
 while (($#)); do
     case "$1" in
+        --context)
+            if (($# < 2)) || [[ -z "${2:-}" ]]; then
+                echo '--context requires a Docker context name.' >&2
+                exit 2
+            fi
+            context_name="$2"; shift ;;
         --image)
             if (($# < 2)) || [[ -z "${2:-}" ]]; then
                 echo '--image requires a non-empty tag.' >&2
@@ -80,6 +92,19 @@ if ! command -v docker >/dev/null 2>&1; then
     exit 2
 fi
 
+docker_cmd=(docker)
+if [[ -n "$context_name" ]]; then
+    docker_cmd+=(--context "$context_name")
+fi
+# Shown in failure records so a wrong-context mistake is visible immediately.
+active_context() {
+    if [[ -n "$context_name" ]]; then
+        printf '%s' "$context_name"
+    else
+        docker context show 2>/dev/null || true
+    fi
+}
+
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 if [[ -z "$output" ]]; then
     output="image-preserve-$stamp"
@@ -111,11 +136,12 @@ saved_ids=()
 saved_id_tags=()
 
 for tag in "${images[@]}"; do
-    if ! id=$(docker image inspect -f '{{.Id}}' "$tag" 2>/dev/null); then
+    if ! id=$("${docker_cmd[@]}" image inspect -f '{{.Id}}' "$tag" 2>/dev/null); then
         # Re-run without hiding stderr so the failure shows Docker's real
         # reason (no such image, wrong context, unreachable daemon, ...).
-        detail=$(docker image inspect -f '{{.Id}}' "$tag" 2>&1 >/dev/null | head -1) || true
-        fail "image inspect failed for $tag${detail:+: $detail}"
+        detail=$("${docker_cmd[@]}" image inspect -f '{{.Id}}' "$tag" 2>&1 >/dev/null | head -1) || true
+        ctx=$(active_context)
+        fail "image inspect failed for $tag${detail:+: $detail}${ctx:+ (docker context: $ctx)}"
         continue
     fi
     if [[ -z "$helper_image" ]]; then
@@ -123,8 +149,8 @@ for tag in "${images[@]}"; do
     fi
     base="$(sanitized "$tag")__${id#sha256:}"
     base="${base:0:120}"
-    docker image inspect "$tag" > "$output/$base.inspect.json"
-    docker image history --no-trunc "$tag" > "$output/$base.history.txt"
+    "${docker_cmd[@]}" image inspect "$tag" > "$output/$base.inspect.json"
+    "${docker_cmd[@]}" image history --no-trunc "$tag" > "$output/$base.history.txt"
     record image_inspect "$tag id=$id inspect=$base.inspect.json history=$base.history.txt"
 
     shared_with=
@@ -140,7 +166,7 @@ for tag in "${images[@]}"; do
     fi
 
     if [[ "$space_check" == true ]]; then
-        size=$(docker image inspect -f '{{.Size}}' "$tag")
+        size=$("${docker_cmd[@]}" image inspect -f '{{.Size}}' "$tag")
         free_bytes=$(LC_ALL=C df -Pk "$output" | LC_ALL=C awk 'NR==2 {printf "%.0f", $4 * 1024}')
         free_bytes=${free_bytes:-0}
         if ((free_bytes < size + 1073741824)); then
@@ -150,7 +176,7 @@ for tag in "${images[@]}"; do
     fi
 
     tar_path="$output/$base.tar"
-    if ! docker image save -o "$tar_path" "$tag"; then
+    if ! "${docker_cmd[@]}" image save -o "$tar_path" "$tag"; then
         fail "image save failed: $tag"
         rm -f "$tar_path"
         continue
@@ -170,17 +196,18 @@ if [[ -z "$helper_image" ]]; then
     done
 else
     for volume in "${volumes[@]}"; do
-        if ! docker volume inspect "$volume" > "$output/$volume.inspect.json" 2>/dev/null; then
-            detail=$(docker volume inspect "$volume" 2>&1 >/dev/null | head -1) || true
+        if ! "${docker_cmd[@]}" volume inspect "$volume" > "$output/$volume.inspect.json" 2>/dev/null; then
+            detail=$("${docker_cmd[@]}" volume inspect "$volume" 2>&1 >/dev/null | head -1) || true
             rm -f "$output/$volume.inspect.json"
-            fail "volume inspect failed for $volume${detail:+: $detail}"
+            ctx=$(active_context)
+            fail "volume inspect failed for $volume${detail:+: $detail}${ctx:+ (docker context: $ctx)}"
             continue
         fi
         record volume_inspect "$volume -> $volume.inspect.json"
         backup_name="${volume}__${stamp}.tar.gz"
         # The volume is mounted read-only; the helper only reads and writes
         # the gzipped tar into the bind-mounted output directory.
-        if ! docker run --rm --entrypoint tar \
+        if ! "${docker_cmd[@]}" run --rm --entrypoint tar \
                 -v "$volume:/src:ro" -v "$output:/backup" \
                 "$helper_image" -czf "/backup/$backup_name" -C /src .; then
             fail "volume backup failed: $volume"

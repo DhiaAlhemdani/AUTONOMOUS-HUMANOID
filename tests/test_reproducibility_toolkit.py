@@ -140,6 +140,8 @@ elif cmd == 'build':
     pass
 elif cmd == 'version':
     print('27.0.1')
+elif cmd == 'context' and len(args) > 1 and args[1] == 'show':
+    print(os.environ.get('SHIM_ACTIVE_CONTEXT', 'default'))
 else:
     sys.exit('shim: unexpected command: ' + json.dumps(args))
 '''
@@ -271,6 +273,27 @@ class PreserveArtifactsTest(ToolkitTestCase):
         self.assertEqual(len(list(out.glob('*.tar'))), 1)
         self.assert_no_destructive_docker()
 
+    def test_context_flag_reaches_every_docker_call(self):
+        out = self.directory / 'out'
+        result = self.run_preserve('--context', 'default', '--image', 'missing:tag',
+                                   '--output', str(out))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('(docker context: default)', result.stderr)
+        calls = self.shim_calls()
+        self.assertTrue(calls)
+        for call in calls:
+            self.assertEqual(call[:2], ['--context', 'default'], call)
+        self.assertNotEqual(self.run_preserve('--context').returncode, 0)
+
+    def test_failure_names_the_active_context_when_none_is_given(self):
+        out = self.directory / 'out'
+        result = self.run_preserve('--image', 'missing:tag', '--output', str(out),
+                                   extra_env={'SHIM_ACTIVE_CONTEXT': 'desktop-linux'})
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('(docker context: desktop-linux)', result.stderr)
+        for call in self.shim_calls():
+            self.assertNotEqual(call[:2], ['--context', 'desktop-linux'], call)
+
 
 class ImageDeltaTest(ToolkitTestCase):
     def setUp(self):
@@ -289,8 +312,11 @@ class ImageDeltaTest(ToolkitTestCase):
 
     def test_delta_extracts_working_side_of_changes(self):
         out = self.directory / 'delta'
-        result = self.run_script(SCRIPTS[1], 'work:test', 'base:test', str(out))
+        result = self.run_script(SCRIPTS[1], '--context', 'default',
+                                 'work:test', 'base:test', str(out))
         self.assertEqual(result.returncode, 0, result.stderr)
+        for call in self.shim_calls():
+            self.assertEqual(call[:2], ['--context', 'default'], call)
         portable = out / 'portable-delta'
         self.assertEqual((portable / 'opt/app/main.py').read_text(), 'version-two')
         self.assertEqual((portable / 'opt/app/new.py').read_text(), 'fresh')
@@ -334,7 +360,8 @@ class BuildGlimStackTest(ToolkitTestCase):
         return self.run_script(SCRIPTS[2], *args)
 
     def builds(self):
-        return [call for call in self.shim_calls() if call and call[0] == 'build']
+        return [call for call in self.shim_calls()
+                if any(arg == 'build' for arg in call)]
 
     def test_default_stack_builds_in_order_with_pinned_context(self):
         out = self.directory / 'logs'
@@ -384,6 +411,16 @@ class BuildGlimStackTest(ToolkitTestCase):
         self.assertEqual(builds[-1][builds[-1].index('-f') + 1], 'docker/Dockerfile.glim-fixture')
         self.assertEqual(builds[-1][builds[-1].index('-t') + 1], 'autonomous-humanoid:glim-fixture')
         self.assert_no_destructive_docker()
+
+    def test_context_flag_prefixes_all_docker_calls(self):
+        out = self.directory / 'logs'
+        result = self.run_build('--context', 'default', '--output', str(out))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.shim_calls()
+        self.assertTrue(calls)
+        for call in calls:
+            self.assertEqual(call[:2], ['--context', 'default'], call)
+        self.assertEqual(len(self.builds()), 3)
 
     def test_overlay_requires_tag(self):
         result = self.run_build('--overlay', 'docker/Dockerfile.glim-fixture')

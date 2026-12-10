@@ -18,6 +18,9 @@ Usage: docker/build-glim-stack.sh [options] [stage ...]
 Stages (default: all, in order): sim, glim, glim-gpu
 
 Options:
+  --context NAME        Docker context to build in (e.g. default). Without
+                        it, the CLI's active context is used;
+                        DOCKER_CONTEXT is honored as well.
   --skip-existing       Skip a stage whose tag already exists locally
   --build-arg K=V       Pass a build argument to every stage (repeatable),
                         e.g. --build-arg GLIM_CUDA_ARCHITECTURES=86
@@ -43,8 +46,15 @@ build_args=()
 output=.
 overlay=
 overlay_tag=
+context_name=
 while (($#)); do
     case "$1" in
+        --context)
+            if (($# < 2)) || [[ -z "${2:-}" ]]; then
+                echo '--context requires a Docker context name.' >&2
+                exit 2
+            fi
+            context_name="$2"; shift ;;
         --skip-existing) skip_existing=true ;;
         --build-arg)
             if (($# < 2)) || [[ "$2" != *=* ]]; then
@@ -93,6 +103,11 @@ if ! command -v docker >/dev/null 2>&1; then
     exit 2
 fi
 
+docker_cmd=(docker)
+if [[ -n "$context_name" ]]; then
+    docker_cmd+=(--context "$context_name")
+fi
+
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo_root"
 mkdir -p "$output"
@@ -105,15 +120,15 @@ build_one() {
     local name=$1 file=$2 tag=$3
     local logfile="$output/stack-build-$name-$stamp.log"
     local id=
-    if [[ "$skip_existing" == true ]] && id=$(docker image inspect -f '{{.Id}}' "$tag" 2>/dev/null); then
+    if [[ "$skip_existing" == true ]] && id=$("${docker_cmd[@]}" image inspect -f '{{.Id}}' "$tag" 2>/dev/null); then
         echo "Skipping $name: $tag already exists as $id"
         manifest_notes+=("\"$name\": \"skipped-existing $id\"")
         manifest_stages+=("{\"stage\": \"$name\", \"tag\": \"$tag\", \"id\": \"$id\", \"action\": \"skipped\", \"log\": \"$(basename "$logfile")\"}")
         return 0
     fi
     echo "Building $name from $file -> $tag (log: $logfile)"
-    docker build --network=host -f "$file" -t "$tag" ${build_args[@]+"${build_args[@]}"} . 2>&1 | tee "$logfile"
-    if ! id=$(docker image inspect -f '{{.Id}}' "$tag" 2>/dev/null); then
+    "${docker_cmd[@]}" build --network=host -f "$file" -t "$tag" ${build_args[@]+"${build_args[@]}"} . 2>&1 | tee "$logfile"
+    if ! id=$("${docker_cmd[@]}" image inspect -f '{{.Id}}' "$tag" 2>/dev/null); then
         echo "Build reported success but $tag is missing." >&2
         exit 1
     fi
@@ -143,7 +158,7 @@ if [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then
 else
     git_dirty=false
 fi
-docker_version=$(docker version --format '{{.Server.Version}}' 2>/dev/null || echo unknown)
+docker_version=$("${docker_cmd[@]}" version --format '{{.Server.Version}}' 2>/dev/null || echo unknown)
 printf '{\n  "date_utc": "%s",\n  "git_commit": "%s",\n  "git_dirty": %s,\n  "docker_version": "%s",\n  "stages": [\n    %s\n  ]\n}\n' \
     "$stamp" "$git_commit" "$git_dirty" "$docker_version" \
     "$(IFS=,; echo "${manifest_stages[*]}")" > "$manifest"
