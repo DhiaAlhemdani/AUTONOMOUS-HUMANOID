@@ -194,7 +194,10 @@ class MappingIntegrationTest(unittest.TestCase):
                     (PoseStamped, '/g1/ground_truth/base_pose', 'truth')]:
                     node.create_subscription(cls, topic, lambda m, _k=key: data[_k].append(m), 10)
                 try:
-                    deadline = time.monotonic() + 600  # shared CI runners are slow; pipeline was healthy at the old 300 s cap
+                    # The recorder needs 27 SIM seconds; shared CI runners run the
+                    # pipeline at roughly a third of laptop speed. Wait longer than the
+                    # recorder's own 1500 s timeout so a late write still lands.
+                    deadline = time.monotonic() + 1800
                     while time.monotonic() < deadline and process.poll() is None:
                         rclpy.spin_once(node, timeout_sec=0.2)
                         if (all(data.values()) and len(data['icp']) >= 2 and data['truth'][-1].pose.position.x > 0.1
