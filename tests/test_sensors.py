@@ -7,6 +7,7 @@ from unittest.mock import patch
 import mujoco
 import numpy as np
 
+from g1_sim.scene import MAPPING_BOXES
 from g1_sim.sensors import G1Sensors
 from g1_sim.simulation import G1Simulation
 
@@ -84,8 +85,14 @@ class G1SensorTest(unittest.TestCase):
         self.assertTrue(np.isfinite(depth).all())
         self.assertGreater(np.count_nonzero(depth > 0), depth.size // 2)
         self.assertGreater(np.ptp(rgb), 0)
-        # A wall/box directly ahead is roughly 1-5 metres from the camera.
-        self.assertTrue(0.5 < float(depth[120, 160]) < 6.0)
+        # Straight-ahead ray (cx=160, cy=120): floor sanity at 0.5 m, and the
+        # near face of the mapping wall bounds the far end (derived from the
+        # live scene instead of a stale hardcoded distance).
+        wall = next(box for box in MAPPING_BOXES if box[0] == 'mapping_wall')
+        wall_front_m = wall[1][0] - wall[2][0]
+        center_depth = float(depth[120, 160])
+        self.assertTrue(0.5 < center_depth < wall_front_m + 0.5,
+                        f'center depth {center_depth:.3f} m; mapping wall near face at {wall_front_m:.2f} m')
 
 
 if __name__ == '__main__':

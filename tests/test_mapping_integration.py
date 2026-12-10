@@ -294,10 +294,18 @@ class FusionReplayIntegrationTest(unittest.TestCase):
             self.assertTrue(os.path.isfile(report), run.stdout[-25000:])
             with open(report) as stream:
                 result = json.load(stream)
-            self.assertTrue(result['valid'], run.stdout[-25000:])
-            self.assertTrue(all(v['matches'] for v in result['transport_witness'].values()))
-            self.assertTrue(all(n > 2 for n in result['output_samples'].values()))
-            self.assertEqual(result['gate']['first_forwarded_stamp_s'], 1.01)
+            mismatched = {topic: {'sent': v['sent'], 'witness': v['witness']}
+                          for topic, v in result['transport_witness'].items() if not v['matches']}
+            self.assertTrue(result['valid'], json.dumps(
+                {'gate': result['gate'], 'mismatched_topics': mismatched,
+                 'cross_route': result['cross_route'], 'output_samples': result['output_samples']},
+                indent=2, allow_nan=False) + '\n' + run.stdout[-20000:])
+            self.assertTrue(all(v['matches'] for v in result['transport_witness'].values()),
+                            f"mismatched: {list(mismatched)}")
+            self.assertTrue(all(n > 2 for n in result['output_samples'].values()),
+                            f"output_samples: {result['output_samples']}")
+            self.assertEqual(result['gate']['first_forwarded_stamp_s'], 1.01,
+                             f"gate: {result['gate']}")
             self.assertGreater(result['common_time']['common_samples'], 2)
             from g1_sim.summarize_replay_debug import summarize_lines
             for mode in ('baseline', 'no_imu', 'no_attitude', 'delayed'):
