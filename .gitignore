@@ -22,3 +22,10 @@ __pycache__/
 
 /kiss-replay-*.log
 /kiss-replay-*.json
+
+# Image preservation/delta artifacts are host-side and large; never commit
+/image-preserve-*/
+/image-delta-*/
+/stack-build-*.log
+/stack-build-manifest-*.json
+/4104ccc.patch
