@@ -86,6 +86,13 @@ def _start_nodes(context):
     recording_path = LaunchConfiguration('fusion_recording_path').perform(context)
     if recording_path and not ablation:
         raise ValueError('fusion_recording_path requires fusion_ablation')
+    recording_duration = LaunchConfiguration('fusion_recording_duration').perform(context)
+    try:
+        duration_value = float(recording_duration)
+    except ValueError as exc:
+        raise ValueError('fusion_recording_duration must be a number') from exc
+    if not 1 < duration_value <= 60:
+        raise ValueError('fusion_recording_duration must be >1 and <=60 seconds')
     database = LaunchConfiguration('database_path').perform(context)
     calibration = ''
     if evaluate_slam and slam_mode == 'localization':
@@ -295,11 +302,13 @@ def _start_nodes(context):
                       if evaluate_slam else [])
     eval_command = ['ros2', 'run', 'g1_sim', 'g1_evaluate_fusion']
     if ablation:
-        eval_command += ['--ablation', '--require-startup-ready', '--timeout', '600']
+        eval_command += ['--ablation', '--require-startup-ready', '--timeout', '1500',
+                         '--duration', recording_duration]
     kiss_recorder = ([ExecuteProcess(cmd=['ros2', 'run', 'g1_sim', 'g1_record_kiss', '--output',
                                          str(Path(slam_directory) / 'kiss-scans.sqlite')],
                                      name='g1_kiss_recorder', output='screen')] if kiss_record else [])
-    recorder = ([ExecuteProcess(cmd=['ros2', 'run', 'g1_sim', 'g1_record_fusion', '--output', recording_path],
+    recorder = ([ExecuteProcess(cmd=['ros2', 'run', 'g1_sim', 'g1_record_fusion', '--output', recording_path,
+                                         '--duration', recording_duration],
                                 name='g1_fusion_recorder', output='screen')] if recording_path else [])
     evaluator = ([ExecuteProcess(cmd=eval_command,
                                  name='g1_fusion_evaluation', output='screen')] if evaluation else [])
@@ -356,6 +365,8 @@ def generate_launch_description():
         DeclareLaunchArgument('imu_noise_seed', default_value='17', description='IMU noise PRNG seed'),
         DeclareLaunchArgument('fusion_recording_path', default_value='',
                               description='New SQLite path for filtered IMU/ICP replay recording (ablation only)'),
+        DeclareLaunchArgument('fusion_recording_duration', default_value='27.0',
+                              description='Simulation seconds captured by the fusion recorder and evaluator (1 < d <= 60)'),
         DeclareLaunchArgument('fusion_ablation', default_value='false', choices=['true', 'false'],
                               description='Run parallel sensor and IMU controls during tethered evaluation'),
         DeclareLaunchArgument('evaluate_fusion', default_value='false', choices=['true', 'false'],

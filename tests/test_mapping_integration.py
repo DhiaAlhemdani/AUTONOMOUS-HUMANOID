@@ -172,6 +172,7 @@ class MappingIntegrationTest(unittest.TestCase):
                      'motion_mode:=tethered_test', 'multi_lidar:=true', 'sensor_fusion:=true',
                      'evaluate_fusion:=true', 'fusion_ablation:=true',
                      'fusion_recording_path:=' + recording,
+                     'fusion_recording_duration:=12.0',
                      'database_path:=' + os.path.join(directory, 'fusion.db')],
                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                 rclpy.init()
@@ -217,9 +218,11 @@ class MappingIntegrationTest(unittest.TestCase):
                     self.assertTrue(os.path.isfile(recording), 'Fusion recording did not finish; log:\n' + output)
                     from g1_sim.fusion_recording import load_recording
                     metadata, recorded_events = load_recording(recording)
-                    self.assertGreater(metadata['streams']['imu']['count'], 2000)
-                    self.assertGreater(metadata['streams']['icp']['count'], 200)
-                    self.assertGreater(len(recorded_events), 6000)
+                    # Scaled from the 27 s baseline (2000/200/6000) for the 12 s window;
+                    # counts are sim-stamped, so laptop and CI see identical numbers.
+                    self.assertGreater(metadata['streams']['imu']['count'], 850)
+                    self.assertGreater(metadata['streams']['icp']['count'], 85)
+                    self.assertGreater(len(recorded_events), 2600)
                     self.assertTrue(startup_status, output)
                     self.assertEqual(json.loads(startup_status[-1].data)['state'], 'ready', output)
                     self.assertEqual(json.loads(startup_status[-1].data)['missing_links'], [], output)
