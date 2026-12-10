@@ -79,8 +79,21 @@ class G1LocomotionTest(unittest.TestCase):
 
     def test_pose_gain_and_joint_target_order(self):
         np.testing.assert_allclose(self.sim.data.qpos[self.ctrl.qadr], active_default(self.ctrl))
-        self.assertAlmostEqual(self.sim.model.actuator_gainprm[self.sim.actuator_indices['left_knee_joint'], 0], 150)
-        self.assertAlmostEqual(self.sim.model.actuator_biasprm[self.sim.actuator_indices['left_knee_joint'], 2], -4)
+        act = self.sim.actuator_indices['left_knee_joint']
+        if isinstance(self.ctrl, HolosomaVelocityPolicy):
+            # Gains are written from the pinned policy's ONNX metadata.
+            import json
+            import onnxruntime as ort
+            from g1_sim import holosoma_policy
+            meta = ort.InferenceSession(str(holosoma_policy.POLICY),
+                                        providers=['CPUExecutionProvider']).get_modelmeta().custom_metadata_map
+            knee = list(json.loads(meta['dof_names'])).index('left_knee_joint')
+            expected_kp = float(json.loads(meta['kp'])[knee])
+            expected_kd = float(json.loads(meta['kd'])[knee])
+        else:
+            expected_kp, expected_kd = 150.0, 4.0
+        self.assertAlmostEqual(self.sim.model.actuator_gainprm[act, 0], expected_kp)
+        self.assertAlmostEqual(self.sim.model.actuator_biasprm[act, 2], -expected_kd)
         self.assertEqual(self.ctrl.period_steps, 10)
         self.sim.step(5)
         self.assertTrue(np.isfinite(self.sim.data.ctrl).all())

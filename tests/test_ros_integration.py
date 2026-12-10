@@ -4,7 +4,6 @@ import os
 
 os.environ.setdefault('G1_MARS_SCENE', '0')  # non-Mars test modes; see tests/__init__.py
 import time
-from contextlib import nullcontext
 from unittest.mock import MagicMock, patch
 import unittest
 
@@ -723,17 +722,17 @@ class RosIntegrationTest(unittest.TestCase):
         rclpy.init()
         node = None
         viewer = MagicMock()
-        viewer.lock.side_effect = lambda: nullcontext()
         viewer.is_running.return_value = True
         try:
-            with patch('mujoco.viewer.launch_passive', return_value=viewer):
+            with patch('g1_sim.isolated_viewer.IsolatedViewer', return_value=viewer) as isolated:
                 node = G1SimNode(parameter_overrides=[Parameter('viewer', value=True),
                                                        Parameter('viewer_max_fps', value=30.)])
+                isolated.assert_called_once()
                 node.viewer_rate.due = MagicMock(side_effect=[True, False, True])
                 node.tick()
                 node.tick()
                 node.tick()
-                self.assertEqual(viewer.sync.call_count, 2)
+                self.assertEqual(viewer.submit.call_count, 2)
                 self.assertEqual(node.viewer_rate.due.call_count, 3)
         finally:
             if node is not None:
@@ -744,14 +743,14 @@ class RosIntegrationTest(unittest.TestCase):
         rclpy.init()
         node = None
         viewer = MagicMock()
-        viewer.lock.side_effect = lambda: nullcontext()
         viewer.is_running.return_value = True
         try:
-            with patch('mujoco.viewer.launch_passive', return_value=viewer) as launch:
-                node = G1SimNode(parameter_overrides=[Parameter('viewer', value=True)])
-                launch.assert_called_once()
+            with patch('g1_sim.isolated_viewer.IsolatedViewer', return_value=viewer) as isolated:
+                node = G1SimNode(parameter_overrides=[Parameter('viewer', value=True),
+                                                       Parameter('viewer_max_fps', value=30.)])
+                isolated.assert_called_once()
                 node.tick()
-                viewer.sync.assert_called_once()
+                viewer.submit.assert_called_once()
                 command = JointState()
                 command.name = ['left_elbow_joint']
                 command.position = [0.8]
