@@ -17,7 +17,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     G1_PHYSICS_BACKEND=warp_cuda
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    git libeigen3-dev libtbb-dev robin-map-dev libgl1 libegl1 libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libx11-6 libxcursor1 \
+    git patch libeigen3-dev libtbb-dev robin-map-dev libgl1 libegl1 libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libx11-6 libxcursor1 \
     libxi6 libxinerama1 libxrandr2 python3-pip python3-colcon-common-extensions \
     ros-jazzy-sensor-msgs ros-jazzy-rosgraph-msgs ros-jazzy-tf2-ros \
     ros-jazzy-rtabmap-slam ros-jazzy-rtabmap-odom \
@@ -73,6 +73,18 @@ RUN git init -q /tmp/menagerie \
     && cp -a /tmp/menagerie/unitree_g1 /opt/humanoid/models/ \
     && rm -rf /tmp/menagerie
 
+# The Mars terrain scene and the Holosoma FastSAC locomotion policy, extracted
+# from the verified autonomous-humanoid:glim-gpu image (docs/reproducible-image.md).
+# Runtime paths match the working image exactly: mars_scene.py reads
+# /opt/humanoid/mars and holosoma_policy.py reads /opt/humanoid/policies.
+COPY models/mars /opt/humanoid/mars
+COPY models/policies /opt/humanoid/policies
+# The mesh ships gzip-compressed to stay inside GitHub's per-file size limit;
+# the image carries the plain .obj at the path mars_scene.py loads.
+RUN gunzip /opt/humanoid/mars/mars_terrain.obj.gz
+# Reproduce the working image's locomotion policy selection.
+ENV G1_LOCOMOTION_POLICY=holosoma
+
 # Keep the GUI dependency separate so existing Python and G1 model layers stay cached.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ros-jazzy-rviz2 ros-jazzy-visualization-msgs python3-yaml python3-tk xvfb xauth \
@@ -106,7 +118,28 @@ COPY tests /workspace/tests
 COPY docs /workspace/docs
 COPY localization/RTABMAP_LICENSE.txt /workspace/localization/RTABMAP_LICENSE.txt
 COPY LICENSE /workspace/LICENSE
+# Mujoco Warp heightfield collision fix from the working image: index the
+# heightfield attribute arrays by geom data id, not by geom group slot
+# (models/mars/warp-heightfield-index-fix.txt records the symptom).
+COPY docker/patches/mujoco-warp-heightfield-index.patch /tmp/mujoco-warp-heightfield-index.patch
+RUN warp_root="$(python3 -c 'import mujoco, pathlib; print(pathlib.Path(mujoco.__file__).resolve().parent / "mjx/third_party/mujoco_warp")')" \
+    && test -f "$warp_root/_src/collision_convex.py" \
+    && patch --dry-run -p1 -d "$warp_root" < /tmp/mujoco-warp-heightfield-index.patch \
+    && patch -p1 -d "$warp_root" < /tmp/mujoco-warp-heightfield-index.patch \
+    && rm /tmp/mujoco-warp-heightfield-index.patch
 RUN mkdir -p /data && bash -c 'source /opt/ros/jazzy/setup.bash && colcon build --merge-install'
+# Compile the native first-return ray batch next to the installed g1_sim package.
+# src/g1_sim/native_ray/install.py performs the same compile (plus the lidar.py
+# rewrite already present in the checked-in source) behind MuJoCo 3.3.7 ABI
+# guards; lidar.py imports native_ray_batch, which loads this shared object.
+RUN WHEEL="$(python3 -c 'import mujoco, pathlib; print(pathlib.Path(mujoco.__file__).resolve().parent)')" \
+    && compiler="$(command -v cc || command -v gcc)" \
+    && libmujoco="$(printf '%s\n' "$WHEEL"/libmujoco.so* | head -n 1)" \
+    && test -n "$compiler" && test -f "$libmujoco" \
+    && "$compiler" -O3 -shared -fPIC -I"$WHEEL/include" \
+        src/g1_sim/native_ray/native_rays.c "$libmujoco" \
+        -Wl,-rpath,"$WHEEL" \
+        -o /workspace/install/lib/python3.12/site-packages/g1_sim/_g1_ray_batch.so
 
 COPY docker/entrypoint.sh /humanoid-entrypoint.sh
 ENTRYPOINT ["/humanoid-entrypoint.sh"]

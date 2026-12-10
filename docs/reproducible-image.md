@@ -235,11 +235,12 @@ the laptop. What remains is protecting that image across rebuilds:
 
 ## Recovering the laptop-only documentation commit `4104ccc`
 
-The commit exists only in the laptop checkout and its push failed. Its
-content has been recovered verbatim into this repository as
-[`mars-g1-glim-current-image.md`](mars-g1-glim-current-image.md), so the
-documentation is no longer hostage to that checkout. Until the pull request
-containing it is merged, keep the original commit safe:
+Status (2026-12-10): resolved. `4104ccc` is pushed as part of
+`origin/mars-glim-integration` (parent of the payload commit) and merged
+into this branch, and its content was recovered verbatim as
+[`mars-g1-glim-current-image.md`](mars-g1-glim-current-image.md) —
+byte-identical to the laptop copy. The original recovery instructions
+remain for reference:
 
 ```sh
 # On the laptop checkout that has 4104ccc:
@@ -261,28 +262,41 @@ non-fast-forward means rebase as above; a protected branch means push a
 different branch and open a PR instead. Do not discard `4104ccc` until the
 recreated file is merged — then the patch file can be dropped.
 
-## Inventory of not-yet-integrated changes
+## Integrated payload (merged into this branch 2026-12-10)
 
-Confirmed by the configuration document and repository inspection; Phase B's
-delta is the authoritative list:
+Phase B's delta landed in the repository as `a06653a`, pushed from the
+laptop as `origin/mars-glim-integration` and merged here by `1bea2ac`:
 
-- Mars terrain from
-  [space_robotics_gz_envs](https://github.com/AndrejOrsula/space_robotics_gz_envs)
-  with collision heightfield and no raised starting pad (not in the repo — no
-  match for "Mars" anywhere).
-- Experimental Holosoma FastSAC walking policy and its wiring (not in the
-  repo).
-- Terrain-contact and foot-collision geometry changes (not in the repo).
-- Parallel individual first-return LiDAR: the repo's `lidar.py` uses batched
-  `mj_multiRay`; the image uses individual raycasts in parallel, with
-  serial-reference tests on CPU and `warp_cuda` (tests not in the repo).
-- Separate MuJoCo viewer process with latest-state mailbox (repo viewer is
-  in-process; only the 20 FPS cap from `00cacfb` is present).
-- NVIDIA RViz launch override (stock launch hardcodes software rendering).
-- Possible laptop-side `docker/run-viewer.sh` changes; the repo now accepts
-  `--image TAG`, which covers running a variant tag without re-tagging.
-- Any other files in `4104ccc` beyond the recovered document — check
-  `4104ccc.patch` against this branch.
+- Mars terrain assets under `models/mars/` — the mesh stored as
+  `mars_terrain.obj.gz` because the raw `.obj` exceeds GitHub's 100 MB
+  per-file limit — plus the Holosoma FastSAC policy under
+  `models/policies/`.
+- Payload modules in `src/g1_sim/g1_sim/`: `mars_scene.py`,
+  `holosoma_policy.py`, `mars_foot_contact.py`, `isolated_viewer.py`,
+  `native_ray_batch.py`, `parallel_ray_batch.py`, and the modified
+  `control_panel/lidar/locomotion/node/scene/simulation.py` with the
+  `glim_slam.launch.py` that the working runs used.
+- Native ray extension sources in `src/g1_sim/native_ray/`
+  (`native_rays.c`, `install.py`, reference and smoke tests).
+- The Mujoco Warp heightfield-index fix as
+  `docker/patches/mujoco-warp-heightfield-index.patch`, regenerated
+  against the pinned `mujoco-mjx==3.3.7` wheel from the patched file
+  the image carried.
+
+The root `Dockerfile` reproduces the working image's content: `COPY
+models/...` to the runtime paths the payload reads, `gunzip` of the mesh
+back to `mars_terrain.obj`, `ENV G1_LOCOMOTION_POLICY=holosoma`, the
+Warp patch (dry-run checked) before `colcon build`, and the
+`_g1_ray_batch.so` compile into the install space after it.
+`docker/run-glim-mars.sh` is the ported working launcher (throwaway
+Xauthority, mesa→NVIDIA rewrite with an assertion, fresh `/data` run
+directory, exact `ros2 launch` arguments).
+
+Still deliberately outside the repository: `image-delta-work/` and
+`~/g1-build-contexts-rescue/` (host-side extraction workspaces), the
+`/tmp/g1-*-patch.py` scratch scripts (reference only), run logs
+(`*.log`, `*.jsonl`), and `4104ccc.patch` (its content is committed as
+[`mars-g1-glim-current-image.md`](mars-g1-glim-current-image.md)).
 
 ## Guarantees and non-guarantees of these helpers
 
@@ -300,9 +314,13 @@ delta is the authoritative list:
 
 `tests/test_reproducibility_toolkit.py` exercises all three scripts against
 a fake `docker` (16 tests), including the never-delete guarantees and
-`--context` pass-through, and `tests/test_viewer_script.py` covers `--image`
-(31 tests). Run them with:
+`--context` pass-through; `tests/test_viewer_script.py` covers `--image`
+(31 tests); `tests/test_mars_image_integration.py` checks the payload's
+Dockerfile glue, asset-path contracts, the Warp patch, and
+`docker/run-glim-mars.sh` (20 tests, skipping launcher/asset assertions
+where those files are absent, e.g. inside the CI image). Run them with:
 
 ```sh
-python3 -m unittest tests.test_reproducibility_toolkit tests.test_viewer_script -v
+python3 -m unittest tests.test_reproducibility_toolkit tests.test_viewer_script \
+  tests.test_mars_image_integration -v
 ```
