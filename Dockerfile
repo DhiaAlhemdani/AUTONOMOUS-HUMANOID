@@ -115,7 +115,7 @@ COPY scripts /workspace/scripts
 COPY wheelhouse/SHA256SUMS /workspace/wheelhouse/SHA256SUMS
 COPY gpu-wheelhouse/SHA256SUMS /workspace/gpu-wheelhouse/SHA256SUMS
 # Source configuration is included for offline regression tests.
-COPY Dockerfile docker-compose.yml /workspace/
+COPY Dockerfile docker-compose.yml .dockerignore /workspace/
 # Ship every helper script and patch next to the tests that exercise them;
 # the toolkit tests fail closed when their subject script is missing.
 COPY docker/ /workspace/docker/
