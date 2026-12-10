@@ -14,8 +14,8 @@ from std_msgs.msg import String
 from .control_state import HoldControl
 
 # Conservative starting commands; higher settings remain user-selectable and unvalidated.
-DEFAULT_SPEED = 0.4
-DEFAULT_YAW = 0.2
+DEFAULT_SPEED = 0.15
+DEFAULT_YAW = 0.15
 
 
 class PanelNode(Node):
@@ -83,11 +83,13 @@ class ControlPanel:
                                                ('↷ RIGHT', 'right', 1, 2), ('BACK', 'backward', 2, 1)]:
             button = ttk.Button(controls, text=label, style='Move.TButton', takefocus=False)
             button.grid(row=row, column=column, sticky='ew', padx=3, pady=3)
+            if direction == 'backward':
+                button.state(['disabled'])
             button.bind('<ButtonPress-1>', lambda event, d=direction: self.press(d))
             button.bind('<Leave>', self.leave)
         ttk.Button(controls, text='STOP', style='Stop.TButton', command=self.stop, takefocus=False).grid(
             row=1, column=1, sticky='ew', padx=3, pady=3)
-        ttk.Label(frame, text='Left / right turn while moving forward. Reverse max: 0.5 m/s.', style='Body.TLabel').pack(anchor='w', pady=(12, 4))
+        ttk.Label(frame, text='Left / right turn while moving forward. Back is disabled.', style='Body.TLabel').pack(anchor='w', pady=(12, 4))
 
         self.speed = tk.DoubleVar(value=DEFAULT_SPEED)
         self.yaw = tk.DoubleVar(value=DEFAULT_YAW)
@@ -110,6 +112,8 @@ class ControlPanel:
         return self.node.pub.get_subscription_count() > 0
 
     def press(self, direction):
+        if direction == 'backward':
+            return
         if self.state.press(direction, self.connected()):
             self.send_current()
 

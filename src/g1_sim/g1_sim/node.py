@@ -179,7 +179,11 @@ class G1SimNode(Node):
             # Only import the windowing backend when requested; headless stays default.
             import mujoco.viewer
             try:
-                self.viewer = mujoco.viewer.launch_passive(self.sim.model, self.sim.data)
+                from .isolated_viewer import IsolatedViewer
+                self.viewer = IsolatedViewer(
+                    self.sim.model, self.sim.data,
+                    self.get_parameter('viewer_max_fps').value,
+                )
             except Exception as exc:
                 raise RuntimeError(
                     'Cannot start the MuJoCo viewer. Check DISPLAY, X11 access, '
@@ -193,7 +197,7 @@ class G1SimNode(Node):
             JointState, '/g1_sim/joint_position_commands', self.on_command, 10)
         if self.sim.locomotion is not None:
             self.create_subscription(Twist, '/g1/cmd_vel', self.on_velocity_command, 10)
-            self.get_logger().warn('EXPERIMENTAL locomotion policy active: simulation only; /g1/cmd_vel requires a continuous command stream. Yaw commands beyond +/-0.2 rad/s exceed the published policy range and are unvalidated.')
+            self.get_logger().warn('EXPERIMENTAL locomotion policy active: simulation only; /g1/cmd_vel requires a continuous command stream. High-speed commands and rough terrain remain unvalidated.')
         self.startup_readiness = None
         self._startup_last_check = self._startup_last_report = 0.0
         if self.experiment_startup_barrier:
@@ -218,7 +222,7 @@ class G1SimNode(Node):
 
     def on_command(self, msg):
         try:
-            with self.viewer.lock() if self.viewer else nullcontext():
+            with nullcontext():
                 self.sim.set_positions(msg.name, msg.position)
         except (ValueError, TypeError) as exc:
             self.get_logger().warning(f'Ignoring invalid position command: {exc}')
@@ -228,7 +232,7 @@ class G1SimNode(Node):
             unused = np.array([msg.linear.z, msg.angular.x, msg.angular.y])
             if not np.isfinite(unused).all() or np.any(unused != 0):
                 raise ValueError('Only linear x/y and angular z are supported')
-            with self.viewer.lock() if self.viewer else nullcontext():
+            with nullcontext():
                 self.sim.set_velocity_command(msg.linear.x, msg.linear.y, msg.angular.z)
                 self.velocity_watchdog.accepted(time.monotonic())
         except (ValueError, TypeError) as exc:
@@ -273,7 +277,7 @@ class G1SimNode(Node):
             return
         tick_started = time.perf_counter()
         # The passive viewer runs on another thread; coordinate access to MjData.
-        with self.viewer.lock() if self.viewer else nullcontext():
+        with nullcontext():
             if self.sim.locomotion is not None and self.velocity_watchdog.expired(time.monotonic()):
                 self.sim.set_velocity_command(0., 0., 0.)
                 self.get_logger().info('Velocity command timed out; requesting zero velocity.')
@@ -310,8 +314,8 @@ class G1SimNode(Node):
         if self.viewer:
             if self.viewer.is_running():
                 if self.viewer_rate.due(time.monotonic()):
-                    with self.performance.measure('viewer_sync'):
-                        self.viewer.sync()
+                    with self.performance.measure('viewer_snapshot'):
+                        self.viewer.submit()
             else:
                 self.viewer.close()
                 self.viewer = None
