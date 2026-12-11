@@ -98,7 +98,7 @@ class GlimAdapterTest(unittest.TestCase):
     def test_launch_requires_upstream_and_a_fresh_directory(self):
         modules = {
             'launch': types.SimpleNamespace(LaunchDescription=Stub),
-            'launch.actions': types.SimpleNamespace(DeclareLaunchArgument=Stub, OpaqueFunction=Stub, RegisterEventHandler=Stub, EmitEvent=Stub),
+            'launch.actions': types.SimpleNamespace(DeclareLaunchArgument=Stub, ExecuteProcess=Stub, OpaqueFunction=Stub, RegisterEventHandler=Stub, EmitEvent=Stub),
             'launch.event_handlers': types.SimpleNamespace(OnProcessExit=Stub),
             'launch.events': types.SimpleNamespace(Shutdown=Stub),
             'launch.conditions': types.SimpleNamespace(IfCondition=Stub),

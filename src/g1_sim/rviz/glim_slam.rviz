@@ -34,7 +34,7 @@ Visualization Manager:
       Enabled: true
       Value: true
       Topic:
-        Value: /g1/visual_markers
+        Value: /g1/visual_markers_gt
         Reliability Policy: Reliable
         Durability Policy: Transient Local
         History Policy: Keep Last
