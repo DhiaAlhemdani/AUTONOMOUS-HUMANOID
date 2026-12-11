@@ -202,10 +202,11 @@ def _start_nodes(context):
                          'Odom/GuessSmoothingDelay': ParameterValue(LaunchConfiguration('icp_guess_smoothing'), value_type=str),
                          'Icp/VoxelSize': ParameterValue('0.08', value_type=str),
                          'Icp/MaxCorrespondenceDistance': ParameterValue('0.25', value_type=str),
-                         # Absorb runner warmup stalls without dropping geometry
-                         # frames (dropped input = icp stamp gaps the recorder
-                         # rejects). Keyed by both pre- and post-remap names so
-                         # the override applies regardless of resolution order.
+                         # Best-effort: buffers warmup stalls instead of
+                         # dropping geometry frames (drops = icp stamp gaps the
+                         # recorder rejects) if the node opts into QoS
+                         # overrides; inert and harmless otherwise. Keyed by
+                         # both pre- and post-remap topic names.
                          'qos_overrides./g1/fusion/geometry.subscription.depth': 50,
                          'qos_overrides.scan_cloud.subscription.depth': 50}],
             remappings=[('scan_cloud', '/g1/fusion/geometry'), ('odom', '/g1/fusion/icp_odom')])
