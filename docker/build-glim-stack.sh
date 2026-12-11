@@ -61,7 +61,9 @@ while (($#)); do
                 echo '--build-arg requires KEY=VALUE.' >&2
                 exit 2
             fi
-            build_args+=("$2"); shift ;;
+            # Store the flag too: a bare KEY=VALUE would be parsed by
+            # `docker build` as the context path, pushing `.` out of place.
+            build_args+=("--build-arg" "$2"); shift ;;
         --overlay)
             if (($# < 2)) || [[ -z "${2:-}" ]]; then
                 echo '--overlay requires a Dockerfile path.' >&2
