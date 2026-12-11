@@ -203,6 +203,28 @@ runs `rmi`, `prune`, or `volume rm`.
          were observed; loop closure and route accuracy need controlled
          trials). Do not treat a smooth window as validation.
 
+### Wheelhouse curation for offline builds
+
+If the container's network delivers a corrupted wheel (observed as
+`THESE PACKAGES DO NOT MATCH THE HASHES FROM THE REQUIREMENTS FILE` with a
+genuine pin and wrong received bytes — roughly one file per build attempt),
+fetch the closure host-side where retries are cheap:
+
+```sh
+pip download --dest wheelhouse -r requirements.txt   # pip verifies each pin
+cd wheelhouse && sha256sum *.whl > SHA256SUMS && cd ..
+```
+
+Then **remove wheels the base image already provides** before rebuilding:
+the offline install loop must not shadow Debian-owned packages — a shadow
+attempt fails with `Cannot uninstall ... RECORD file not found`. Known
+base-provided packages as of Jazzy: `packaging` (24.0), `zipp` (1.0.0);
+same-version `numpy` is skipped safely by pip. `pip install -r` accepts
+the base versions (they satisfy the unpinned transitive requirements), so
+dropping those wheels costs nothing. Commit the pinned `requirements.txt`
+and the regenerated `wheelhouse/SHA256SUMS` together so the build records
+`git_dirty: false`.
+
 ## Phase D — Status: the working image already carries `glim-gpu`
 
 As of 2026-12-10 the working image is tagged `autonomous-humanoid:glim-gpu`
