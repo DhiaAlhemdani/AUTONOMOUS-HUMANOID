@@ -55,9 +55,15 @@ class WiringTest(unittest.TestCase):
         self.assertIn('Value: /g1/visual_markers_gt', source)
         self.assertNotIn('Value: /g1/visual_markers\n', source)
 
+    def test_sim_snapshots_visuals_every_tick(self):
+        source = (ROOT / 'src/g1_sim/g1_sim/node.py').read_text()
+        self.assertIn('visuals = self.robot_visuals.snapshot() if self.robot_visuals else None', source)
+        self.assertNotIn('tick_count % 20 == 0', source)
+
     def test_launcher_mounts_bridge_module_and_rviz_config(self):
         source = (ROOT / 'docker/run-glim-mars.sh').read_text()
         self.assertIn('gt_display_anchor.py:/workspace/install/lib/python3.12/site-packages/g1_sim/gt_display_anchor.py:ro', source)
+        self.assertIn('g1_sim/node.py:/workspace/install/lib/python3.12/site-packages/g1_sim/node.py:ro', source)
         self.assertIn('glim_slam.rviz:/workspace/install/share/g1_sim/rviz/glim_slam.rviz:ro', source)
         # The launch file now comes from the repo, not from inside the image.
         self.assertIn('"$repo/src/g1_sim/launch/glim_slam.launch.py"', source)

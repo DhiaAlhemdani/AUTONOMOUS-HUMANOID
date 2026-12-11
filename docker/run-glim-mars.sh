@@ -97,6 +97,7 @@ exec "${docker_cmd[@]}" run --rm -it --name g1-sim --gpus all \
     -v "$tmp/Xauthority:/tmp/.g1-Xauthority:ro" \
     -v "$tmp/glim_slam.launch.py:/workspace/install/share/g1_sim/launch/glim_slam.launch.py:ro" \
     -v "$repo/src/g1_sim/g1_sim/gt_display_anchor.py:/workspace/install/lib/python3.12/site-packages/g1_sim/gt_display_anchor.py:ro" \
+    -v "$repo/src/g1_sim/g1_sim/node.py:/workspace/install/lib/python3.12/site-packages/g1_sim/node.py:ro" \
     -v "$repo/src/g1_sim/rviz/glim_slam.rviz:/workspace/install/share/g1_sim/rviz/glim_slam.rviz:ro" \
     -v g1-rtabmap:/data \
     "$image" ros2 launch g1_sim glim_slam.launch.py \

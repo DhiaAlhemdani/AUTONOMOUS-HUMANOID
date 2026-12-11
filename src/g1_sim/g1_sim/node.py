@@ -293,8 +293,9 @@ class G1SimNode(Node):
             images = None
             lidar_sample = None
             with self.performance.measure('visual_markers'):
-                visuals = (self.robot_visuals.snapshot()
-                           if self.robot_visuals and self.tick_count % 20 == 0 else None)
+                # Every 10 ms tick: a 5 Hz snapshot made the legs trail the
+                # MuJoCo viewer by up to 200 ms of swing motion.
+                visuals = self.robot_visuals.snapshot() if self.robot_visuals else None
             if self.sensors and self.tick_count % 10 == 0:
                 if self.rgbd_enabled:
                     try:
