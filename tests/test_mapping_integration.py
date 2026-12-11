@@ -204,6 +204,18 @@ class MappingIntegrationTest(unittest.TestCase):
                                 and gate_status and json.loads(gate_status[-1].data)['published'] > 0
                                 and os.path.isfile(recording)):
                             break
+                        # The recorder never recovers once it rejects the file or
+                        # exits - fail fast with its reason instead of burning the
+                        # whole 1800 s deadline first. Peek through a separate
+                        # handle: seeking the shared fd would move the child's
+                        # write offset and corrupt the log.
+                        with open(os.path.join(directory, 'fusion.log'), 'rb') as peek:
+                            peek.seek(0, os.SEEK_END)
+                            peek.seek(max(0, peek.tell() - 16384))
+                            tail = peek.read().decode(errors='replace')
+                        if 'Fusion recording failed' in tail or (
+                                'g1_fusion_recorder' in tail and 'process has died' in tail):
+                            break
                     log.flush()
                     log.seek(0)
                     text = log.read()

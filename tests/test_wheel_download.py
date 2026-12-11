@@ -105,10 +105,10 @@ class FetchWheelTest(unittest.TestCase):
             opener.assert_not_called()
         self.assertEqual(self.path.read_bytes(), b'bad')
 
-    def test_default_cli_fetches_both_packages(self):
+    def test_default_cli_fetches_all_cpu_wheels(self):
         with patch.object(sys, 'argv', ['fetch_wheels.py']), patch('fetch_wheels.fetch') as download:
             self.assertEqual(fetch_wheels.main(), 0)
-        self.assertEqual(download.call_count, 2)
+        self.assertEqual(download.call_count, len(fetch_wheels.WHEELS))
 
     def test_gpu_group_fetches_each_gpu_wheel_only_once(self):
         with patch.object(sys, 'argv', ['fetch_wheels.py', 'gpu', 'jaxlib']), patch('fetch_wheels.fetch') as download:
