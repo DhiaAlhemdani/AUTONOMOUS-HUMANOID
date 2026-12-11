@@ -29,6 +29,21 @@ Visualization Manager:
       Color Transformer: AxisColor
       Position Transformer: XYZ
       Decay Time: 0
+    - Class: rviz_default_plugins/PointCloud2
+      Name: GLIM Live Map
+      Enabled: true
+      Value: true
+      Topic:
+        Value: /glim_ros/aligned_points
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Depth: 10
+      Style: Points
+      Size (Pixels): 3
+      Color Transformer: AxisColor
+      Position Transformer: XYZ
+      Decay Time: 30
     - Class: rviz_default_plugins/MarkerArray
       Name: G1 Visual Model
       Enabled: true

@@ -79,6 +79,15 @@ class WiringTest(unittest.TestCase):
         self.assertIn("'-m', 'g1_sim.gt_display_anchor'", source)
         self.assertIn("'use_sim_time:=true'", source)
 
+    def test_rviz_accumulates_per_frame_scans_into_a_live_map(self):
+        # glim_ros throttles /glim_ros/map to one publish per 10 s, so the
+        # per-frame aligned scan with a decay longer than that throttle is
+        # what keeps map generation in step with G1's motion.
+        source = (ROOT / 'src/g1_sim/rviz/glim_slam.rviz').read_text()
+        self.assertIn('Value: /glim_ros/aligned_points', source)
+        self.assertIn('Decay Time: 30', source)
+        self.assertIn('Value: /glim_ros/map', source)
+
     def test_glim_rviz_reads_the_gt_marker_topic(self):
         source = (ROOT / 'src/g1_sim/rviz/glim_slam.rviz').read_text()
         self.assertIn('Value: /g1/visual_markers_gt', source)
