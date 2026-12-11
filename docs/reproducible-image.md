@@ -255,6 +255,48 @@ the laptop. What remains is protecting that image across rebuilds:
   validated repository build, while the durable alias and the Phase A tar
   preserve the pre-integration working image for comparison and rollback.
 
+## Phase E — Single-image runtime build (preferred for routine rebuilds)
+
+The three-stage chain (`./docker/build-glim-stack.sh`) puts `sim` *below*
+`glim`, so any change to `src/`, `scripts/`, `wheelhouse/`, `models/` or the
+root `Dockerfile` invalidates the GTSAM/GLIM layers and recompiles them
+(30–90 min plus re-downloads). `docker/Dockerfile.runtime` is a
+self-contained multi-stage build with the order inverted:
+
+```
+cuda_toolkit → base (apt, ROS, GUI) → native (GTSAM, gtsam_points, GLIM CPU)
+             → cuda_native (CUDA toolkit, gtsam_points CUDA, GLIM CUDA, probe)
+             → runtime (pip, models, kiss-icp, src, colcon, tests, docs)
+```
+
+Pinned native builds sit at the bottom, everything volatile at the top: a
+`src/` edit re-runs only the light tail (a colcon that is Python-plus-KISS
+plus the bulk copies — minutes), and the pinned clones never re-download
+unless their revision, the base image, or the apt set changes.
+
+```sh
+./docker/build-runtime.sh --context default
+# optional build args:
+#   --build-arg GLIM_BUILD_JOBS=$(nproc)     # default 1 (memory-safe)
+#   --build-arg GLIM_CUDA_ARCHITECTURES=86   # non-Turing GPUs
+#   --skip-existing                          # no-op when the tag exists
+```
+
+- Tags `autonomous-humanoid:glim-gpu` — the same tag the chain's final stage
+  uses — so `run-glim-mars.sh`, `docker/Dockerfile.glim-fixture` and the
+  Phase D end state are unchanged.
+- Writes `stack-build-runtime-<UTC>.log` and the usual
+  `stack-build-manifest-<UTC>.json` provenance manifest; never removes or
+  re-tags an existing image.
+- First build costs about the same as the old full stack (the CUDA base is
+  already pulled and the revision pins are identical); every later `src/`
+  rebuild is the light tail only.
+- `docker/Dockerfile.glim*`, `./docker/build-glim-stack.sh` and the CI build
+  of the root `Dockerfile` remain untouched (tests pin their structure; CI
+  still produces `autonomous-humanoid:ci`).
+- Fixture overlay after a runtime build:
+  `docker build --network=host -f docker/Dockerfile.glim-fixture -t autonomous-humanoid:glim-fixture .`
+
 ## Recovering the laptop-only documentation commit `4104ccc`
 
 Status (2026-12-10): resolved. `4104ccc` is pushed as part of

@@ -24,6 +24,8 @@ SCRIPTS = (
     ROOT / 'docker/image-delta.sh',
     ROOT / 'docker/build-glim-stack.sh',
     ROOT / 'docker/run-viewer.sh',
+    # Appended (not inserted): tests index SCRIPTS positionally.
+    ROOT / 'docker/build-runtime.sh',
 )
 
 SHIM = r'''#!/usr/bin/env python3

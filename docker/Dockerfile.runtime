@@ -1,0 +1,351 @@
+# syntax=docker/dockerfile:1
+# Single-image runtime: simulation + GLIM (CPU and CUDA) in ONE build chain.
+#
+# Ordering rule: stable heavy layers (OS/apt, pinned native builds) sit BELOW
+# volatile light layers (pip, models, src, tests, docs). The three-stage stack
+# (docker/build-glim-stack.sh) put sim BELOW glim, so ANY change to src/,
+# scripts/, wheelhouse/, models/ or this repo's root Dockerfile recompiled
+# GTSAM/GLIM (30-90 min plus re-downloads). Here a src/ edit re-runs only the
+# light tail, and the pinned clones never re-download unless their revision,
+# the base image, or the apt set changes.
+#
+# Self-contained: no `FROM autonomous-humanoid:*`. The final stage is tagged
+# autonomous-humanoid:glim-gpu by docker/build-runtime.sh, so run-glim-mars.sh,
+# docker/Dockerfile.glim-fixture and the Phase D end state keep working.
+#
+# glim_ros (koide3/glim_ros2 @ GLIM_ROS_REV) declares no g1_sim dependency in
+# its package.xml, and g1_sim is pure ament_python - GLIM therefore compiles
+# BEFORE src/ exists. The `source /workspace/install/setup.bash` lines from
+# docker/Dockerfile.glim* are deliberately dropped in the native stages; the
+# workspace is only needed from the runtime stage down.
+ARG CUDA_IMAGE=nvidia/cuda:12.6.3-devel-ubuntu24.04
+
+# Stable: NVIDIA toolkit files, copied into the chain later. Only re-pulls if
+# the tag itself moves.
+FROM ${CUDA_IMAGE} AS cuda_toolkit
+
+# Stable: OS, ROS, GUI and native toolchain. The root Dockerfile's two apt
+# sets and docker/Dockerfile.glim's build set are merged into one layer at the
+# bottom of the chain so they invalidate as rarely as possible.
+FROM ros:jazzy-ros-base AS base
+
+LABEL org.opencontainers.image.title="Autonomous Humanoid" \
+      org.opencontainers.image.description="ROS 2 Jazzy and MuJoCo G1 simulation foundation" \
+      org.opencontainers.image.source="https://github.com/DhiaAlhemdani/AUTONOMOUS-HUMANOID" \
+      org.opencontainers.image.licenses="MIT AND BSD-3-Clause AND Apache-2.0"
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    MUJOCO_GL=egl \
+    EGL_PLATFORM=surfaceless \
+    LIBGL_ALWAYS_SOFTWARE=1 \
+    WARP_CACHE_PATH=/var/cache/g1-warp/1.9.1 \
+    G1_PHYSICS_BACKEND=warp_cuda
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git patch libeigen3-dev libtbb-dev robin-map-dev libgl1 libegl1 libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libx11-6 libxcursor1 \
+    libxi6 libxinerama1 libxrandr2 python3-pip python3-colcon-common-extensions \
+    ros-jazzy-sensor-msgs ros-jazzy-rosgraph-msgs ros-jazzy-tf2-ros \
+    ros-jazzy-rtabmap-slam ros-jazzy-rtabmap-odom \
+    ros-jazzy-robot-localization ros-jazzy-imu-filter-madgwick \
+    build-essential cmake libboost-all-dev libfmt-dev libspdlog-dev \
+    ros-jazzy-ament-cmake-auto ros-jazzy-cv-bridge ros-jazzy-image-transport \
+    ros-jazzy-rosbag2-cpp ros-jazzy-rosbag2-compression \
+    ros-jazzy-rviz2 ros-jazzy-visualization-msgs python3-yaml python3-tk xvfb xauth \
+    && rm -rf /var/lib/apt/lists/*
+
+# Stable: pinned native heavyweights - GTSAM, gtsam_points, GLIM (CPU).
+FROM base AS native
+
+ENV LD_LIBRARY_PATH=/usr/local/lib:${LD_LIBRARY_PATH}
+
+ARG GTSAM_REV=3ad4b4c3cb28394c9597f48fa02dad361c8450e3
+ARG GTSAM_POINTS_REV=00f9fca52b8a24abce3d7ce04f290f135a7615e6
+ARG GLIM_REV=241484f0cbc7886649d4c2566c5518f7e6fcd8d9
+ARG GLIM_ROS_REV=dc567a1d17c69a6deb8e2f275d0d5c90af6990b0
+ARG GLIM_BUILD_JOBS=1
+
+# GTSAM 4.3a0 and gtsam_points v1.2.0, with unstable and CPU support.
+# Limit parallelism to reduce memory pressure; never use -march=native in an image.
+RUN git init -q /tmp/gtsam \
+    && git -C /tmp/gtsam remote add origin https://github.com/borglab/gtsam.git \
+    && git -C /tmp/gtsam fetch -q --depth 1 origin "$GTSAM_REV" \
+    && git -C /tmp/gtsam checkout -q --detach FETCH_HEAD \
+    && cmake -S /tmp/gtsam -B /tmp/gtsam-build -DCMAKE_BUILD_TYPE=Release \
+       -DGTSAM_BUILD_TESTS=OFF -DGTSAM_BUILD_EXAMPLES_ALWAYS=OFF \
+       -DGTSAM_BUILD_UNSTABLE=ON -DGTSAM_USE_SYSTEM_EIGEN=ON \
+       -DGTSAM_BUILD_WITH_MARCH_NATIVE=OFF -DGTSAM_WITH_TBB=OFF \
+    && cmake --build /tmp/gtsam-build --parallel "$GLIM_BUILD_JOBS" \
+    && cmake --install /tmp/gtsam-build \
+    && mkdir -p /opt/humanoid/licenses/gtsam \
+    && cp /tmp/gtsam/LICENSE* /opt/humanoid/licenses/gtsam/ \
+    && rm -rf /tmp/gtsam /tmp/gtsam-build && ldconfig
+
+RUN git init -q /tmp/gtsam_points \
+    && git -C /tmp/gtsam_points remote add origin https://github.com/koide3/gtsam_points.git \
+    && git -C /tmp/gtsam_points fetch -q --depth 1 origin "$GTSAM_POINTS_REV" \
+    && git -C /tmp/gtsam_points checkout -q --detach FETCH_HEAD \
+    && cmake -S /tmp/gtsam_points -B /tmp/gtsam-points-build -DCMAKE_BUILD_TYPE=Release \
+       -DBUILD_WITH_CUDA=OFF -DBUILD_WITH_TBB=OFF -DBUILD_WITH_OPENMP=ON \
+       -DBUILD_WITH_MARCH_NATIVE=OFF \
+    && cmake --build /tmp/gtsam-points-build --parallel "$GLIM_BUILD_JOBS" \
+    && cmake --install /tmp/gtsam-points-build \
+    && mkdir -p /opt/humanoid/licenses/gtsam_points \
+    && cp /tmp/gtsam_points/LICENSE /opt/humanoid/licenses/gtsam_points/ \
+    && rm -rf /tmp/gtsam_points /tmp/gtsam-points-build && ldconfig
+
+# Isolate our GTSAM from the ROS Jazzy GTSAM. Both expose libgtsam.so.4,
+# but 4.2 and 4.3 have incompatible C++ ABIs. Keep the expensive source builds
+# above cacheable and copy their relocatable CMake packages to a private prefix.
+RUN mkdir -p /opt/glim-deps/include /opt/glim-deps/lib/cmake \
+    && cp -a /usr/local/include/gtsam /usr/local/include/gtsam_unstable \
+       /usr/local/include/gtsam_points /usr/local/include/nanoflann.hpp /opt/glim-deps/include/ \
+    && cp -a /usr/local/lib/libgtsam* /usr/local/lib/libmetis-gtsam* \
+       /usr/local/lib/libcephes-gtsam* /usr/local/lib/libCppUnitLite.a /opt/glim-deps/lib/ \
+    && cp -a /usr/local/lib/cmake/GTSAM /usr/local/lib/cmake/GTSAM_UNSTABLE \
+       /usr/local/lib/cmake/GTSAMCMakeTools /usr/local/lib/cmake/gtsam_points /opt/glim-deps/lib/cmake/
+
+COPY docker/verify-glim-linkage.sh /usr/local/bin/verify-glim-linkage
+
+# Build the actual upstream implementation and ROS wrapper in a separate overlay.
+# No /workspace source: glim_ros has no g1_sim dependency at this revision.
+RUN mkdir -p /opt/glim_ws/src \
+    && git init -q /opt/glim_ws/src/glim \
+    && git -C /opt/glim_ws/src/glim remote add origin https://github.com/koide3/glim.git \
+    && git -C /opt/glim_ws/src/glim fetch -q --depth 1 origin "$GLIM_REV" \
+    && git -C /opt/glim_ws/src/glim checkout -q --detach FETCH_HEAD \
+    && git init -q /opt/glim_ws/src/glim_ros2 \
+    && git -C /opt/glim_ws/src/glim_ros2 remote add origin https://github.com/koide3/glim_ros2.git \
+    && git -C /opt/glim_ws/src/glim_ros2 fetch -q --depth 1 origin "$GLIM_ROS_REV" \
+    && git -C /opt/glim_ws/src/glim_ros2 checkout -q --detach FETCH_HEAD \
+    && mkdir -p /opt/humanoid/licenses/glim \
+    && cp /opt/glim_ws/src/glim/LICENSE /opt/humanoid/licenses/glim/ \
+    && cp /opt/glim_ws/src/glim_ros2/package.xml /opt/humanoid/licenses/glim/glim_ros2-package.xml \
+    && CMAKE_BUILD_PARALLEL_LEVEL="$GLIM_BUILD_JOBS" bash -c 'source /opt/ros/jazzy/setup.bash && export LD_LIBRARY_PATH=/opt/glim-deps/lib:${LD_LIBRARY_PATH:-} && cd /opt/glim_ws && colcon build --merge-install --packages-select glim glim_ros --parallel-workers 1 --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_WITH_CUDA=OFF -DBUILD_WITH_VIEWER=OFF -DBUILD_WITH_OPENCV=OFF -DBUILD_WITH_CV_BRIDGE=OFF -DGTSAM_DIR=/opt/glim-deps/lib/cmake/GTSAM -DGTSAM_UNSTABLE_DIR=/opt/glim-deps/lib/cmake/GTSAM_UNSTABLE -Dgtsam_points_DIR=/opt/glim-deps/lib/cmake/gtsam_points -DCMAKE_CXX_FLAGS=-I/opt/glim-deps/include' \
+    && test -f /opt/glim_ws/install/lib/libodometry_estimation_cpu.so \
+    && test -f /opt/glim_ws/install/lib/libsub_mapping.so \
+    && test -f /opt/glim_ws/install/lib/libglobal_mapping.so \
+    && test -f /opt/glim_ws/install/lib/librviz_viewer.so \
+    && test -x /opt/glim_ws/install/lib/glim_ros/glim_rosnode \
+    && bash -c 'source /opt/ros/jazzy/setup.bash && source /opt/glim_ws/install/setup.bash && export LD_LIBRARY_PATH=/opt/glim-deps/lib:${LD_LIBRARY_PATH:-} && verify-glim-linkage /opt/glim-deps/lib /opt/glim_ws/install/lib/glim_ros/glim_rosnode /opt/glim_ws/install/lib/libodometry_estimation_cpu.so /opt/glim_ws/install/lib/libsub_mapping.so /opt/glim_ws/install/lib/libglobal_mapping.so /opt/glim_ws/install/lib/librviz_viewer.so' \
+    && rm -rf /opt/glim_ws/src /opt/glim_ws/build /opt/glim_ws/log
+
+# The smoke test needs g1_sim's GLIM config but not the g1_sim build: copy the
+# config directly (src/ will overwrite the same files later, identically).
+COPY src/g1_sim/glim_config/ /workspace/install/share/g1_sim/glim_config/
+
+# Exercise actual module loading and global-shutter preprocessing at image build
+# time. The synthetic scan is a loader smoke test, not a SLAM accuracy test.
+COPY tools/glim_smoke /tmp/glim-smoke
+RUN python3 -c 'import struct; f=open("/tmp/glim-scan.bin", "wb"); [f.write(struct.pack("<fff", 2.0+i*0.01, 1.0+j*0.01, 0.5+(i+j)*0.001)) for i in range(40) for j in range(40)]; f.close()' \
+    && bash -c 'source /opt/ros/jazzy/setup.bash && source /opt/glim_ws/install/setup.bash && export LD_LIBRARY_PATH=/opt/glim-deps/lib:${LD_LIBRARY_PATH:-} && cmake -S /tmp/glim-smoke -B /tmp/glim-smoke-build -DGTSAM_DIR=/opt/glim-deps/lib/cmake/GTSAM -DGTSAM_UNSTABLE_DIR=/opt/glim-deps/lib/cmake/GTSAM_UNSTABLE -Dgtsam_points_DIR=/opt/glim-deps/lib/cmake/gtsam_points -DCMAKE_CXX_FLAGS=-I/opt/glim-deps/include && cmake --build /tmp/glim-smoke-build --parallel 1 && /tmp/glim-smoke-build/g1_glim_smoke /workspace/install/share/g1_sim/glim_config /tmp/glim-scan.bin' \
+    && rm -rf /tmp/glim-smoke /tmp/glim-smoke-build /tmp/glim-scan.bin
+
+# Stable: CUDA-enabled pieces. Same pinned revisions as the CPU stage; only
+# this stage and cuda_toolkit know CUDA exists.
+FROM native AS cuda_native
+
+ARG GTSAM_POINTS_REV=00f9fca52b8a24abce3d7ce04f290f135a7615e6
+ARG GLIM_REV=241484f0cbc7886649d4c2566c5518f7e6fcd8d9
+ARG GLIM_ROS_REV=dc567a1d17c69a6deb8e2f275d0d5c90af6990b0
+# RTX 2060 is compute capability 7.5. Override for other GPUs, e.g. 86 or 89.
+# Both native code and PTX are emitted by CMake for the specified architecture.
+ARG GLIM_CUDA_ARCHITECTURES=75
+ARG GLIM_BUILD_JOBS=1
+
+COPY --from=cuda_toolkit /usr/local/cuda-12.6 /usr/local/cuda-12.6
+RUN ln -sfn /usr/local/cuda-12.6 /usr/local/cuda
+ENV PATH=/usr/local/cuda/bin:${PATH} CUDA_HOME=/usr/local/cuda
+
+# Install CUDA-enabled points into GLIM's isolated GTSAM prefix, without
+# modifying the CPU image or the ROS-supplied GTSAM.
+RUN git init -q /tmp/gtsam_points_gpu \
+    && git -C /tmp/gtsam_points_gpu remote add origin https://github.com/koide3/gtsam_points.git \
+    && git -C /tmp/gtsam_points_gpu fetch -q --depth 1 origin "$GTSAM_POINTS_REV" \
+    && git -C /tmp/gtsam_points_gpu checkout -q --detach FETCH_HEAD \
+    && cmake -S /tmp/gtsam_points_gpu -B /tmp/gtsam-points-gpu-build -DCMAKE_BUILD_TYPE=Release \
+       -DCMAKE_INSTALL_PREFIX=/opt/glim-deps -DGTSAM_DIR=/opt/glim-deps/lib/cmake/GTSAM \
+       -DGTSAM_UNSTABLE_DIR=/opt/glim-deps/lib/cmake/GTSAM_UNSTABLE \
+       -DBUILD_WITH_CUDA=ON -DBUILD_WITH_TBB=OFF -DBUILD_WITH_OPENMP=ON \
+       -DBUILD_WITH_MARCH_NATIVE=OFF -DCMAKE_CXX_FLAGS=-I/opt/glim-deps/include \
+       -DCMAKE_CUDA_FLAGS=-I/opt/glim-deps/include -DCMAKE_CUDA_ARCHITECTURES="$GLIM_CUDA_ARCHITECTURES" \
+    && cmake --build /tmp/gtsam-points-gpu-build --parallel "$GLIM_BUILD_JOBS" \
+    && cmake --install /tmp/gtsam-points-gpu-build \
+    && test -f /opt/glim-deps/lib/libgtsam_points_cuda.so \
+    && grep -Eq '^set\(GTSAM_POINTS_USE_CUDA 1\)' /opt/glim-deps/lib/cmake/gtsam_points/gtsam_points-config.cmake \
+    && rm -rf /tmp/gtsam_points_gpu /tmp/gtsam-points-gpu-build
+
+# Rebuild both GLIM and its ROS wrapper with CUDA enabled: the ROS wrapper
+# registers GPU nonlinear-factor linearization when BUILD_WITH_CUDA is ON.
+# The pinned wrapper needs synchronized frame/pose snapshots when an optimizer
+# update does not insert a new submap. Fail the build if the patch no longer fits.
+COPY docker/patches/glim_ros2-map-snapshot.patch /tmp/glim_ros2-map-snapshot.patch
+RUN mkdir -p /opt/glim_gpu_ws/src \
+    && git init -q /opt/glim_gpu_ws/src/glim \
+    && git -C /opt/glim_gpu_ws/src/glim remote add origin https://github.com/koide3/glim.git \
+    && git -C /opt/glim_gpu_ws/src/glim fetch -q --depth 1 origin "$GLIM_REV" \
+    && git -C /opt/glim_gpu_ws/src/glim checkout -q --detach FETCH_HEAD \
+    && git init -q /opt/glim_gpu_ws/src/glim_ros2 \
+    && git -C /opt/glim_gpu_ws/src/glim_ros2 remote add origin https://github.com/koide3/glim_ros2.git \
+    && git -C /opt/glim_gpu_ws/src/glim_ros2 fetch -q --depth 1 origin "$GLIM_ROS_REV" \
+    && git -C /opt/glim_gpu_ws/src/glim_ros2 checkout -q --detach FETCH_HEAD \
+    && git -C /opt/glim_gpu_ws/src/glim_ros2 apply --check /tmp/glim_ros2-map-snapshot.patch \
+    && git -C /opt/glim_gpu_ws/src/glim_ros2 apply /tmp/glim_ros2-map-snapshot.patch \
+    && CMAKE_BUILD_PARALLEL_LEVEL="$GLIM_BUILD_JOBS" bash -c 'source /opt/ros/jazzy/setup.bash && export LD_LIBRARY_PATH=/opt/glim-deps/lib:/usr/local/cuda/lib64:${LD_LIBRARY_PATH:-} && cd /opt/glim_gpu_ws && colcon build --merge-install --packages-select glim glim_ros --parallel-workers 1 --cmake-args -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DBUILD_WITH_CUDA=ON -DBUILD_WITH_VIEWER=OFF -DBUILD_WITH_OPENCV=OFF -DBUILD_WITH_CV_BRIDGE=OFF -DGTSAM_DIR=/opt/glim-deps/lib/cmake/GTSAM -DGTSAM_UNSTABLE_DIR=/opt/glim-deps/lib/cmake/GTSAM_UNSTABLE -Dgtsam_points_DIR=/opt/glim-deps/lib/cmake/gtsam_points -DCMAKE_CXX_FLAGS=-I/opt/glim-deps/include' \
+    && grep -q BUILD_GTSAM_POINTS_GPU /opt/glim_gpu_ws/build/glim_ros/compile_commands.json \
+    && test -f /opt/glim_gpu_ws/install/lib/libodometry_estimation_gpu.so \
+    && test -f /opt/glim_gpu_ws/install/lib/libsub_mapping.so \
+    && test -f /opt/glim_gpu_ws/install/lib/libglobal_mapping.so \
+    && test -f /opt/glim_gpu_ws/install/lib/librviz_viewer.so \
+    && test -x /opt/glim_gpu_ws/install/lib/glim_ros/glim_rosnode \
+    && bash -c 'source /opt/ros/jazzy/setup.bash && source /opt/glim_gpu_ws/install/setup.bash && export LD_LIBRARY_PATH=/opt/glim-deps/lib:/usr/local/cuda/lib64:${LD_LIBRARY_PATH:-} && verify-glim-linkage /opt/glim-deps/lib /opt/glim_gpu_ws/install/lib/glim_ros/glim_rosnode /opt/glim_gpu_ws/install/lib/libodometry_estimation_gpu.so /opt/glim_gpu_ws/install/lib/libsub_mapping.so /opt/glim_gpu_ws/install/lib/libglobal_mapping.so /opt/glim_gpu_ws/install/lib/librviz_viewer.so' \
+    && rm -rf /opt/glim_gpu_ws/src /opt/glim_gpu_ws/build /opt/glim_gpu_ws/log
+
+# Build a small real-kernel preflight. It runs at launch, not at build time,
+# because docker build does not normally have access to the host GPU.
+COPY tools/glim_gpu_probe /tmp/glim-gpu-probe
+RUN cmake -S /tmp/glim-gpu-probe -B /tmp/glim-gpu-probe-build \
+       -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES="$GLIM_CUDA_ARCHITECTURES" \
+    && cmake --build /tmp/glim-gpu-probe-build --parallel "$GLIM_BUILD_JOBS" \
+    && install /tmp/glim-gpu-probe-build/g1_glim_gpu_probe /usr/local/bin/g1_glim_gpu_probe \
+    && rm -rf /tmp/glim-gpu-probe /tmp/glim-gpu-probe-build
+
+# Volatile: everything that changes often - pip wheels, models, src, tests.
+# Nothing above this line depends on src/, so src edits stay cheap.
+FROM cuda_native AS runtime
+
+COPY requirements.txt /tmp/requirements.txt
+# Optional host-downloaded wheels. Verify every wheel we use against pinned
+# hashes before installing them; pip still verifies its network downloads.
+COPY wheelhouse /tmp/wheelhouse
+RUN mkdir -p /tmp/verified-wheels \
+    && while read -r hash filename; do \
+        if [ -f "/tmp/wheelhouse/$filename" ]; then \
+          printf '%s  %s\n' "$hash" "/tmp/wheelhouse/$filename" | sha256sum -c - \
+          && cp "/tmp/wheelhouse/$filename" /tmp/verified-wheels/ || exit 1; \
+        fi; \
+      done < /tmp/wheelhouse/SHA256SUMS \
+    && for wheel in /tmp/verified-wheels/*.whl; do \
+        if [ -f "$wheel" ]; then \
+          python3 -m pip install --break-system-packages --no-deps "$wheel" || exit 1; \
+        fi; \
+      done \
+    && python3 -m pip install --break-system-packages -r /tmp/requirements.txt \
+    && rm -rf /tmp/requirements.txt /tmp/wheelhouse /tmp/verified-wheels
+
+# MJX 3.3.7 bundles the MuJoCo Warp implementation. The CPU JAX wheel is an
+# import dependency; Warp itself runs the physics kernels on the CUDA device.
+# The bind mount avoids putting the host wheelhouse in an image layer. Optional
+# host-prefetched wheels are verified before use; missing packages can be fetched
+# from PyPI. Pin transitive large packages too, to match the wheel manifest.
+RUN --mount=type=bind,source=gpu-wheelhouse,target=/tmp/gpu-wheelhouse,ro \
+    while read -r hash filename; do \
+        if [ -f "/tmp/gpu-wheelhouse/$filename" ]; then \
+            printf '%s  %s\n' "$hash" "/tmp/gpu-wheelhouse/$filename" | sha256sum -c - \
+              && python3 -m pip install --break-system-packages --no-deps "/tmp/gpu-wheelhouse/$filename" || exit 1; \
+        fi; \
+    done < /tmp/gpu-wheelhouse/SHA256SUMS \
+    && python3 -m pip install --break-system-packages \
+        'numpy>=1.26.4,<2' 'jax==0.5.3' 'jaxlib==0.5.3' \
+        'mujoco-mjx==3.3.7' 'warp-lang==1.9.1' 'scipy==1.17.1' \
+        'ml-dtypes==0.5.4' 'opt-einsum==3.4.0' 'trimesh==5.2.2'
+
+# Mujoco Warp heightfield collision fix from the working image: index the
+# heightfield attribute arrays by geom data id, not by geom group slot
+# (models/mars/warp-heightfield-index-fix.txt records the symptom). Kept next
+# to the pip layer it patches so src/ edits never re-run it.
+COPY docker/patches/mujoco-warp-heightfield-index.patch /tmp/mujoco-warp-heightfield-index.patch
+RUN warp_root="$(python3 -c 'import mujoco, pathlib; print(pathlib.Path(mujoco.__file__).resolve().parent / "mjx/third_party/mujoco_warp")')" \
+    && test -f "$warp_root/_src/collision_convex.py" \
+    && patch --dry-run -p1 -d "$warp_root" < /tmp/mujoco-warp-heightfield-index.patch \
+    && patch -p1 -d "$warp_root" < /tmp/mujoco-warp-heightfield-index.patch \
+    && rm /tmp/mujoco-warp-heightfield-index.patch
+
+# Download only the G1 model and its assets, pinned to a reproducible revision.
+# Its BSD-3-Clause license is retained alongside the model.
+ARG MENAGERIE_REV=79a68d43c43bf2a2b281495be4c0fe7759506db2
+RUN git init -q /tmp/menagerie \
+    && git -C /tmp/menagerie remote add origin https://github.com/google-deepmind/mujoco_menagerie.git \
+    && git -C /tmp/menagerie config core.sparseCheckout true \
+    && printf 'unitree_g1/\n' > /tmp/menagerie/.git/info/sparse-checkout \
+    && git -C /tmp/menagerie fetch -q --depth 1 origin "$MENAGERIE_REV" \
+    && git -C /tmp/menagerie checkout -q --detach FETCH_HEAD \
+    && mkdir -p /opt/humanoid/models \
+    && cp -a /tmp/menagerie/unitree_g1 /opt/humanoid/models/ \
+    && rm -rf /tmp/menagerie
+
+# The Mars terrain scene and the Holosoma FastSAC locomotion policy, extracted
+# from the verified autonomous-humanoid:glim-gpu image (docs/reproducible-image.md).
+# Runtime paths match the working image exactly: mars_scene.py reads
+# /opt/humanoid/mars and holosoma_policy.py reads /opt/humanoid/policies.
+COPY models/mars /opt/humanoid/mars
+COPY models/policies /opt/humanoid/policies
+# The mesh ships gzip-compressed to stay inside GitHub's per-file size limit;
+# the image carries the plain .obj at the path mars_scene.py loads.
+RUN gunzip /opt/humanoid/mars/mars_terrain.obj.gz
+# Reproduce the working image's locomotion policy selection.
+ENV G1_LOCOMOTION_POLICY=holosoma
+
+WORKDIR /workspace
+COPY src /workspace/src
+# KISS-ICP is MIT licensed. Keep ROS wrapper and core together so colcon builds
+# the exact pinned source instead of fetching an unpinned core at configure time.
+ARG KISS_ICP_REV=1ffa7d7512f10bfc8b1185095011fa31184019e3
+COPY docker/patches/kiss-icp-registration-diagnostics.patch /tmp/kiss-icp-registration-diagnostics.patch
+RUN git init -q /workspace/src/kiss-icp \
+    && git -C /workspace/src/kiss-icp remote add origin https://github.com/PRBonn/kiss-icp.git \
+    && git -C /workspace/src/kiss-icp fetch -q --depth 1 origin "$KISS_ICP_REV" \
+    && git -C /workspace/src/kiss-icp checkout -q --detach FETCH_HEAD \
+    && git -C /workspace/src/kiss-icp apply --check /tmp/kiss-icp-registration-diagnostics.patch \
+    && git -C /workspace/src/kiss-icp apply /tmp/kiss-icp-registration-diagnostics.patch \
+    && rm -rf /workspace/src/kiss-icp/.git /tmp/kiss-icp-registration-diagnostics.patch
+COPY tools/kiss_replay /workspace/tools/kiss_replay
+COPY tools/glim_diagnostics /workspace/tools/glim_diagnostics
+RUN cmake -S /workspace/tools/kiss_replay -B /tmp/g1-kiss-replay-build -DKISS_SOURCE=/workspace/src/kiss-icp \
+    && cmake --build /tmp/g1-kiss-replay-build -j2 \
+    && cmake --install /tmp/g1-kiss-replay-build \
+    && rm -rf /tmp/g1-kiss-replay-build
+
+# The one colcon build of this image: g1_sim plus the kiss-icp ROS wrapper.
+# Python-only, so it is seconds rather than a native recompile.
+RUN mkdir -p /data && bash -c 'source /opt/ros/jazzy/setup.bash && colcon build --merge-install'
+# Compile the native first-return ray batch next to the installed g1_sim package.
+# src/g1_sim/native_ray/install.py performs the same compile (plus the lidar.py
+# rewrite already present in the checked-in source) behind MuJoCo 3.3.7 ABI
+# guards; lidar.py imports native_ray_batch, which loads this shared object.
+RUN WHEEL="$(python3 -c 'import mujoco, pathlib; print(pathlib.Path(mujoco.__file__).resolve().parent)')" \
+    && compiler="$(command -v cc || command -v gcc)" \
+    && libmujoco="$(printf '%s\n' "$WHEEL"/libmujoco.so* | head -n 1)" \
+    && test -n "$compiler" && test -f "$libmujoco" \
+    && "$compiler" -O3 -shared -fPIC -I"$WHEEL/include" \
+        src/g1_sim/native_ray/native_rays.c "$libmujoco" \
+        -Wl,-rpath,"$WHEEL" \
+        -o /workspace/install/lib/python3.12/site-packages/g1_sim/_g1_ray_batch.so
+
+# Refresh these simulator runtime modules without rebuilding GLIM/CUDA.
+COPY src/g1_sim/g1_sim/locomotion.py src/g1_sim/g1_sim/control_panel.py /tmp/g1-runtime-updates/
+RUN python3 -c 'import glob, os, shutil; p=glob.glob("/workspace/install/lib/python*/site-packages/g1_sim"); assert len(p)==1, p; [shutil.copy2(os.path.join("/tmp/g1-runtime-updates", n), p[0]) for n in ("locomotion.py", "control_panel.py")]' \
+    && rm -rf /tmp/g1-runtime-updates
+COPY src/g1_sim/launch/glim_slam.launch.py /workspace/install/share/g1_sim/launch/glim_slam.launch.py
+COPY src/g1_sim/glim_config/ /workspace/install/share/g1_sim/glim_gpu_config/
+COPY src/g1_sim/glim_gpu_config/config.json /workspace/install/share/g1_sim/glim_gpu_config/config.json
+
+# Bulk source copies for offline regression tests. Top of the chain on purpose:
+# test/doc/script edits must not invalidate the colcon and native layers below.
+COPY scripts /workspace/scripts
+COPY wheelhouse/SHA256SUMS /workspace/wheelhouse/SHA256SUMS
+COPY gpu-wheelhouse/SHA256SUMS /workspace/gpu-wheelhouse/SHA256SUMS
+# Source configuration is included for offline regression tests.
+COPY Dockerfile docker-compose.yml .dockerignore /workspace/
+# Ship every helper script and patch next to the tests that exercise them;
+# the toolkit tests fail closed when their subject script is missing.
+COPY docker/ /workspace/docker/
+COPY tests /workspace/tests
+COPY docs /workspace/docs
+COPY localization/RTABMAP_LICENSE.txt /workspace/localization/RTABMAP_LICENSE.txt
+COPY LICENSE /workspace/LICENSE
+
+COPY docker/glim-gpu-entrypoint.sh /glim-gpu-entrypoint.sh
+ENTRYPOINT ["/glim-gpu-entrypoint.sh"]
+CMD ["bash"]
