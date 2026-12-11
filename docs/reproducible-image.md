@@ -223,7 +223,10 @@ same-version `numpy` is skipped safely by pip. `pip install -r` accepts
 the base versions (they satisfy the unpinned transitive requirements), so
 dropping those wheels costs nothing. Commit the pinned `requirements.txt`
 and the regenerated `wheelhouse/SHA256SUMS` together so the build records
-`git_dirty: false`.
+`git_dirty: false`. When the wheel set grows, add each new wheel to
+`scripts/fetch_wheels.py`'s `WHEELS` map in the same commit:
+`test_manifest_contains_exact_wheel_names` requires the map and the
+manifest to list exactly the same files.
 
 ## Phase D — Status: the working image already carries `glim-gpu`
 

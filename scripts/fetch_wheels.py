@@ -33,6 +33,36 @@ WHEELS = {
         'mujoco-3.3.7-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl',
         6853281,
     ),
+    # Transitive closure of requirements.txt: the offline build installs these
+    # with --no-deps so pip never needs the network (which has corrupted
+    # downloads on some hosts). Must stay in lockstep with
+    # wheelhouse/SHA256SUMS - test_manifest_contains_exact_wheel_names.
+    'absl-py': ('absl_py-2.5.1-py3-none-any.whl',
+        'https://files.pythonhosted.org/packages/b3/7d/01e62f59e4166af1be6238d9f2b7f3453630c51b8044b412d05b5606532a/absl_py-2.5.1-py3-none-any.whl', 137673),
+    'coloredlogs': ('coloredlogs-15.0.1-py2.py3-none-any.whl',
+        'https://files.pythonhosted.org/packages/a7/06/3d6badcf13db419e25b07041d9c7b4a2c331d3f4e7134445ec5df57714cd/coloredlogs-15.0.1-py2.py3-none-any.whl', 46018),
+    'etils': ('etils-1.15.0-py3-none-any.whl',
+        'https://files.pythonhosted.org/packages/0f/67/95b34e8557551d01e35005dc3059f13d1380bb46867cd580beed8bf95171/etils-1.15.0-py3-none-any.whl', 177402),
+    'flatbuffers': ('flatbuffers-25.12.19-py2.py3-none-any.whl',
+        'https://files.pythonhosted.org/packages/e8/2d/d2a548598be01649e2d46231d151a6c56d10b964d94043a335ae56ea2d92/flatbuffers-25.12.19-py2.py3-none-any.whl', 26661),
+    'fsspec': ('fsspec-2026.9.0-py3-none-any.whl',
+        'https://files.pythonhosted.org/packages/6c/c0/a98505f18594f1bce828bb159cec0fcf9860562f1a2c85913409fc8f3d9e/fsspec-2026.9.0-py3-none-any.whl', 221738),
+    'glfw': ('glfw-2.11.1-py2.py3-none-manylinux_2_28_x86_64.whl',
+        'https://files.pythonhosted.org/packages/01/6c/834a108d51491480553a08a61d15578c39d1bb20f1c104768d7394da98a4/glfw-2.11.1-py2.py3-none-manylinux_2_28_x86_64.whl', 248571),
+    'humanfriendly': ('humanfriendly-10.1-py2.py3-none-any.whl',
+        'https://files.pythonhosted.org/packages/23/2a/7db7d97bcb0e3ba7846805b745aa1eb3acbce80f0028c9828056e09b6273/humanfriendly-10.1-py2.py3-none-any.whl', 86889),
+    'mpmath': ('mpmath-1.3.0-py3-none-any.whl',
+        'https://files.pythonhosted.org/packages/43/e3/7d92a15f894aa0c9c4b49b8ee9ac9850d6e63b03c9c32c0367a13ae62209/mpmath-1.3.0-py3-none-any.whl', 536198),
+    'numpy': ('numpy-1.26.4-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl',
+        'https://files.pythonhosted.org/packages/0f/50/de23fde84e45f5c4fda2488c759b69990fd4512387a8632860f3ac9cd225/numpy-1.26.4-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl', 17950613),
+    'protobuf': ('protobuf-7.37.0-cp310-abi3-manylinux2014_x86_64.whl',
+        'https://files.pythonhosted.org/packages/ab/dd/0bc7e56284e996545738a7b59fd96c41ace162f6f542aa6a9ddf6e55f670/protobuf-7.37.0-cp310-abi3-manylinux2014_x86_64.whl', 360692),
+    'pyopengl': ('pyopengl-3.1.10-py3-none-any.whl',
+        'https://files.pythonhosted.org/packages/de/e4/1ba6f44e491c4eece978685230dde56b14d51a0365bc1b774ddaa94d14cd/pyopengl-3.1.10-py3-none-any.whl', 3194996),
+    'sympy': ('sympy-1.14.0-py3-none-any.whl',
+        'https://files.pythonhosted.org/packages/a2/09/77d55d46fd61b4a135c444fc97158ef34a095e5681d0a6c10b75bf356191/sympy-1.14.0-py3-none-any.whl', 6299353),
+    'typing-extensions': ('typing_extensions-4.16.0-py3-none-any.whl',
+        'https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl', 45571),
 }
 
 
@@ -143,7 +173,7 @@ def fetch(url, destination, expected_size, expected_hash, *, attempts=8):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('packages', nargs='*', metavar='PACKAGE',
-                        help='Packages: onnxruntime, mujoco, gpu (all GPU wheels), or individual GPU package names; default: the two CPU wheels')
+                        help='Packages: any CPU wheel name (see WHEELS), gpu (all GPU wheels), or individual GPU package names; default: all CPU wheels')
     args = parser.parse_args()
     invalid = [name for name in args.packages if name not in WHEELS and name not in GPU_WHEELS and name != 'gpu']
     if invalid:
