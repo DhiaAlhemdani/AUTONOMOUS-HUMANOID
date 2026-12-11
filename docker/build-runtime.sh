@@ -46,10 +46,13 @@ while (($# > 0)); do
                 echo '--build-arg requires KEY=VALUE.' >&2
                 exit 2
             fi
-            build_args+=("$2"); shift ;;
+            # Store the flag too: a bare KEY=VALUE would be parsed by
+            # `docker build` as the context path, pushing `.` out of place.
+            build_args+=("--build-arg" "$2"); shift ;;
+        # Single-token forms: no branch-level shift (the loop shifts once).
         --build-arg=*)
-            build_args+=("${1#*=}"); shift ;;
-        --skip-existing) skip_existing=true; shift ;;
+            build_args+=("--build-arg" "${1#*=}") ;;
+        --skip-existing) skip_existing=true ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
     esac
