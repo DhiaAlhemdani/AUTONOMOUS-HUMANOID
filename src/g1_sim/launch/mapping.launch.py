@@ -201,7 +201,13 @@ def _start_nodes(context):
                          'Odom/GuessMotion': ParameterValue(LaunchConfiguration('icp_motion_guess'), value_type=str),
                          'Odom/GuessSmoothingDelay': ParameterValue(LaunchConfiguration('icp_guess_smoothing'), value_type=str),
                          'Icp/VoxelSize': ParameterValue('0.08', value_type=str),
-                         'Icp/MaxCorrespondenceDistance': ParameterValue('0.25', value_type=str)}],
+                         'Icp/MaxCorrespondenceDistance': ParameterValue('0.25', value_type=str),
+                         # Absorb runner warmup stalls without dropping geometry
+                         # frames (dropped input = icp stamp gaps the recorder
+                         # rejects). Keyed by both pre- and post-remap names so
+                         # the override applies regardless of resolution order.
+                         'qos_overrides./g1/fusion/geometry.subscription.depth': 50,
+                         'qos_overrides.scan_cloud.subscription.depth': 50}],
             remappings=[('scan_cloud', '/g1/fusion/geometry'), ('odom', '/g1/fusion/icp_odom')])
         ekf = Node(
             package='robot_localization', executable='ekf_node', name='g1_fusion_ekf', output='screen',

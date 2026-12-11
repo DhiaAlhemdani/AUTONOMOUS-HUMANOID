@@ -49,7 +49,11 @@ def validate_coverage(summary, duration_s):
         item = summary[kind]
         # 3x nominal for the 100 Hz streams: a shared-runner hiccup drops one
         # sample (20 ms gap seen on CI with 1199/1200); real stalls still fail.
-        max_gap = 300_000_000 if kind == 'icp' else 30_000_000
+        # icp: shared CI runners stall >300 ms during pipeline warmup, which
+        # overflows the geometry subscription queue and leaves stamp gaps of
+        # ~400 ms; 500 ms (5 frames) tolerates that transient while truth and
+        # imu stay strict at 30 ms.
+        max_gap = 500_000_000 if kind == 'icp' else 30_000_000
         max_start = 200_000_001 if kind == 'icp' else 10_000_001
         tail = 500_000_000 if kind == 'icp' else 50_000_000
         if item['first_stamp_ns'] > max_start or item['last_stamp_ns'] < end - tail or item['max_gap_ns'] > max_gap:
