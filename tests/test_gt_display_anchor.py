@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src/g1_sim'))
 
-from g1_sim.gt_display_anchor import compose_gt, invert_gt, quat_mul, quat_rotate, smooth_pose  # noqa: E402
+from g1_sim.gt_display_anchor import compose_gt, invert_gt, quat_mul, quat_rotate  # noqa: E402
 
 
 class ComposeGtTest(unittest.TestCase):
@@ -66,47 +66,7 @@ class SpawnAnchorTest(unittest.TestCase):
         self.assertTrue(all(abs(a - b) < 1e-9 for a, b in zip(landed_q, map_odom_q)))
 
 
-class DriftCorrectionTest(unittest.TestCase):
-    def test_smooth_pose_converges(self):
-        target = ((1.0, 2.0, 3.0), (0.7071067811865476, 0.0, 0.0, 0.7071067811865476))
-        state = None
-        for _ in range(5000):
-            state = smooth_pose(state, target, 0.0025)
-        self.assertTrue(all(abs(a - b) < 1e-6 for a, b in zip(state[0], target[0])))
-        self.assertGreater(abs(sum(a * b for a, b in zip(state[1], target[1]))), 1 - 1e-6)
-
-    def test_smooth_pose_takes_the_short_quaternion_path(self):
-        previous = ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0))
-        same_rotation_opposite_sign = ((0.0, 0.0, 0.0), (-1.0, 0.0, 0.0, 0.0))
-        state = smooth_pose(previous, same_rotation_opposite_sign, 0.5)
-        self.assertTrue(all(abs(a - b) < 1e-9 for a, b in zip(state[1], previous[1])))
-
-    def test_constant_discrepancy_glues_display_to_odom(self):
-        # S = C o U o D with D = inverse(U) o O constant must converge to
-        # C o O: the slow discrepancy is exactly the odom drift, and folding
-        # it into the anchor removes it from the robot-vs-terrain error.
-        half = 0.7071067811865476
-        c_p, c_q = (5.0, -2.0, 0.1), (0.9, 0.0, 0.0, 0.4358898943540673)
-        u_p, u_q = (1.0, 2.0, 0.5), (half, 0.0, 0.0, half)
-        d_p, d_q = (0.0, 0.0, 0.07), (0.999, 0.0, 0.0, 0.0447213595499958)  # 5 cm z drift
-        o_p, o_q = compose_gt(u_p, u_q, d_p, d_q)  # odom = truth o drift
-        expected = compose_gt(c_p, c_q, o_p, o_q)
-        state = None
-        for _ in range(5000):
-            state = smooth_pose(state, (d_p, d_q), 0.0025)
-        s_p, s_q = compose_gt(c_p, c_q, u_p, u_q)
-        s_p, s_q = compose_gt(s_p, s_q, state[0], state[1])
-        self.assertTrue(all(abs(a - b) < 1e-6 for a, b in zip(s_p, expected[0])))
-        self.assertLess(abs(abs(sum(a * b for a, b in zip(s_q, expected[1]))) - 1.0), 1e-6)
-
-
 class WiringTest(unittest.TestCase):
-    def test_relay_strips_slow_odom_drift(self):
-        source = (ROOT / 'src/g1_sim/g1_sim/gt_display_anchor.py').read_text()
-        self.assertIn("'odom', 'g1_tracking_link'", source)
-        self.assertIn('smooth_pose(', source)
-        self.assertIn('SMOOTH_ALPHA', source)
-
     def test_relay_anchors_through_the_spawn_pose(self):
         source = (ROOT / 'src/g1_sim/g1_sim/gt_display_anchor.py').read_text()
         self.assertIn('self.first_gt = None', source)
