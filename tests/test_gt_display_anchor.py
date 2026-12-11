@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src/g1_sim'))
 
-from g1_sim.gt_display_anchor import compose_gt, quat_mul, quat_rotate  # noqa: E402
+from g1_sim.gt_display_anchor import compose_gt, invert_gt, quat_mul, quat_rotate  # noqa: E402
 
 
 class ComposeGtTest(unittest.TestCase):
@@ -43,7 +43,36 @@ class ComposeGtTest(unittest.TestCase):
         self.assertTrue(all(abs(a - b) < 1e-9 for a, b in zip(direct, via_combined)))
 
 
+class SpawnAnchorTest(unittest.TestCase):
+    def test_invert_gt_roundtrip(self):
+        half = 0.7071067811865476
+        pose_p, pose_q = (1.0, 2.0, 3.0), (half, 0.0, 0.0, half)
+        inverse_p, inverse_q = invert_gt(pose_p, pose_q)
+        position, orientation = compose_gt(pose_p, pose_q, inverse_p, inverse_q)
+        self.assertTrue(all(abs(a - b) < 1e-9 for a, b in zip(position, (0.0, 0.0, 0.0))))
+        self.assertTrue(all(abs(a - b) < 1e-9 for a, b in zip(orientation, (1.0, 0.0, 0.0, 0.0))))
+
+    def test_spawn_anchor_lands_robot_on_odom_anchor(self):
+        # F = map->odom x inverse(spawn); at t=0 truth equals spawn, so the
+        # robot must land exactly on the odom anchor the terrain was built
+        # with: F o spawn == map->odom.
+        half = 0.7071067811865476
+        spawn_p, spawn_q = (0.0, 0.0, 0.62), (half, 0.0, 0.0, half)
+        map_odom_p, map_odom_q = (5.0, -2.0, 0.1), (0.9, 0.0, 0.0, 0.4358898943540673)
+        origin_p, origin_q = invert_gt(spawn_p, spawn_q)
+        anchor_p, anchor_q = compose_gt(map_odom_p, map_odom_q, origin_p, origin_q)
+        landed_p, landed_q = compose_gt(anchor_p, anchor_q, spawn_p, spawn_q)
+        self.assertTrue(all(abs(a - b) < 1e-9 for a, b in zip(landed_p, map_odom_p)))
+        self.assertTrue(all(abs(a - b) < 1e-9 for a, b in zip(landed_q, map_odom_q)))
+
+
 class WiringTest(unittest.TestCase):
+    def test_relay_anchors_through_the_spawn_pose(self):
+        source = (ROOT / 'src/g1_sim/g1_sim/gt_display_anchor.py').read_text()
+        self.assertIn('self.first_gt = None', source)
+        self.assertIn('origin = invert_gt(*self.first_gt)', source)
+        self.assertIn('compose_gt(', source)
+
     def test_launch_starts_the_bridge_with_sim_time(self):
         source = (ROOT / 'src/g1_sim/launch/glim_slam.launch.py').read_text()
         self.assertIn("name='g1_gt_display_anchor'", source)

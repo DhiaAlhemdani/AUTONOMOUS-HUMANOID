@@ -49,6 +49,14 @@ def compose_gt(p_parent, q_parent, p_child, q_child):
     return position, quat_normalize(quat_mul(q_parent, q_child))
 
 
+def invert_gt(position, orientation):
+    """Inverse of a pose: (R, t) -> (R^-1, -R^-1 t)."""
+    w, x, y, z = quat_normalize(orientation)
+    conjugate = (w, -x, -y, -z)
+    inverse_t = quat_rotate(conjugate, (-position[0], -position[1], -position[2]))
+    return inverse_t, conjugate
+
+
 def main():
     import rclpy
     from rclpy.node import Node
@@ -65,6 +73,7 @@ def main():
             self.listener = TransformListener(self.buffer, self)
             self.broadcaster = TransformBroadcaster(self)
             self.tracking_gt = None
+            self.first_gt = None
             self.articulation = None
             marker_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                                     durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -78,6 +87,8 @@ def main():
             self.create_timer(0.01, self.republish)
 
         def relay_anchor(self):
+            if self.first_gt is None:
+                return
             try:
                 source = self.buffer.lookup_transform('map', 'odom', rclpy.time.Time())
             except (LookupException, ConnectivityException, ExtrapolationException):
@@ -86,11 +97,31 @@ def main():
             anchor.header.stamp = self.get_clock().now().to_msg()
             anchor.header.frame_id = 'map'
             anchor.child_frame_id = 'ground_truth_world'
-            anchor.transform = source.transform
+            # map->ground_truth_world = map->odom x inverse(spawn pose): the
+            # robot lands where GLIM's odom-built terrain expects it at spawn
+            # and every step after is pure zero-lag GT motion.
+            origin = invert_gt(*self.first_gt)
+            parent = source.transform
+            position, orientation = compose_gt(
+                (parent.translation.x, parent.translation.y, parent.translation.z),
+                (parent.rotation.w, parent.rotation.x, parent.rotation.y, parent.rotation.z),
+                origin[0], origin[1])
+            (anchor.transform.translation.x, anchor.transform.translation.y,
+             anchor.transform.translation.z) = position
+            (anchor.transform.rotation.w, anchor.transform.rotation.x,
+             anchor.transform.rotation.y, anchor.transform.rotation.z) = orientation
             self.broadcaster.sendTransform(anchor)
 
         def on_tracking_gt(self, msg):
             self.tracking_gt = msg
+            if self.first_gt is None:
+                # Latch the spawn pose: GT's origin is the MuJoCo ground
+                # while odom starts at identity (origin = initial tracking),
+                # so relaying raw map->odom would float the robot by the
+                # torso spawn height above the mapped terrain.
+                position, orientation = msg.pose.position, msg.pose.orientation
+                self.first_gt = ((position.x, position.y, position.z),
+                                 (orientation.w, orientation.x, orientation.y, orientation.z))
 
         def republish(self):
             if self.articulation is not None:
