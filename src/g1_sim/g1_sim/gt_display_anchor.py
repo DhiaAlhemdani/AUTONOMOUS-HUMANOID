@@ -65,12 +65,17 @@ def main():
             self.listener = TransformListener(self.buffer, self)
             self.broadcaster = TransformBroadcaster(self)
             self.tracking_gt = None
+            self.articulation = None
             marker_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                                     durability=DurabilityPolicy.TRANSIENT_LOCAL)
             self.marker_pub = self.create_publisher(MarkerArray, '/g1/visual_markers_gt', marker_qos)
             self.create_subscription(MarkerArray, '/g1/visual_markers', self.on_markers, marker_qos)
             self.create_subscription(PoseStamped, '/g1/ground_truth/tracking_pose', self.on_tracking_gt, 10)
-            self.create_timer(0.02, self.relay_anchor)
+            # Anchor at 5 ms so marker frames never extrapolate past it; the
+            # body pose re-composes at 100 Hz from the freshest ground truth
+            # instead of waiting for the sim's 20-tick marker cadence.
+            self.create_timer(0.005, self.relay_anchor)
+            self.create_timer(0.01, self.republish)
 
         def relay_anchor(self):
             try:
@@ -87,7 +92,15 @@ def main():
         def on_tracking_gt(self, msg):
             self.tracking_gt = msg
 
+        def republish(self):
+            if self.articulation is not None:
+                self.publish_gt(self.articulation)
+
         def on_markers(self, msg):
+            self.articulation = msg
+            self.publish_gt(msg)
+
+        def publish_gt(self, msg):
             if self.tracking_gt is None:
                 return
             parent = self.tracking_gt.pose
@@ -97,7 +110,9 @@ def main():
             out = MarkerArray()
             for source in msg.markers:
                 marker = Marker()
-                marker.header.stamp = self.tracking_gt.header.stamp
+                # Stamp zero = "use the latest transform": the pose itself is
+                # composed from the freshest ground truth above, so RViz must
+                # not wait on (or extrapolate past) the anchor's timeline.
                 marker.header.frame_id = 'ground_truth_world'
                 marker.ns, marker.id = source.ns, source.id
                 marker.type, marker.action = source.type, source.action
