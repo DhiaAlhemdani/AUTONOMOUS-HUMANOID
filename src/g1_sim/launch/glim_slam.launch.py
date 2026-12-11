@@ -2,7 +2,7 @@
 import os
 import subprocess
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, OpaqueFunction, RegisterEventHandler, EmitEvent
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, OpaqueFunction, RegisterEventHandler, EmitEvent
 from launch.conditions import IfCondition
 from launch.event_handlers import OnProcessExit
 from launch.events import Shutdown
@@ -75,6 +75,12 @@ def _start(context):
                           'config_path': PathJoinSubstitution([FindPackageShare('g1_sim'), 'glim_gpu_config' if glim_backend == 'gpu' else 'glim_config']),
                           'dump_path': os.path.join(directory, 'dump')}])
     return [
+        # Display-only: zero-latency ground-truth robot for RViz; never
+        # consumed by estimation. docker/run-glim-mars.sh mounts the module
+        # and this launch file over the image for each run.
+        ExecuteProcess(cmd=['python3', '-m', 'g1_sim.gt_display_anchor',
+                            '--ros-args', '-p', 'use_sim_time:=true'],
+                       name='g1_gt_display_anchor', output='screen'),
         RegisterEventHandler(OnProcessExit(target_action=simulator, on_exit=[EmitEvent(event=Shutdown(reason='Simulator exited'))])),
         RegisterEventHandler(OnProcessExit(target_action=adapter, on_exit=[EmitEvent(event=Shutdown(reason='GLIM cloud adapter exited'))])),
         RegisterEventHandler(OnProcessExit(target_action=glim, on_exit=[EmitEvent(event=Shutdown(reason='GLIM exited'))])),

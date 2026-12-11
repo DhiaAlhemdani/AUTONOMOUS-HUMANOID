@@ -13,6 +13,18 @@ The full configuration and test record of the working image lives in
 below). Read that document first — the image tag alone does not encode the
 launch settings.
 
+## Track 3 status (2026-12-09)
+
+Phases A and B are **complete**: the durable alias
+`autonomous-humanoid:glim-gpu-work-6b7e8e48` and the
+`~/image-preserve-20261210T001420Z` tars exist on the laptop, and the
+image delta was integrated (`a06653a`, merged via `1bea2ac`). What remains
+is **Phase C: rebuild and verify**. Run it only after PR #4 (localization
+display stack) merges to `main`, so `stack-build-manifest` records a real
+revision with `git_dirty: false`. The rebuild re-points `:glim-gpu` to the
+repository build — permitted now that content is integrated; the durable
+alias and Phase A tars are the rollback path and must not be removed.
+
 ## Provenance
 
 - Pull request #1 from `arena/be27b33e-autonomous-humanoid` is **merged**;
@@ -151,40 +163,23 @@ runs `rmi`, `prune`, or `volume rm`.
    Phase A tar must still exist). Confirm the manifest's `git_commit` is the
    intended revision and `git_dirty` is `false`.
 
-2. Launch with the verified settings from the configuration document. The
-   repository wrapper covers most of them:
+2. Launch with the verified settings using the ported working launcher
+   (`docker/run-glim-mars.sh`), which applies the mesa→NVIDIA GLX rewrite
+   itself, mounts the display stack (GT bridge, `node.py`, GLIM rviz
+   config) over the image, and passes the exact `ros2 launch` arguments the
+   validated runs used:
 
    ```sh
-   DOCKER_CONTEXT=default ./docker/run-viewer.sh --cpu --glim-slam \
-     --glim-backend gpu --viewer-max-fps 20 \
-     --image autonomous-humanoid:glim-gpu-work-6b7e8e48 \
-     --slam-directory /data/glim-mars-$(date +%Y%m%d-%H%M%S) \
-     --map-viewer --control-panel
+   ./docker/run-glim-mars.sh --context default
    ```
 
-   `--cpu` selects `physics_backend:=cpu` with CUDA graph off;
-   `--glim-backend gpu` passes the GPU to GLIM; `--viewer-max-fps 20` caps
-   the MuJoCo viewer at 20 syncs per wall second; `performance_logging`
-   defaults to true in this launch; the run directory must be a **fresh**
-   absolute path under `/data` (`g1-rtabmap`). The durable alias runs the
-   known-good working image; after the integrated rebuild, run the identical
-   command with `--image autonomous-humanoid:glim-gpu` to verify the new
-   build under the same settings.
-
-   Two settings are **not yet reproduced by the repository wrapper** and must
-   come back with the Phase B integration (or be launched directly with
-   `ros2 launch` until then):
-
-   - the NVIDIA rendering override for MuJoCo and RViz — the stock
-     `glim_slam.launch.py` hardcodes `LIBGL_ALWAYS_SOFTWARE=1` for RViz, and
-     the wrapper additionally forces software rendering container-wide when
-     physics is on CPU;
-   - the separate MuJoCo viewer process with the latest-state mailbox — the
-     in-repo viewer runs inside the simulator process.
-
-   The image tag does not encode launch settings: after any rebuild, re-check
-   `G1_GLIM_BACKEND requested=gpu physics=cpu` in the launch log rather than
-   assuming defaults.
+   The run directory under `/data` (`g1-rtabmap`) is created fresh by the
+   launcher. To verify the *new* build versus the known-good image, run the
+   identical command against both tags by overriding the image the script
+   selects (durable alias first, repository build second), and compare the
+   `G1_PERFORMANCE` lines. The image tag does not encode launch settings:
+   after any rebuild, re-check `G1_GLIM_BACKEND requested=gpu physics=cpu`
+   in the launch log rather than assuming defaults.
 
 3. Verification checklist (all observational; see the configuration
    document's limitations):
@@ -196,8 +191,10 @@ runs `rmi`, `prune`, or `volume rm`.
          policy, and sensor cadence unchanged.
    - [ ] Fresh `/data` directory created; GLIM map grows; Ctrl+C shutdown
          lets GLIM save without errors.
-   - [ ] RViz shows map and robot; synchronization with the MuJoCo viewer is
-         known unfinished — record symptoms, do not treat as pass.
+   - [ ] RViz robot and map are in phase with the MuJoCo viewer: zero-latency
+         GT robot (body and legs), feet seated on the terrain, and the live
+         map layer filling in as G1 moves (PR #4 display stack). Record any
+         symptom instead of passing it.
    - [ ] Re-run `image-delta.sh` against the rebuilt tag. Remaining
          differences under `/usr/lib/python*`, caches, and timestamps are
          expected; anything under `/workspace` or `/opt/humanoid` is a real
@@ -205,6 +202,28 @@ runs `rmi`, `prune`, or `volume rm`.
    - [ ] Stability and map accuracy remain **unvalidated** (stationary falls
          were observed; loop closure and route accuracy need controlled
          trials). Do not treat a smooth window as validation.
+
+### Wheelhouse curation for offline builds
+
+If the container's network delivers a corrupted wheel (observed as
+`THESE PACKAGES DO NOT MATCH THE HASHES FROM THE REQUIREMENTS FILE` with a
+genuine pin and wrong received bytes — roughly one file per build attempt),
+fetch the closure host-side where retries are cheap:
+
+```sh
+pip download --dest wheelhouse -r requirements.txt   # pip verifies each pin
+cd wheelhouse && sha256sum *.whl > SHA256SUMS && cd ..
+```
+
+Then **remove wheels the base image already provides** before rebuilding:
+the offline install loop must not shadow Debian-owned packages — a shadow
+attempt fails with `Cannot uninstall ... RECORD file not found`. Known
+base-provided packages as of Jazzy: `packaging` (24.0), `zipp` (1.0.0);
+same-version `numpy` is skipped safely by pip. `pip install -r` accepts
+the base versions (they satisfy the unpinned transitive requirements), so
+dropping those wheels costs nothing. Commit the pinned `requirements.txt`
+and the regenerated `wheelhouse/SHA256SUMS` together so the build records
+`git_dirty: false`.
 
 ## Phase D — Status: the working image already carries `glim-gpu`
 

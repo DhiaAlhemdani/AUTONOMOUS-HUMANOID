@@ -67,11 +67,13 @@ touch "$tmp/Xauthority"
 xauth nlist "$DISPLAY" | sed 's/^..../ffff/' | xauth -f "$tmp/Xauthority" nmerge -
 test -n "$(xauth -f "$tmp/Xauthority" list)"
 
-# Rewrite the image's launch file from software mesa to the NVIDIA PRIME
-# override, then bind-mount it back read-only for this run only.
-"${docker_cmd[@]}" run --rm --network none --entrypoint cat "$image" \
-    /workspace/install/share/g1_sim/launch/glim_slam.launch.py \
-    | sed "s/'LIBGL_ALWAYS_SOFTWARE': '1', '__GLX_VENDOR_LIBRARY_NAME': 'mesa'/'LIBGL_ALWAYS_SOFTWARE': '0', '__GLX_VENDOR_LIBRARY_NAME': 'nvidia', '__NV_PRIME_RENDER_OFFLOAD': '1'/" \
+# Rewrite the repo's launch file (source of truth) from software mesa to
+# the NVIDIA PRIME override, then bind-mount it back read-only for this
+# run only, together with the GT display bridge module and the RViz
+# config that consumes it. Nothing is written into the image.
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+sed "s/'LIBGL_ALWAYS_SOFTWARE': '1', '__GLX_VENDOR_LIBRARY_NAME': 'mesa'/'LIBGL_ALWAYS_SOFTWARE': '0', '__GLX_VENDOR_LIBRARY_NAME': 'nvidia', '__NV_PRIME_RENDER_OFFLOAD': '1'/" \
+    "$repo/src/g1_sim/launch/glim_slam.launch.py" \
     > "$tmp/glim_slam.launch.py"
 test "$(grep -F -c "'__GLX_VENDOR_LIBRARY_NAME': 'nvidia'" "$tmp/glim_slam.launch.py")" = 1
 
@@ -94,6 +96,9 @@ exec "${docker_cmd[@]}" run --rm -it --name g1-sim --gpus all \
     -v /tmp/.X11-unix:/tmp/.X11-unix:ro \
     -v "$tmp/Xauthority:/tmp/.g1-Xauthority:ro" \
     -v "$tmp/glim_slam.launch.py:/workspace/install/share/g1_sim/launch/glim_slam.launch.py:ro" \
+    -v "$repo/src/g1_sim/g1_sim/gt_display_anchor.py:/workspace/install/lib/python3.12/site-packages/g1_sim/gt_display_anchor.py:ro" \
+    -v "$repo/src/g1_sim/g1_sim/node.py:/workspace/install/lib/python3.12/site-packages/g1_sim/node.py:ro" \
+    -v "$repo/src/g1_sim/rviz/glim_slam.rviz:/workspace/install/share/g1_sim/rviz/glim_slam.rviz:ro" \
     -v g1-rtabmap:/data \
     "$image" ros2 launch g1_sim glim_slam.launch.py \
         viewer:=true viewer_max_fps:=20.0 \

@@ -49,9 +49,14 @@ def validate_coverage(summary, duration_s):
         item = summary[kind]
         # 3x nominal for the 100 Hz streams: a shared-runner hiccup drops one
         # sample (20 ms gap seen on CI with 1199/1200); real stalls still fail.
-        max_gap = 300_000_000 if kind == 'icp' else 30_000_000
-        max_start = 200_000_001 if kind == 'icp' else 10_000_001
-        tail = 500_000_000 if kind == 'icp' else 50_000_000
+        # icp runs through rtabmap on the shared runner: pipeline warmup there
+        # delays the first sample to ~0.3 s and leaves ~0.4 s stamp gaps
+        # (observed 2026-12-11, four CI runs), so all three icp rules use 1 s
+        # tolerances (2.5-3x observed). Real failures still trip: death before
+        # 1 s or after end-1 s, or any stall over 1 s; truth/imu stay strict.
+        max_gap = 1_000_000_000 if kind == 'icp' else 30_000_000
+        max_start = 1_000_000_001 if kind == 'icp' else 10_000_001
+        tail = 1_000_000_000 if kind == 'icp' else 50_000_000
         if item['first_stamp_ns'] > max_start or item['last_stamp_ns'] < end - tail or item['max_gap_ns'] > max_gap:
             raise ValueError(f'{kind} has inadequate startup, end or gap coverage: {item}')
 
