@@ -196,6 +196,17 @@ class EndToEndTest(unittest.TestCase):
                         '0', '0', '0', '0', '0', '0', '0'])  # zero quaternion
         self.assertEqual(ctx.exception.code, 2)
 
+    def test_nonfinite_points_are_skipped_not_crashing(self):
+        bad = Path(self.tmp.name) / 'nan.xyz'
+        bad.write_text('0.5 0.5 0.0\nnan 0 0\n1.0 1.0 0.5\n')
+        result = run_main(['--points', str(bad), '--mesh', str(self.mesh),
+                           '--T-cloud-mesh', IDENTITY])
+        self.assertEqual(result['matched'], 2)
+        self.assertEqual(result['nonfinite_points_skipped'], 1)
+        # The JSON round-trip in run_main proves allow_nan=False still holds.
+        self.assertAlmostEqual(result['overall']['rmse_m'],
+                               math.sqrt(0.25 / 2.), places=12)
+
     def test_mesh_without_faces_is_rejected(self):
         empty = Path(self.tmp.name) / 'empty.obj'
         empty.write_text('v 0 0 0\nv 1 0 0\n')

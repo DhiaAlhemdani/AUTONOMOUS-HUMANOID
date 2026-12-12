@@ -498,9 +498,14 @@ Interpret the telemetry cautiously:
 
 ### Offline surface profile
 
-After a clean shutdown, GLIM's [offline viewer](https://koide3.github.io/glim/quickstart.html)
-can open the saved dump and export a PLY point cloud. For a simple quantitative
-check, use `tools/glim_diagnostics/plane_profile.py` on the **host**. Choose a
+The runtime image builds GLIM without its
+[offline viewer](https://koide3.github.io/glim/quickstart.html)
+(`-DBUILD_WITH_VIEWER=OFF`), so a saved dump can only be reopened by upstream
+tooling. To obtain a host-checkable point cloud, capture the live
+`/glim_ros/map` topic with `tools/glim_diagnostics/map_snapshot.py` while the
+stack is running — exact commands in the map-accuracy section below. For a
+simple quantitative check, use `tools/glim_diagnostics/plane_profile.py` on
+the **host** with that snapshot. Choose a
 small region in the exported **map coordinate frame** that contains one
 approximately axis-aligned, flat, static wall and no corners, furniture or
 other surfaces. Then histogram the coordinate approximately normal to the
@@ -567,12 +572,22 @@ works too (`--T-cloud-mesh "r00 r01 r02 tx r10 ... tz 0 0 0 1"`, or
 `--T-mesh-cloud` for the opposite direction; rigid transforms are inverted
 internally).
 
-Export the map (offline-viewer PLY, above; plain `.xyz` text also works), then
-on the host:
+Capture the map while the run is still up — `/glim_ros/map` is
+transient-local and throttled to one publish per 10 s, so a late subscriber
+still receives the latest full map. In a second terminal, from the repo root:
+
+```sh
+docker cp tools/glim_diagnostics/map_snapshot.py g1-sim:/tmp/
+docker exec g1-sim python3 /tmp/map_snapshot.py \
+  --output /data/map-snapshot.ply --window 15
+docker cp g1-sim:/data/map-snapshot.ply ./map-snapshot.ply
+```
+
+Then on the host (plain `.xyz` text also works as `--points`):
 
 ```sh
 python3 tools/glim_diagnostics/map_accuracy.py \
-  --points exported-map.ply \
+  --points ./map-snapshot.ply \
   --mesh models/mars/mars_terrain.obj.gz \
   --T-cloud-mesh-quat 0 0 0.62 0 0 0.7071067811865476 0.7071067811865476 \
   --bins 5 10 20 40 --max-distance 10

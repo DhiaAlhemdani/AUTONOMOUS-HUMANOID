@@ -160,8 +160,6 @@ def load_points(path):
                     if len(values) != len(properties):
                         raise ValueError('invalid ASCII vertex property count')
                 p = tuple(float(values[i]) for i in indices)
-                if not all(math.isfinite(v) for v in p):
-                    continue
                 points.append(p)
             return points
     if suffix in ('.xyz', '.txt', '.csv'):
@@ -175,8 +173,6 @@ def load_points(path):
                 if len(parts) < 3:
                     raise ValueError(f'{path}:{lineno}: expected x y z')
                 p = (float(parts[0]), float(parts[1]), float(parts[2]))
-                if not all(math.isfinite(v) for v in p):
-                    continue
                 points.append(p)
         return points
     raise ValueError(f'unsupported points format: {path} '
@@ -370,13 +366,16 @@ def measure(points, mesh_path, gauge, bounds=None, origin=(0., 0.),
         raise ValueError('max distance must be positive')
     tris, faces = load_mesh(mesh_path)
     index = MeshIndex(tris, cell_size)
-    considered = matched = unmatched = 0
+    considered = matched = unmatched = nonfinite = 0
     distances = []
     radii = []
     for i, p in enumerate(points):
         if i % sample:
             continue
         q = apply_rigid(gauge, p)
+        if not all(math.isfinite(c) for c in q):
+            nonfinite += 1
+            continue
         if bounds is not None and not all(
                 bounds[2 * k] <= q[k] < bounds[2 * k + 1] for k in range(3)):
             continue
@@ -403,6 +402,7 @@ def measure(points, mesh_path, gauge, bounds=None, origin=(0., 0.),
         'mesh_triangles': faces,
         'points_total': len(points),
         'points_considered': considered,
+        'nonfinite_points_skipped': nonfinite,
         'sample_stride': sample,
         'matched': matched,
         'unmatched_beyond_max_distance': unmatched,
