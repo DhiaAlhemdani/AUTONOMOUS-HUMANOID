@@ -197,7 +197,7 @@ local odometry and global pose to simulated IMU ground truth in a second host
 terminal. From an up-to-date checkout (no image rebuild needed):
 
 ```sh
-docker --context default exec -i g1-sim /humanoid-entrypoint.sh python3 - --seconds 90 \
+docker --context default exec -i g1-sim /glim-gpu-entrypoint.sh python3 - --seconds 90 \
   < tools/glim_diagnostics/compare_poses.py
 ```
 
@@ -247,7 +247,7 @@ new file per run; don't overwrite earlier results:
 ```sh
 OUT=$(mktemp "$HOME/g1-route-XXXXXX.txt")
 echo "Capturing to $OUT; wait for READY before driving."
-docker --context default exec -i g1-sim /humanoid-entrypoint.sh python3 - \
+docker --context default exec -i g1-sim /glim-gpu-entrypoint.sh python3 - \
   --seconds 600 --samples-jsonl < tools/glim_diagnostics/compare_poses.py > "$OUT"
 echo "Capture file: $OUT"
 ```
@@ -304,7 +304,7 @@ Start a fresh run, with the robot stationary, then in another host terminal:
 ```sh
 OUT=$(mktemp "$HOME/g1-scan-route-XXXXXX.txt")
 echo "Capturing to $OUT; wait for READY and SCAN READY before driving."
-docker --context default exec -i g1-sim /humanoid-entrypoint.sh python3 - \\
+docker --context default exec -i g1-sim /glim-gpu-entrypoint.sh python3 - \\
   --seconds 600 --samples-jsonl --scan-stats \\
   < tools/glim_diagnostics/compare_poses.py > "$OUT"
 echo "Capture file: $OUT"
@@ -422,7 +422,7 @@ and ensure no other client subscribes to `/glim_ros/map` in trial A.
 another host terminal from the repository root:
 
 ```sh
-docker --context default exec -i g1-sim /humanoid-entrypoint.sh python3 - \
+docker --context default exec -i g1-sim /glim-gpu-entrypoint.sh python3 - \
   --seconds 90 --telemetry < tools/glim_diagnostics/compare_poses.py | tee /tmp/g1-glim-A.txt
 ```
 
@@ -440,7 +440,7 @@ new run directory, the same hardware, graphics and backend options. Again omit
 `--map-viewer` and repeat as closely as practical:
 
 ```sh
-docker --context default exec -i g1-sim /humanoid-entrypoint.sh python3 - \
+docker --context default exec -i g1-sim /glim-gpu-entrypoint.sh python3 - \
   --seconds 90 --telemetry --subscribe-map < tools/glim_diagnostics/compare_poses.py | tee /tmp/g1-glim-B.txt
 ```
 
@@ -530,7 +530,7 @@ For repeatable input, record a separate run's raw topics to a **new persistent
 path** with enough disk space, e.g. inside the running container:
 
 ```sh
-docker --context default exec -it g1-sim /humanoid-entrypoint.sh \
+docker --context default exec -it g1-sim /glim-gpu-entrypoint.sh \
   ros2 bag record --use-sim-time -o /data/glim-benchmark-bag-NEW \
   /clock /g1/glim/points /g1/imu /g1/ground_truth/imu_pose /tf /tf_static
 ```
@@ -757,7 +757,7 @@ fresh `--slam-directory` each time. During each run, after startup, from the
 host checkout execute (change the log name for the Warp run):
 
 ```sh
-docker --context default exec -i g1-sim /humanoid-entrypoint.sh python3 - \
+docker --context default exec -i g1-sim /glim-gpu-entrypoint.sh python3 - \
   --seconds 120 < tools/glim_diagnostics/imu_motion_check.py 2>&1 | tee ~/g1-imu-cpu-$(date +%Y%m%d-%H%M%S).txt
 ```
 
