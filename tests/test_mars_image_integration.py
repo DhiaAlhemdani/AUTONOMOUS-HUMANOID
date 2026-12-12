@@ -128,8 +128,12 @@ class MarsLauncherTest(unittest.TestCase):
     def test_script_parses_with_bash(self):
         subprocess.run(["bash", "-n", str(LAUNCHER)], check=True)
 
-    def test_default_image_is_the_durable_working_alias(self):
-        self.assertIn("glim-gpu-work-6b7e8e48", self.text)
+    def test_default_image_is_the_single_runtime_image(self):
+        # The Track-3 work alias was dropped (docs Phase D, 2026-12-11):
+        # the launcher defaults to the single-image build and must not
+        # reference the retired alias at all.
+        self.assertIn("image=autonomous-humanoid:glim-gpu", self.text)
+        self.assertNotIn("glim-gpu-work-6b7e8e48", self.text)
 
     def test_docker_calls_route_through_the_context_array(self):
         self.assertIn("docker_cmd=(docker)", self.text)

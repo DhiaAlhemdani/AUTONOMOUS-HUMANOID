@@ -17,7 +17,8 @@ launch settings.
 
 Phases A and B are **complete**: the durable alias
 `autonomous-humanoid:glim-gpu-work-6b7e8e48` and the
-`~/image-preserve-20261210T001420Z` tars exist on the laptop, and the
+`~/image-preserve-20261210T001420Z` tars exist on the laptop *(the alias
+was later dropped — current status in Phase D)*, and the
 image delta was integrated (`a06653a`, merged via `1bea2ac`). What remains
 is **Phase C: rebuild and verify**. Run it only after PR #4 (localization
 display stack) merges to `main`, so `stack-build-manifest` records a real
@@ -228,32 +229,22 @@ and the regenerated `wheelhouse/SHA256SUMS` together so the build records
 `test_manifest_contains_exact_wheel_names` requires the map and the
 manifest to list exactly the same files.
 
-## Phase D — Status: the working image already carries `glim-gpu`
+## Phase D — Status: superseded; work alias dropped 2026-12-11
 
-As of 2026-12-10 the working image is tagged `autonomous-humanoid:glim-gpu`
-in context `default`, so the planned promotion has effectively happened on
-the laptop. What remains is protecting that image across rebuilds:
+The Track-3 protection scheme is retired. The laptop runs the single-image
+build (Phase E) under `autonomous-humanoid:glim-gpu`, and the durable work
+alias `autonomous-humanoid:glim-gpu-work-6b7e8e48` — plus the chain `:sim`
+and `:glim` tags — were dropped by explicit decision: no old-vs-new image
+comparison is planned.
 
-- Keep the Phase A tar and the durable alias
-  (`autonomous-humanoid:glim-gpu-work-6b7e8e48`) indefinitely. Removing the
-  alias would untag the working image, leaving it reachable only by raw ID
-  and vulnerable to the next prune.
-- Before **any** command that rebuilds or re-tags `:glim-gpu`, confirm both
-  exist:
-
-  ```sh
-  docker --context default image inspect autonomous-humanoid:glim-gpu-work-6b7e8e48
-  ls "$HOME"/image-preserve-*/manifest.txt
-  ```
-
-- `docker tag` only adds or re-points names; no image data is removed. Leave
-  every tag in place. **Never run** `docker image prune`, `docker system
-  prune`, or `docker rmi` on the stack while any needed image might be
-  untagged — that is how the working image would be lost. The Phase A tars
-  remain the recovery path regardless.
-- The end state after successful integration: `:glim-gpu` points at the
-  validated repository build, while the durable alias and the Phase A tar
-  preserve the pre-integration working image for comparison and rollback.
+- The pre-integration chain content remains recoverable offline from the
+  Phase A preserve tars (`~/image-preserve-20261210T001420Z`: `manifest.txt`,
+  one `.tar` per image, and the `g1-rtabmap` volume tar). Those tars are now
+  the only backup of the old content — keep them accordingly.
+- `docker/run-glim-mars.sh` defaults to `autonomous-humanoid:glim-gpu`.
+- Standing rules that still apply: never `docker system prune`; build-cache
+  pruning only after a successful rebuild and only with `--keep-storage`
+  (the cached stable layers are what keep `src/` rebuilds fast).
 
 ## Phase E — Single-image runtime build (preferred for routine rebuilds)
 

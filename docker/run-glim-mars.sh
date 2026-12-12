@@ -11,7 +11,7 @@
 # that it removes with --rm on exit.
 set -euo pipefail
 
-image=autonomous-humanoid:glim-gpu-work-6b7e8e48
+image=autonomous-humanoid:glim-gpu
 context_arg=
 slam_directory=
 
@@ -22,7 +22,7 @@ Usage: run-glim-mars.sh [--image TAG] [--context NAME] [--slam-directory DIR]
 Start the working Mars/GLIM configuration: CPU physics, CUDA graph off,
 GPU GLIM, NVIDIA OpenGL override, 20 FPS viewer cap, fresh /data run dir.
 
-  --image TAG           Image to run (default: autonomous-humanoid:glim-gpu-work-6b7e8e48)
+  --image TAG           Image to run (default: autonomous-humanoid:glim-gpu)
   --context NAME        Docker context to use (like `docker --context NAME`)
   --slam-directory DIR  Reuse a SLAM run directory instead of a fresh one
   -h, --help            Show this help
