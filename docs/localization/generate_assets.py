@@ -83,20 +83,26 @@ def _frame(ax):
 
 
 def _title(ax, title, subtitle=None):
-    ax.set_title(title, loc="left", pad=26 if subtitle else 10)
+    # Uniform 22 pt title offset on every figure so side-by-side panel
+    # titles land on the same baseline whether or not a subtitle exists.
+    ax.set_title(title, loc="left", pad=22)
     if subtitle:
         ax.annotate(subtitle, xy=(0, 1), xycoords="axes fraction",
-                    xytext=(0, 8), textcoords="offset points", fontsize=8.5,
+                    xytext=(0, 7), textcoords="offset points", fontsize=8.5,
                     color=MUTED, ha="left", va="bottom")
 
 
-def _source(fig, text):
-    fig.text(0.012, 0.012, text, fontsize=7.5, color=MUTED, ha="left")
+def _source(ax, text):
+    # Anchored to the axes' left edge so the note lines up with the title
+    # above instead of drifting to a different figure margin.
+    ax.annotate(text, xy=(0, 0), xycoords="axes fraction",
+                xytext=(0, -34), textcoords="offset points",
+                fontsize=7.5, color=MUTED, ha="left", va="top")
 
 
-def _chip(ax, x, y, text, color=SLATE):
+def _chip(ax, x, y, text, color=SLATE, ha="left"):
     ax.text(x, y, text, fontsize=8, fontweight="bold", color=color, va="center",
-            ha="left", path_effects=STROKE)
+            ha=ha, path_effects=STROKE)
 
 
 def _save(fig, name):
@@ -128,7 +134,7 @@ def fusion_coverage():
                                     fc=ZONE, ec="none", zorder=1))
         ax1.barh(y, last - first, left=first, height=0.40, color=color,
                  zorder=3, alpha=0.95)
-        _chip(ax1, min(last + 0.12, duration - 1.4), y, f"{count} samples")
+        _chip(ax1, last - 0.15, y, f"{count} samples", ha="right")
         ax1.text(-0.25, y, f"{name} · {hz} Hz", fontsize=9, fontweight="bold",
                  color=SLATE, ha="right", va="center")
     ax1.set_xlim(-1.6, duration + 0.3)
@@ -139,9 +145,9 @@ def fusion_coverage():
     _title(ax1, "Tethered fusion capture — observed spans vs coverage rules",
            "12 s window · red zones are forbidden start/tail zones")
     _frame(ax1)
-    ax1.text(duration / 2, -0.47, "forbidden start zone", fontsize=7,
-             color=DANGER, ha="center")
-    ax1.text(duration - 0.06, -0.47, "forbidden tail zone", fontsize=7,
+    ax1.text(0.12, -0.42, "forbidden start zone", fontsize=7,
+             color=DANGER, ha="left")
+    ax1.text(duration - 0.12, -0.42, "forbidden tail zone", fontsize=7,
              color=DANGER, ha="right")
 
     gaps = [("tf", 0.020, 0.030, PRIMARY), ("imu", 0.020, 0.030, SUCCESS),
@@ -162,12 +168,12 @@ def fusion_coverage():
     ax2.set_ylabel("seconds", fontsize=8.5, color=MUTED)
     _title(ax2, "Maximum inter-sample gap", "log scale · track = rule limit")
     _frame(ax2)
-    ax2.legend(loc="upper center", ncol=2, bbox_to_anchor=(0.5, 1.02))
-    ax2.annotate("CI: one 20 ms drop (1199/1200)\nstill passes",
-                 xy=(0.0, 0.021), xytext=(1.15, 0.013), fontsize=7.5,
+    ax2.legend(loc="upper left", ncol=2)
+    ax2.annotate("CI: one 20 ms drop (1199/1200) still passes",
+                 xy=(0.0, 0.021), xytext=(1.85, 1.5), fontsize=7.5,
                  color=MUTED, va="bottom",
                  arrowprops=dict(arrowstyle="-", lw=0.8, color=MUTED))
-    _source(fig, "Source: recorded laptop capture · tests/test_mapping_integration.py "
+    _source(ax2, "Source: recorded laptop capture · tests/test_mapping_integration.py "
                  "· fusion_recording.validate_coverage")
     _save(fig, "fusion-coverage.png")
 
@@ -194,7 +200,7 @@ def icp_tolerances():
     _title(ax, "ICP coverage rules vs observed pipeline warmup",
            "all three rules widened to 1 s (2.5–3× observed) · non-ICP streams keep 10/30/50 ms")
     _frame(ax)
-    _source(fig, "Source: four CI runs (2026-12-11) + laptop · "
+    _source(ax, "Source: four CI runs (2026-12-11) + laptop · "
                  "fusion_recording.validate_coverage")
     _save(fig, "icp-tolerances.png")
 
@@ -214,7 +220,7 @@ def rtf_band():
         ax.barh(y, 1.0, left=0, height=0.44, color=TRACK, zorder=1)
         ax.barh(y, width, left=start, height=0.44, color=color, zorder=2)
         ax.text(start + width + 0.02, y, val, va="center", fontsize=9.5,
-                fontweight="bold", color=SLATE, zorder=3)
+                fontweight="bold", color=SLATE, zorder=3, path_effects=STROKE)
         ax.text(0.012, y + 0.33, label, fontsize=8.5, va="bottom", color=TEXT)
     ax.axvline(1.0, color=DANGER, ls="--", lw=1.1, zorder=4)
     ax.text(0.995, 1.72, "1.00 = real-time", color=DANGER, fontsize=8,
@@ -227,7 +233,7 @@ def rtf_band():
     _title(ax, "Recorded real-time factor")
     _frame(ax)
     ax.grid(axis="y", visible=False)
-    _source(fig, "Source: docs/mars-g1-glim-current-image.md · observations, "
+    _source(ax, "Source: docs/mars-g1-glim-current-image.md · observations, "
                  "not a controlled benchmark")
     _save(fig, "rtf-band.png")
 
@@ -267,7 +273,7 @@ def submap_keyframes():
     _title(ax2, "Keyframes required per submap",
            "new profile adds 0.15 m / 0.25 rad gates + >500 points")
     _frame(ax2)
-    _source(fig, "Source: localization/GLIM.md · RTX 2060 GPU run")
+    _source(ax1, "Source: localization/GLIM.md · RTX 2060 GPU run")
     _save(fig, "submap-keyframes.png")
 
 
@@ -295,7 +301,7 @@ def motion_probe():
     _title(ax, "Distance covered in 20 simulated seconds",
            "why a 15-keyframe submap could never trigger: too little displacement")
     _frame(ax)
-    _source(fig, "Source: localization/GLIM.md · ROS-free motion probe, pinned model")
+    _source(ax, "Source: localization/GLIM.md · ROS-free motion probe, pinned model")
     _save(fig, "motion-probe.png")
 
 
@@ -355,7 +361,7 @@ def anchor_invariant():
     ax.set_xlabel("x (m), top-down", fontsize=8.5, color=MUTED)
     ax.set_ylabel("y (m)", fontsize=8.5, color=MUTED)
     _frame(ax)
-    _source(fig, "Source: tests/test_gt_display_anchor.py")
+    _source(ax, "Source: tests/test_gt_display_anchor.py")
     _save(fig, "anchor-invariant.png")
 
 
@@ -413,8 +419,7 @@ def map_sync_gif():
             _frame(ax)
             ax.set_xlabel("x (m)", fontsize=8, color=MUTED)
         axes[0].set_ylabel("y (m)", fontsize=8, color=MUTED)
-        fig.suptitle("Schematic — display pipeline timing, not captured footage",
-                     fontsize=9, color=MUTED, y=1.03)
+        _source(axes[0], "Schematic — display pipeline timing, not captured footage")
         fig.tight_layout()
         frames.append(_frame_png(fig))
     plt.close(fig)
@@ -428,6 +433,15 @@ def map_growth_gif():
     terrain = rng.uniform([-1, -3], [11, 3], size=(420, 2))
     frames = []
     fig, ax = plt.subplots(figsize=(7.8, 3.5))
+    from matplotlib.lines import Line2D
+    legend_handles = [
+        Line2D([], [], marker="o", ls="", color=ACCENT, ms=6,
+               label="/glim_ros/map (throttled 10 s)"),
+        Line2D([], [], marker="o", ls="", color=PRIMARY, ms=6, alpha=0.55,
+               label="/glim_ros/aligned_points (instant, 30 s decay)"),
+        Line2D([], [], marker="s", ls="", color=SUCCESS, ms=8,
+               label="robot (G1)"),
+    ]
     for k in range(60):
         u = k / 59.0
         robot_x = 10.5 * u
@@ -435,7 +449,7 @@ def map_growth_gif():
         revealed = terrain[terrain[:, 0] <= robot_x]
         if u > 0.05:
             ax.scatter(revealed[:, 0], revealed[:, 1], s=7, c=ACCENT, alpha=0.95,
-                       label="/glim_ros/map (throttled 10 s)", zorder=3)
+                       zorder=3)
         for age in range(4):
             u_scan = u - age * 0.045
             if u_scan < 0:
@@ -444,18 +458,17 @@ def map_growth_gif():
             band = terrain[np.abs(terrain[:, 0] - sx) < 0.45]
             ax.scatter(band[:, 0] + rng.normal(0, 0.05, len(band)),
                        band[:, 1] + rng.normal(0, 0.05, len(band)),
-                       s=8, c=PRIMARY, alpha=0.55 * (1 - age / 4.5), zorder=4,
-                       label="/glim_ros/aligned_points (instant, 30 s decay)"
-                       if age == 0 else None)
+                       s=8, c=PRIMARY, alpha=0.55 * (1 - age / 4.5), zorder=4)
         ax.plot([robot_x], [0], "s", color=SUCCESS, ms=11, zorder=6,
-                markeredgecolor="white", markeredgewidth=1.3, label="robot (G1)")
+                markeredgecolor="white", markeredgewidth=1.3)
         ax.set_xlim(-0.5, 11.5)
         ax.set_ylim(-3.4, 3.4)
         _title(ax, "Map growth in step with motion",
                "schematic — generated illustration, not captured footage")
         _frame(ax)
         ax.set_xlabel("x (m), top-down", fontsize=8, color=MUTED)
-        ax.legend(fontsize=8, loc="upper right", framealpha=0.92)
+        ax.legend(handles=legend_handles, fontsize=8, loc="upper right",
+                  framealpha=0.92)
         fig.tight_layout()
         frames.append(_frame_png(fig))
     plt.close(fig)
