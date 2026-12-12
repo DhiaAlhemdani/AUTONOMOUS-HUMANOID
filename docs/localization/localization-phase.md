@@ -54,7 +54,25 @@ playback: MuJoCo terrain view alongside the live RViz point cloud.
 
 ---
 
-## Chapter 2 — How It's Built
+## Chapter 2 — Architecture & Stack
+
+Everything in this phase runs out of one image, `autonomous-humanoid:glim-gpu`,
+built by a single `docker buildx` pass. The core technologies, exactly as
+pinned and verified in this phase:
+
+| Layer | Technology | Version / pin | Role here |
+|---|---|---|---|
+| Physics & scene | MuJoCo | 3.3.7 | Mars terrain + G1 articulation, every tick |
+| Robot model | Unitree G1 (Menagerie) | `79a68d43` · 29 DOF | the model the sim and RViz both load |
+| Middleware | ROS 2 Jazzy | `ros:jazzy-ros-base` | topics, TF, launch; RViz2 at 60 Hz |
+| SLAM engine | GLIM + glim_ros | v1.2.0 `241484f0` / `dc567a1` + map-snapshot patch | GPU feature SLAM, pose graph, the map server |
+| Pose graph | GTSAM | 4.3a0 `3ad4b4c3` (`/opt/glim-deps`) | factor-graph backend GLIM links against |
+| CUDA kernels | gtsam_points | v1.2.0 `00f9fca5` (arch 75) | GPU registration / ICP kernels |
+| Compute stack | CUDA | 12.6.3 | runtime on the RTX 2060 (arch 75) |
+| Policy | Holosoma FastSAC | pinned model | locomotion that drives the G1 |
+| Diagnostics | RTAB-Map | ICP-diagnostics source only | full-SLAM experiment parked — not in the chain |
+| Recording | SQLite (`fusion_recording`) | tethered captures | the source of every recorded number in Chapter 5 |
+| Tooling | Python 3.12 · ament_python | `PYTHONPATH=src/g1_sim` | sim glue, launch, tests; CI is the environment authority |
 
 ![Architecture](resources/architecture.svg)
 
