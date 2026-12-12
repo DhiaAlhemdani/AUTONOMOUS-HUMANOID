@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the localization-phase figures used by docs/localization-phase.md.
+"""Regenerate the localization-phase figures used by docs/localization/localization-phase.md.
 
 Provenance of each figure (also stated in the doc's captions):
 
@@ -28,7 +28,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from PIL import Image
 
-OUT = Path(__file__).resolve().parent
+OUT = Path(__file__).resolve().parent / "resources"
 BLUE, ORANGE, GREEN, RED, GRAY = "#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#7f7f7f"
 DARK = "#222222"
 

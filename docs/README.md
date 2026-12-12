@@ -1,9 +1,9 @@
 # Documentation
 
-[Localization phase](localization-phase.md) — how the GLIM SLAM phase is
-built (zero-latency GT display, spawn-anchor invariant, map-growth sync),
-what it achieved, and its recorded results, with generated plots and
-animations. Assets live in [localization/](localization/).
+[Localization phase](localization/localization-phase.md) — documentary record
+of the GLIM SLAM phase: zero-latency GT display, spawn-anchor invariant,
+map-growth sync, validation results, with plots, diagrams and footage in
+[localization/resources/](localization/resources/).
 
 [Roadmap](roadmap.md) — the original project plan, formatted as Markdown. It
 covers the mapping backbone, RL navigation, Motionbricks, whole-body control,
