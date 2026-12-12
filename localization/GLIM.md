@@ -610,6 +610,38 @@ pass: a wrong transform shows up as large distances everywhere, so sanity-check
 a known-flat region first (the offline surface profile above). Report gauge,
 ROI, cutoff and bin edges alongside any number.
 
+#### First recorded measurement (2026-12-12)
+
+End-to-end on the laptop with `./docker/run-glim-mars.sh` (`:glim-gpu` image),
+map captured from `/glim_ros/map` (`frame_id: map`, 15 s window, 4,058 finite
+points, 0 non-finite) and measured with the spawn gauge above:
+
+| scope | n | median | RMSE | P95 | max |
+|---|---|---|---|---|---|
+| overall | 4,058 | 0.443 m | 0.665 m | 1.388 m | 2.884 m |
+| r < 5 m from origin | 3,053 | 0.389 m | 0.499 m | 0.974 m | 1.343 m |
+| r 5–10 m | 998 | 0.692 m | 1.012 m | 1.908 m | 2.882 m |
+| r 10–20 m | 7 | 0.420 m | 1.192 m | 2.884 m | 2.884 m |
+
+Read it under the caveats above:
+
+* **0 unmatched** at the 10 m cutoff — no ghost points; the whole map lies
+  within 10 m of the surface.
+* Error **grows with distance from the start** (median 0.39 → 0.69 m): the
+  expected accumulating-drift shape, and evidence the gauge sign and direction
+  are right — a wrong gauge would show metres everywhere, including near the
+  origin.
+* The ~0.4 m floor even near the start is *not* pure map error: the gauge is
+  the **torso** spawn while GLIM's streams describe the **IMU** (the
+  `compare_poses.py` frame note), so a constant mount-offset component is
+  included. Split gauge offset from map noise with the flat-wall
+  `plane_profile.py` cross-check above: a sharp wall band together with these
+  numbers ⇒ offset-dominated; a broad band ⇒ map-noise-dominated.
+* One run, one snapshot, n = 7 in the outer bin; the mesh is the shipped
+  asset, not surveyed truth; the map topic publishes a downsampled view (same
+  magnitude as the previously recorded 4,114-point publish, above). Map
+  geometry only — trajectory and loop-closure error remain unmeasured.
+
 ## Diagnosing an empty global map
 
 The raw live cloud and `/glim_ros/aligned_points` are not the global map. The
