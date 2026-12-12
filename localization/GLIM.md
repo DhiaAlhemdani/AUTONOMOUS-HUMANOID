@@ -540,6 +540,61 @@ that is useful for accuracy comparisons but is **not** a real-time performance
 measurement. Replay wiring, dump evaluation and surface-separation metrics are
 not yet implemented or validated for this benchmark.
 
+### Map accuracy against the shipped terrain mesh
+
+`tools/glim_diagnostics/map_accuracy.py` is an **offline, absolute geometry**
+check: the perpendicular point-to-triangle distance from every exported map
+point to the true terrain surface. This complements the live pose diagnostic,
+which reports only capture-relative drift. The reference is the very asset the
+simulator loads — `models/mars/mars_terrain.obj.gz` (~1M triangles; the script
+reads it gzipped, pure standard library).
+
+**Gauge — required, state it with every number.** The cloud lives in GLIM's map
+frame, the mesh in the simulator world, so an explicit gauge is mandatory. Use
+the **spawn pose** — the first ground-truth pose, when map and odom still
+coincide:
+
+* the phase run: translation `0 0 0.62` with yaw 90°, passed as
+  `--T-cloud-mesh-quat 0 0 0.62 0 0 0.7071067811865476 0.7071067811865476`
+  (translation xyz, then quaternion xyzw — the `tf2_echo` order);
+* any other start: take the first `/g1/ground_truth/tracking_pose` and pass its
+  values the same way.
+
+Do **not** use a mid-run `map -> ground_truth_world` relay value as the gauge:
+the display relay recomputes from the current `map -> odom` and changes as GLIM
+corrects — the spawn pose is the fixed, independent anchor. A row-major matrix
+works too (`--T-cloud-mesh "r00 r01 r02 tx r10 ... tz 0 0 0 1"`, or
+`--T-mesh-cloud` for the opposite direction; rigid transforms are inverted
+internally).
+
+Export the map (offline-viewer PLY, above; plain `.xyz` text also works), then
+on the host:
+
+```sh
+python3 tools/glim_diagnostics/map_accuracy.py \
+  --points exported-map.ply \
+  --mesh models/mars/mars_terrain.obj.gz \
+  --T-cloud-mesh-quat 0 0 0.62 0 0 0.7071067811865476 0.7071067811865476 \
+  --bins 5 10 20 40 --max-distance 10
+```
+
+The JSON report gives matched/unmatched counts, overall mean/RMSE/median/P95/max
+and the same statistics per horizontal-radius bin around `--origin` (default
+`0 0`), together with every input that defines the number: gauge matrix,
+`--bounds` ROI (mesh frame, applied after the gauge), bin edges and the
+`--max-distance` cutoff. Points with no triangle within the cutoff are counted
+as unmatched and **excluded** — floating ghost points land there instead of
+silently inflating the error. `--sample N` evaluates every Nth point on large
+maps. The shipped mesh indexes and measures in seconds (about 5 s for 1M
+triangles in pure Python).
+
+What this measures: **map geometry accuracy only** — not trajectory error and
+not loop-closure accuracy. The mesh is the asset shipped in this repository,
+not a surveyed ground truth, and the tool is only as absolute as the gauge you
+pass: a wrong transform shows up as large distances everywhere, so sanity-check
+a known-flat region first (the offline surface profile above). Report gauge,
+ROI, cutoff and bin edges alongside any number.
+
 ## Diagnosing an empty global map
 
 The raw live cloud and `/glim_ros/aligned_points` are not the global map. The
