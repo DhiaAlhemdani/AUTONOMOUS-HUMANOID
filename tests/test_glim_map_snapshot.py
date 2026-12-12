@@ -106,15 +106,22 @@ class WritePlyTest(unittest.TestCase):
 
 
 class MainWithoutRosTest(unittest.TestCase):
-    def test_main_errors_cleanly_without_rclpy(self):
+    def test_main_errors_cleanly_without_a_map_publisher(self):
         import contextlib
+        import importlib.util
         import io
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             with self.assertRaises(SystemExit) as ctx:
                 m.main(['--output', '/tmp/never-written.ply', '--window', '0.1'])
         self.assertEqual(ctx.exception.code, 2)
-        self.assertIn('inside the running container', err.getvalue())
+        # Sandbox (no rclpy): refused up front with a run-inside-container
+        # hint. CI container (rclpy present, no ROS graph): times out waiting
+        # for a publisher. Both must exit 2 with a clear message.
+        if importlib.util.find_spec('rclpy') is None:
+            self.assertIn('inside the running container', err.getvalue())
+        else:
+            self.assertIn('no message on', err.getvalue())
 
 
 if __name__ == '__main__':
