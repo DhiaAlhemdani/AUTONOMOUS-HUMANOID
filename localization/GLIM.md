@@ -680,6 +680,44 @@ timestamps from a single run, scene- and host-specific — re-measure before
 reusing. The full first-pose diagnostic (without these flags) is documented
 under the live pose comparison earlier in this file.
 
+#### First recorded measurement (2026-12-12)
+
+End-to-end on the laptop (`:glim-gpu`, `--seconds 90 --ate --rpe`): 557
+time-matched poses over 55.6 s of simulation and 15.4 m of travel (8 of 565
+unmatched; every frame counter 0; maximum stamp difference 1 µs — both
+streams share the simulator clock):
+
+| metric | median | RMSE | P95 | max |
+|---|---|---|---|---|
+| ATE translation, global (m) | 0.011 | 0.033 | 0.069 | 0.105 |
+| ATE translation, odom (m) | 0.010 | 0.034 | 0.081 | 0.112 |
+| ATE rotation, global (deg) | 0.116 | 0.254 | 0.521 | 0.798 |
+| RPE 1 m translation (m / % of distance) | 0.015 / 1.42 | 0.020 / 1.95 | 0.041 / 3.93 | 0.069 / 6.77 |
+| RPE 10 m translation (m / % of distance) | 0.041 / 0.404 | 0.057 / 0.570 | 0.107 / 1.064 | 0.157 / 1.566 |
+| RPE 1 m rotation (deg / deg per m) | 0.318 / 0.297 | 0.334 / 0.317 | 0.506 / 0.484 | 0.831 / 0.786 |
+| RPE 10 m rotation (deg / deg per m) | 0.361 / 0.0359 | 0.395 / 0.0393 | 0.645 / 0.0642 | 0.913 / 0.0906 |
+
+Reading it:
+
+* **ATE is anchored at the first matched pose** — early poses are near zero
+  by construction and error grows along the run (`last` ≈ `max`: 10.5 cm at
+  the end of the global stream). Quote the gauge with the number.
+* **Normalised RPE falls as the baseline grows** (1.42 %/m at 1 m →
+  0.40 %/m at 10 m; 0.30 deg/m → 0.036 deg/m): short-range errors are
+  correlated — bounded, locally-smooth drift rather than an uncorrelated
+  walk. This, not a raw ATE-vs-RPE comparison, is the health invariant.
+* The 1 s delta's normalised tails (up to 79 %) come from slow pairs — only
+  293 of 547 clear the 5 cm floor; medians and the raw metre/degree stats
+  are the readouts there.
+* Global optimization improves the tail over raw odom (P95 6.9 vs 8.1 cm);
+  the streams stay close over this short, low-drift run.
+* **Cross-deliverable consistency:** trajectory RMSE is 3.3 cm while the map
+  median distance to the surface is 0.44 m — an order of magnitude apart,
+  measured under *different gauges* (first IMU pose vs torso spawn). That is
+  the shape a dominant, roughly-constant **gauge offset** on the map number
+  would take, not 44 cm of SLAM drift; the flat-wall `plane_profile.py`
+  cross-check is what would confirm it. Single run either way.
+
 ## Diagnosing an empty global map
 
 The raw live cloud and `/glim_ros/aligned_points` are not the global map. The
