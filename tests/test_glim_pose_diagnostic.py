@@ -432,5 +432,93 @@ class TrajectoryMetricsTest(unittest.TestCase):
             m.rpe_pairs(reversed_rows, delta_m=1.0)
 
 
+def out_and_back_pairs(drift_per_m=0.0, jump_at=None, jump=(0., 0., 0.)):
+    """Synthetic matched pairs: out x=0..10 and back, yaw 0 throughout."""
+    xs = [i * 0.5 for i in range(21)] + [10. - i * 0.5 for i in range(1, 21)]
+    arc = 0.0
+    rows = []
+    for k, x in enumerate(xs):
+        if k:
+            arc += abs(x - xs[k - 1])
+        truth = (x, 0., 0.)
+        est = (x + drift_per_m * arc, 0., 0.)
+        if jump_at is not None and k >= jump_at:
+            est = tuple(a + b for a, b in zip(est, jump))
+        rows.append((k * 100_000_000, est, (0., 0., 0., 1.),
+                     truth, (0., 0., 0., 1.)))
+    return rows
+
+
+class LoopClosureTest(unittest.TestCase):
+    def test_pair_error_identity_and_offset_invariance(self):
+        a = ((1., 2., 3.), yaw(.4))
+        b = ((4., 0., -1.), yaw(-.9))
+        err_p, err_q = m.pair_error(a, b, a, b)
+        self.assertLess(math.sqrt(sum(x * x for x in err_p)), 1e-9)
+        self.assertLess(m.rotation_angle_deg(err_q), 1e-6)
+        gauge_p, gauge_q = (5., -2., .7), yaw(1.1)
+        ga = transformed(a, gauge_p, gauge_q)
+        gb = transformed(b, gauge_p, gauge_q)
+        err_p, err_q = m.pair_error(ga, gb, a, b)
+        self.assertLess(math.sqrt(sum(x * x for x in err_p)), 1e-9)
+        self.assertLess(m.rotation_angle_deg(err_q), 1e-6)
+
+    def test_revisit_detection_and_zero_residual(self):
+        pairs = out_and_back_pairs()
+        closures = m.detect_revisits(pairs)
+        self.assertGreaterEqual(len(closures), 5)
+        first = closures[0]
+        self.assertAlmostEqual(first['loop_length_m'], 19.5, places=6)
+        self.assertLessEqual(first['revisit_gap_m'], 0.5)
+        self.assertAlmostEqual(first['translation_error_m'], 0., places=9)
+        self.assertAlmostEqual(first['rotation_error_deg'], 0., places=9)
+
+    def test_revisit_residual_reports_accumulated_drift(self):
+        gamma = 0.005  # metres of drift per metre travelled
+        closures = m.detect_revisits(out_and_back_pairs(drift_per_m=gamma))
+        self.assertGreaterEqual(len(closures), 1)
+        # First start at arc 0 closes at arc 19.5: drift = gamma * 19.5.
+        self.assertAlmostEqual(closures[0]['translation_error_m'],
+                               gamma * 19.5, places=9)
+
+    def test_correction_jump_detected_once(self):
+        pairs = out_and_back_pairs(jump_at=25, jump=(0.2, 0., 0.))
+        events = m.detect_corrections(pairs)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]['index'], 25)
+        self.assertAlmostEqual(events[0]['translation_jump_m'], 0.2,
+                               places=9)
+        self.assertEqual(m.detect_corrections(out_and_back_pairs()), [])
+
+    def test_loop_report_segments_and_json(self):
+        class Series:
+            pass
+        pairs = out_and_back_pairs(drift_per_m=0.002, jump_at=30,
+                                   jump=(0.15, 0., 0.))
+        series = Series()
+        series.pairs = pairs
+        # ATE errors: per-pose offset magnitude of the drift model.
+        arc = 0.0
+        series.errors_m, series.errors_deg = [], []
+        for k, row in enumerate(pairs):
+            if k:
+                arc += abs(row[3][0] - pairs[k - 1][3][0])
+            series.errors_m.append(0.002 * arc + (0.15 if k >= 30 else 0.))
+            series.errors_deg.append(0.)
+        report = m.loop_report(series)
+        self.assertGreaterEqual(report['revisits']['count'], 5)
+        self.assertEqual(report['corrections']['count'], 1)
+        self.assertEqual(report['segments']['split_basis'],
+                         'first_correction')
+        self.assertGreater(report['segments']['before']['matched'], 0)
+        self.assertGreater(report['segments']['after']['matched'], 0)
+        self.assertIn('rpe_1m', report['segments']['before'])
+        json.dumps(report)
+        empty = Series()
+        empty.pairs, empty.errors_m, empty.errors_deg = [], [], []
+        self.assertIn('note', m.loop_report(empty))
+        json.dumps(m.loop_report(empty))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -718,6 +718,44 @@ Reading it:
   would take, not 44 cm of SLAM drift; the flat-wall `plane_profile.py`
   cross-check is what would confirm it. Single run either way.
 
+### Loop-closure error
+
+`compare_poses.py --loop` adds the third measurement deliverable: what happens
+to the optimized trajectory when the robot **returns to a previously visited
+place**. Three metrics, all from the same passive capture:
+
+* **Closure residuals** (`revisits`) — revisit pairs are detected on the
+  **truth side** (return within 0.5 m after ≥ 5 m of travel, starts spaced
+  1 m of arc; detection is evaluation-only — truth never feeds SLAM). For
+  each pair the residual is the relative-motion error over the loop
+  `(T_truth_rel)⁻¹ ∘ (T_est_rel)` — for an exact return this *is*
+  `T_est_end ∘ T_est_start⁻¹` against identity, in metres and degrees.
+* **Correction magnitudes** (`corrections`) — consecutive matched steps whose
+  estimate-vs-truth motion residual jumps past 0.05 m or 3°: truth is smooth,
+  so a crossing step is an optimization correction landing in the stream.
+  Every event is listed with its jump size and time.
+* **Before/after segments** (`segments`) — ATE (same single first-pose gauge)
+  and 1 m RPE split at the first correction (or first revisit end; the basis
+  is stated), showing what the closure actually bought.
+
+**Protocol:** within the capture window, drive a deliberate loop — out at
+least 5 m and back to the same spot (out-and-back or figure-eight) at the
+usual ~0.40 m/s, then keep driving a little past the return so the closure
+has room to land. One command measures all three deliverables of this file's
+measurement roadmap:
+
+```sh
+# while the run is up: snapshot the map first (map-accuracy section), then:
+docker --context default exec -i g1-sim /glim-gpu-entrypoint.sh python3 - \
+  --seconds 120 --ate --rpe --loop < tools/glim_diagnostics/compare_poses.py \
+  | tee ~/g1-loop.txt
+```
+
+Report the revisit parameters (radius, minimum loop, spacing) with every
+residual, the jump thresholds with every correction count, and the split
+basis with every before/after pair. Single run, observer-side timestamps,
+scene- and host-specific — re-measure before reusing.
+
 ## Diagnosing an empty global map
 
 The raw live cloud and `/glim_ros/aligned_points` are not the global map. The

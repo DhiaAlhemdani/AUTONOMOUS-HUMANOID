@@ -8,8 +8,11 @@ never publish or feed simulated truth to SLAM. Wall-clock duration is bounded.
 --ate adds the explicit absolute-trajectory-error block (the single
 first-pose gauge, per stream); --rpe adds gauge-free relative pose error at
 1 m, 10 m and 1 s on the optimized global stream (pair selection follows the
-truth path). Report the gauge with every ATE number and the delta with every
-RPE number; never merge aligned ATE and unaligned RPE into one figure.
+truth path). --loop adds the loop-closure analysis: revisit residuals on
+truth-detected returns, correction-jump magnitudes, and ATE/RPE before vs
+after the first epoch. Report the gauge with every ATE number and the delta
+with every RPE number; never merge aligned ATE and unaligned RPE into one
+figure.
 """
 import argparse
 from bisect import bisect_left
@@ -173,8 +176,26 @@ def relative_pose(pi, qi, pj, qj):
 
 
 def rotation_angle_deg(q):
-    """Angle of a unit quaternion in degrees (0..180)."""
-    return math.degrees(2.0 * math.acos(min(1.0, abs(q[3]))))
+    """Angle of a unit quaternion in degrees (0..180).
+
+    atan2 form: well-conditioned near the identity, where acos would lose
+    precision on the residuals this tool reports.
+    """
+    vnorm = math.sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2])
+    return math.degrees(2.0 * math.atan2(vnorm, abs(q[3])))
+
+
+def pair_error(est_i, est_j, truth_i, truth_j):
+    """Residual of relative motions: (T_truth_rel)^-1 o T_est_rel.
+
+    Each argument is a (translation, quaternion_xyzw) pose. The result is how
+    the estimate's relative motion over the interval disagrees with truth's;
+    any constant frame transform cancels.
+    """
+    est_rel = relative_pose(est_i[0], est_i[1], est_j[0], est_j[1])
+    truth_rel = relative_pose(truth_i[0], truth_i[1], truth_j[0], truth_j[1])
+    inv_p, inv_q = _pose_inv(*truth_rel)
+    return _pose_compose(inv_p, inv_q, est_rel[0], est_rel[1])
 
 
 def rpe_pairs(pairs, delta_s=None, delta_m=None):
@@ -205,10 +226,8 @@ def rpe_pairs(pairs, delta_s=None, delta_m=None):
             continue
         _, ep_i, eq_i, tp_i, tq_i = pairs[i]
         _, ep_j, eq_j, tp_j, tq_j = pairs[j]
-        est_rel = relative_pose(ep_i, eq_i, ep_j, eq_j)
-        truth_rel = relative_pose(tp_i, tq_i, tp_j, tq_j)
-        inv_p, inv_q = _pose_inv(*truth_rel)
-        err_p, err_q = _pose_compose(inv_p, inv_q, est_rel[0], est_rel[1])
+        err_p, err_q = pair_error((ep_i, eq_i), (ep_j, eq_j),
+                                  (tp_i, tq_i), (tp_j, tq_j))
         records.append({
             'i': i, 'j': j,
             'actual_distance_m': arc[j] - arc[i],
@@ -263,6 +282,156 @@ def ate_block(series):
             'gauge': 'one first-pose alignment, constant for the whole run',
             'translation_m': stats(series.errors_m),
             'rotation_deg': stats(series.errors_deg)}
+
+
+REVISIT_RADIUS_M = 0.5
+REVISIT_MIN_LOOP_M = 5.0
+REVISIT_START_SPACING_M = 1.0
+CORRECTION_TRANS_M = 0.05
+CORRECTION_ROT_DEG = 3.0
+
+
+def detect_revisits(pairs, radius_m=REVISIT_RADIUS_M,
+                    min_loop_m=REVISIT_MIN_LOOP_M,
+                    start_spacing_m=REVISIT_START_SPACING_M):
+    """Truth-side revisit pairs: return to a previous place after a real loop.
+
+    Detection uses TRUTH proximity only (evaluation-side; truth never feeds
+    SLAM). Starts are considered every start_spacing_m of truth arc and take
+    their FIRST later pose back within radius_m after at least min_loop_m of
+    travel. Residuals compare relative motions via pair_error - for an exact
+    return this is T_est_end o T_est_start^-1 against identity.
+    """
+    n = len(pairs)
+    truth = [row[3] for row in pairs]
+    stamps = [row[0] for row in pairs]
+    arc = [0.0] * n
+    for k in range(1, n):
+        arc[k] = arc[k - 1] + math.dist(truth[k - 1], truth[k])
+    closures = []
+    next_start_arc = 0.0
+    for i in range(n):
+        if arc[i] < next_start_arc:
+            continue
+        next_start_arc = arc[i] + start_spacing_m
+        for j in range(i + 1, n):
+            if arc[j] - arc[i] < min_loop_m:
+                continue
+            if math.dist(truth[i], truth[j]) > radius_m:
+                continue
+            err_p, err_q = pair_error(
+                (pairs[i][1], pairs[i][2]), (pairs[j][1], pairs[j][2]),
+                (pairs[i][3], pairs[i][4]), (pairs[j][3], pairs[j][4]))
+            closures.append({
+                'start_index': i, 'end_index': j,
+                'start_time_s': (stamps[i] - stamps[0]) / 1e9,
+                'end_time_s': (stamps[j] - stamps[0]) / 1e9,
+                'loop_length_m': arc[j] - arc[i],
+                'revisit_gap_m': math.dist(truth[i], truth[j]),
+                'translation_error_m': math.sqrt(sum(x * x for x in err_p)),
+                'rotation_error_deg': rotation_angle_deg(err_q),
+            })
+            break
+    return closures
+
+
+def detect_corrections(pairs, trans_threshold_m=CORRECTION_TRANS_M,
+                       rot_threshold_deg=CORRECTION_ROT_DEG):
+    """Instantaneous est-vs-truth motion disagreement between matches.
+
+    Truth is smooth step to step; an optimization correction makes the
+    estimate jump. Records every consecutive pair whose relative-motion
+    residual crosses a threshold.
+    """
+    events = []
+    for k in range(1, len(pairs)):
+        a, b = pairs[k - 1], pairs[k]
+        err_p, err_q = pair_error((a[1], a[2]), (b[1], b[2]),
+                                  (a[3], a[4]), (b[3], b[4]))
+        trans = math.sqrt(sum(x * x for x in err_p))
+        rot = rotation_angle_deg(err_q)
+        if trans >= trans_threshold_m or rot >= rot_threshold_deg:
+            events.append({
+                'index': k,
+                'time_s': (b[0] - pairs[0][0]) / 1e9,
+                'translation_jump_m': trans,
+                'rotation_jump_deg': rot,
+                'estimate_step_m': math.dist(a[1], b[1]),
+                'truth_step_m': math.dist(a[3], b[3]),
+            })
+    return events
+
+
+def loop_report(series):
+    """Loop-closure view of one gauge-aligned stream (pairs + ATE errors)."""
+    pairs = series.pairs
+    report = {
+        'gauge': ('revisit detection uses truth proximity (evaluation only, '
+                  "truth never feeds SLAM); residuals compare relative "
+                  "motions; segment ATE shares the run's single first-pose "
+                  'gauge'),
+        'parameters': {'revisit_radius_m': REVISIT_RADIUS_M,
+                       'min_loop_length_m': REVISIT_MIN_LOOP_M,
+                       'start_spacing_m': REVISIT_START_SPACING_M,
+                       'correction_trans_m': CORRECTION_TRANS_M,
+                       'correction_rot_deg': CORRECTION_ROT_DEG},
+    }
+    if not pairs:
+        report['note'] = 'no matched pairs yet'
+        return report
+    closures = detect_revisits(pairs)
+    corrections = detect_corrections(pairs)
+    report['revisits'] = {
+        'count': len(closures),
+        'pairs': closures,
+        'residual_translation_m': stats(
+            [c['translation_error_m'] for c in closures]),
+        'residual_rotation_deg': stats(
+            [c['rotation_error_deg'] for c in closures]),
+    }
+    report['corrections'] = {
+        'count': len(corrections),
+        'events': corrections,
+        'magnitude_translation_m': stats(
+            [e['translation_jump_m'] for e in corrections]),
+        'magnitude_rotation_deg': stats(
+            [e['rotation_jump_deg'] for e in corrections]),
+    }
+    split = basis = None
+    if corrections:
+        split = pairs[corrections[0]['index']][0]
+        basis = 'first_correction'
+    elif closures:
+        split = pairs[closures[0]['end_index']][0]
+        basis = 'first_revisit_end'
+    if split is None:
+        report['segments'] = {
+            'note': 'no correction or revisit epoch detected'}
+    else:
+        before = [k for k, row in enumerate(pairs) if row[0] < split]
+        after = [k for k, row in enumerate(pairs) if row[0] >= split]
+
+        def segment(idxs):
+            if len(idxs) < 2:
+                return {'matched': len(idxs)}
+            sub = [pairs[k] for k in idxs]
+            return {
+                'matched': len(idxs),
+                'duration_s': (sub[-1][0] - sub[0][0]) / 1e9,
+                'ate_translation_m': stats([series.errors_m[k]
+                                            for k in idxs]),
+                'ate_rotation_deg': stats([series.errors_deg[k]
+                                           for k in idxs]),
+                'rpe_1m': rpe_stats(rpe_pairs(sub, delta_m=1.0)),
+            }
+
+        report['segments'] = {
+            'split_basis': basis,
+            'split_time_s': (split - pairs[0][0]) / 1e9,
+            'before': segment(before),
+            'after': segment(after),
+        }
+    return report
 
 
 class StreamStats:
@@ -459,6 +628,8 @@ def main():
                         help='add the explicit absolute-trajectory-error block (single first-pose gauge, per stream)')
     parser.add_argument('--rpe', action='store_true',
                         help='add gauge-free relative pose error at 1 m, 10 m and 1 s on the optimized global stream')
+    parser.add_argument('--loop', action='store_true',
+                        help='add loop-closure analysis: revisit residuals, correction jumps, and ATE/RPE before vs after the first epoch')
     args = parser.parse_args()
     if not 1 <= args.seconds <= 600 or not 1 <= args.checkpoint_seconds <= 600:
         parser.error('durations must be between 1 and 600 seconds')
@@ -597,6 +768,8 @@ def main():
             }
         if args.rpe:
             result['rpe'] = rpe_report(global_pose.pairs)
+        if args.loop:
+            result['loop_closure'] = loop_report(global_pose)
         if telemetry is not None or args.samples_jsonl:
             result['kind'] = kind
         if args.samples_jsonl:
