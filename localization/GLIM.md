@@ -578,7 +578,7 @@ still receives the latest full map. In a second terminal, from the repo root:
 
 ```sh
 docker cp tools/glim_diagnostics/map_snapshot.py g1-sim:/tmp/
-docker exec g1-sim python3 /tmp/map_snapshot.py \
+docker exec g1-sim /glim-gpu-entrypoint.sh python3 /tmp/map_snapshot.py \
   --output /data/map-snapshot.ply --window 15
 docker cp g1-sim:/data/map-snapshot.ply ./map-snapshot.ply
 ```

@@ -12,9 +12,13 @@ are dropped and counted (they would otherwise poison downstream JSON).
 Host example (while ./docker/run-glim-mars.sh is up, second terminal):
 
     docker cp tools/glim_diagnostics/map_snapshot.py g1-sim:/tmp/
-    docker exec g1-sim python3 /tmp/map_snapshot.py \\
+    docker exec g1-sim /glim-gpu-entrypoint.sh python3 /tmp/map_snapshot.py \\
       --output /data/map-snapshot.ply --window 15
     docker cp g1-sim:/data/map-snapshot.ply ./map-snapshot.ply
+
+The entrypoint is not optional: docker exec skips the image ENTRYPOINT, and
+without it python3 cannot import rclpy (the entrypoint sources ROS and the
+workspace before exec'ing the command).
 
 The layout decode and PLY writer are importable without rclpy for tests; the
 subscription path imports rclpy lazily and must run in a ROS environment.
@@ -107,8 +111,9 @@ def capture(topic, window_s):
         from sensor_msgs.msg import PointCloud2
     except ImportError as exc:
         raise RuntimeError(
-            'rclpy is unavailable: run this script inside the running '
-            'container (docker exec g1-sim python3 ...)') from exc
+            'rclpy is unavailable: docker exec skips the image entrypoint '
+            'that sources ROS - run as: docker exec g1-sim '
+            '/glim-gpu-entrypoint.sh python3 /tmp/map_snapshot.py ...') from exc
     rclpy.init()
     node = Node('map_snapshot')
     best = {'msg': None, 'points': -1}

@@ -119,7 +119,7 @@ class MainWithoutRosTest(unittest.TestCase):
         # hint. CI container (rclpy present, no ROS graph): times out waiting
         # for a publisher. Both must exit 2 with a clear message.
         if importlib.util.find_spec('rclpy') is None:
-            self.assertIn('inside the running container', err.getvalue())
+            self.assertIn('entrypoint', err.getvalue())
         else:
             self.assertIn('no message on', err.getvalue())
 
