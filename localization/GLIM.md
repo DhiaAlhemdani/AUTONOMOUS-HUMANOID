@@ -197,7 +197,7 @@ local odometry and global pose to simulated IMU ground truth in a second host
 terminal. From an up-to-date checkout (no image rebuild needed):
 
 ```sh
-docker --context default exec -i g1-sim /humanoid-entrypoint.sh python3 - --seconds 90 \
+docker --context default exec -i g1-sim /glim-gpu-entrypoint.sh python3 - --seconds 90 \
   < tools/glim_diagnostics/compare_poses.py
 ```
 
@@ -247,7 +247,7 @@ new file per run; don't overwrite earlier results:
 ```sh
 OUT=$(mktemp "$HOME/g1-route-XXXXXX.txt")
 echo "Capturing to $OUT; wait for READY before driving."
-docker --context default exec -i g1-sim /humanoid-entrypoint.sh python3 - \
+docker --context default exec -i g1-sim /glim-gpu-entrypoint.sh python3 - \
   --seconds 600 --samples-jsonl < tools/glim_diagnostics/compare_poses.py > "$OUT"
 echo "Capture file: $OUT"
 ```
@@ -304,7 +304,7 @@ Start a fresh run, with the robot stationary, then in another host terminal:
 ```sh
 OUT=$(mktemp "$HOME/g1-scan-route-XXXXXX.txt")
 echo "Capturing to $OUT; wait for READY and SCAN READY before driving."
-docker --context default exec -i g1-sim /humanoid-entrypoint.sh python3 - \\
+docker --context default exec -i g1-sim /glim-gpu-entrypoint.sh python3 - \\
   --seconds 600 --samples-jsonl --scan-stats \\
   < tools/glim_diagnostics/compare_poses.py > "$OUT"
 echo "Capture file: $OUT"
@@ -422,7 +422,7 @@ and ensure no other client subscribes to `/glim_ros/map` in trial A.
 another host terminal from the repository root:
 
 ```sh
-docker --context default exec -i g1-sim /humanoid-entrypoint.sh python3 - \
+docker --context default exec -i g1-sim /glim-gpu-entrypoint.sh python3 - \
   --seconds 90 --telemetry < tools/glim_diagnostics/compare_poses.py | tee /tmp/g1-glim-A.txt
 ```
 
@@ -440,7 +440,7 @@ new run directory, the same hardware, graphics and backend options. Again omit
 `--map-viewer` and repeat as closely as practical:
 
 ```sh
-docker --context default exec -i g1-sim /humanoid-entrypoint.sh python3 - \
+docker --context default exec -i g1-sim /glim-gpu-entrypoint.sh python3 - \
   --seconds 90 --telemetry --subscribe-map < tools/glim_diagnostics/compare_poses.py | tee /tmp/g1-glim-B.txt
 ```
 
@@ -498,9 +498,14 @@ Interpret the telemetry cautiously:
 
 ### Offline surface profile
 
-After a clean shutdown, GLIM's [offline viewer](https://koide3.github.io/glim/quickstart.html)
-can open the saved dump and export a PLY point cloud. For a simple quantitative
-check, use `tools/glim_diagnostics/plane_profile.py` on the **host**. Choose a
+The runtime image builds GLIM without its
+[offline viewer](https://koide3.github.io/glim/quickstart.html)
+(`-DBUILD_WITH_VIEWER=OFF`), so a saved dump can only be reopened by upstream
+tooling. To obtain a host-checkable point cloud, capture the live
+`/glim_ros/map` topic with `tools/glim_diagnostics/map_snapshot.py` while the
+stack is running — exact commands in the map-accuracy section below. For a
+simple quantitative check, use `tools/glim_diagnostics/plane_profile.py` on
+the **host** with that snapshot. Choose a
 small region in the exported **map coordinate frame** that contains one
 approximately axis-aligned, flat, static wall and no corners, furniture or
 other surfaces. Then histogram the coordinate approximately normal to the
@@ -525,7 +530,7 @@ For repeatable input, record a separate run's raw topics to a **new persistent
 path** with enough disk space, e.g. inside the running container:
 
 ```sh
-docker --context default exec -it g1-sim /humanoid-entrypoint.sh \
+docker --context default exec -it g1-sim /glim-gpu-entrypoint.sh \
   ros2 bag record --use-sim-time -o /data/glim-benchmark-bag-NEW \
   /clock /g1/glim/points /g1/imu /g1/ground_truth/imu_pose /tf /tf_static
 ```
@@ -539,6 +544,103 @@ for evaluation. The upstream `glim_rosbag` supports throttled offline playback;
 that is useful for accuracy comparisons but is **not** a real-time performance
 measurement. Replay wiring, dump evaluation and surface-separation metrics are
 not yet implemented or validated for this benchmark.
+
+### Map accuracy against the shipped terrain mesh
+
+`tools/glim_diagnostics/map_accuracy.py` is an **offline, absolute geometry**
+check: the perpendicular point-to-triangle distance from every exported map
+point to the true terrain surface. This complements the live pose diagnostic,
+which reports only capture-relative drift. The reference is the very asset the
+simulator loads — `models/mars/mars_terrain.obj.gz` (~1M triangles; the script
+reads it gzipped, pure standard library).
+
+**Gauge — required, state it with every number.** The cloud lives in GLIM's map
+frame, the mesh in the simulator world, so an explicit gauge is mandatory. Use
+the **spawn pose** — the first ground-truth pose, when map and odom still
+coincide:
+
+* the phase run: translation `0 0 0.62` with yaw 90°, passed as
+  `--T-cloud-mesh-quat 0 0 0.62 0 0 0.7071067811865476 0.7071067811865476`
+  (translation xyz, then quaternion xyzw — the `tf2_echo` order);
+* any other start: take the first `/g1/ground_truth/tracking_pose` and pass its
+  values the same way.
+
+Do **not** use a mid-run `map -> ground_truth_world` relay value as the gauge:
+the display relay recomputes from the current `map -> odom` and changes as GLIM
+corrects — the spawn pose is the fixed, independent anchor. A row-major matrix
+works too (`--T-cloud-mesh "r00 r01 r02 tx r10 ... tz 0 0 0 1"`, or
+`--T-mesh-cloud` for the opposite direction; rigid transforms are inverted
+internally).
+
+Capture the map while the run is still up — `/glim_ros/map` is
+transient-local and throttled to one publish per 10 s, so a late subscriber
+still receives the latest full map. In a second terminal, from the repo root:
+
+```sh
+docker cp tools/glim_diagnostics/map_snapshot.py g1-sim:/tmp/
+docker exec g1-sim /glim-gpu-entrypoint.sh python3 /tmp/map_snapshot.py \
+  --output /data/map-snapshot.ply --window 15
+docker cp g1-sim:/data/map-snapshot.ply ./map-snapshot.ply
+```
+
+Then on the host (plain `.xyz` text also works as `--points`):
+
+```sh
+python3 tools/glim_diagnostics/map_accuracy.py \
+  --points ./map-snapshot.ply \
+  --mesh models/mars/mars_terrain.obj.gz \
+  --T-cloud-mesh-quat 0 0 0.62 0 0 0.7071067811865476 0.7071067811865476 \
+  --bins 5 10 20 40 --max-distance 10
+```
+
+The JSON report gives matched/unmatched counts, overall mean/RMSE/median/P95/max
+and the same statistics per horizontal-radius bin around `--origin` (default
+`0 0`), together with every input that defines the number: gauge matrix,
+`--bounds` ROI (mesh frame, applied after the gauge), bin edges and the
+`--max-distance` cutoff. Points with no triangle within the cutoff are counted
+as unmatched and **excluded** — floating ghost points land there instead of
+silently inflating the error. `--sample N` evaluates every Nth point on large
+maps. The shipped mesh indexes and measures in seconds (about 5 s for 1M
+triangles in pure Python).
+
+What this measures: **map geometry accuracy only** — not trajectory error and
+not loop-closure accuracy. The mesh is the asset shipped in this repository,
+not a surveyed ground truth, and the tool is only as absolute as the gauge you
+pass: a wrong transform shows up as large distances everywhere, so sanity-check
+a known-flat region first (the offline surface profile above). Report gauge,
+ROI, cutoff and bin edges alongside any number.
+
+#### First recorded measurement (2026-12-12)
+
+End-to-end on the laptop with `./docker/run-glim-mars.sh` (`:glim-gpu` image),
+map captured from `/glim_ros/map` (`frame_id: map`, 15 s window, 4,058 finite
+points, 0 non-finite) and measured with the spawn gauge above:
+
+| scope | n | median | RMSE | P95 | max |
+|---|---|---|---|---|---|
+| overall | 4,058 | 0.443 m | 0.665 m | 1.388 m | 2.884 m |
+| r < 5 m from origin | 3,053 | 0.389 m | 0.499 m | 0.974 m | 1.343 m |
+| r 5–10 m | 998 | 0.692 m | 1.012 m | 1.908 m | 2.882 m |
+| r 10–20 m | 7 | 0.420 m | 1.192 m | 2.884 m | 2.884 m |
+
+Read it under the caveats above:
+
+* **0 unmatched** at the 10 m cutoff — no ghost points; the whole map lies
+  within 10 m of the surface.
+* Error **grows with distance from the start** (median 0.39 → 0.69 m): the
+  expected accumulating-drift shape, and evidence the gauge sign and direction
+  are right — a wrong gauge would show metres everywhere, including near the
+  origin.
+* The ~0.4 m floor even near the start is *not* pure map error: the gauge is
+  the **torso** spawn while GLIM's streams describe the **IMU** (the
+  `compare_poses.py` frame note), so a constant mount-offset component is
+  included. Split gauge offset from map noise with the flat-wall
+  `plane_profile.py` cross-check above: a sharp wall band together with these
+  numbers ⇒ offset-dominated; a broad band ⇒ map-noise-dominated.
+* One run, one snapshot, n = 7 in the outer bin; the mesh is the shipped
+  asset, not surveyed truth; the map topic publishes a downsampled view (same
+  magnitude as the previously recorded 4,114-point publish, above). Map
+  geometry only — trajectory and loop-closure error remain unmeasured.
 
 ## Diagnosing an empty global map
 
@@ -655,7 +757,7 @@ fresh `--slam-directory` each time. During each run, after startup, from the
 host checkout execute (change the log name for the Warp run):
 
 ```sh
-docker --context default exec -i g1-sim /humanoid-entrypoint.sh python3 - \
+docker --context default exec -i g1-sim /glim-gpu-entrypoint.sh python3 - \
   --seconds 120 < tools/glim_diagnostics/imu_motion_check.py 2>&1 | tee ~/g1-imu-cpu-$(date +%Y%m%d-%H%M%S).txt
 ```
 
