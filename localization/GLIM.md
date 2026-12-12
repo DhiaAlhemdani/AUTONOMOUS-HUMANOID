@@ -642,6 +642,44 @@ Read it under the caveats above:
   magnitude as the previously recorded 4,114-point publish, above). Map
   geometry only — trajectory and loop-closure error remain unmeasured.
 
+### Trajectory error (ATE and RPE)
+
+`tools/glim_diagnostics/compare_poses.py --ate --rpe` measures how far GLIM's
+estimated poses drift from simulated IMU truth — the second measurement
+deliverable (map geometry above; loop closure pending). Two complementary
+numbers, reported together but never merged:
+
+* **ATE (`ate` block)** — absolute trajectory error after **one first-pose
+  gauge**: each estimate stream (`odom`, `global`) is aligned once, at its
+  first time-matched pose, and that transform is held constant for the whole
+  run. Translation RMSE/median/P95/max plus orientation error via quaternion
+  dot, per stream. The gauge is stated inside the output — "absolute" only
+  means anything together with it.
+* **RPE (`rpe` block)** — gauge-free relative pose error on the **global
+  stream only** (`/glim_ros/pose`, the full-history optimized trajectory):
+  pairs *(i, j)* are the first indices crossing 1 m, 10 m or 1 s measured
+  along the truth path; each pair compares relative motions
+  (`T_i⁻¹ ∘ T_j`), so any constant frame transform cancels. Reported as raw
+  metres/degrees plus `% of distance` and `deg per metre` (pairs travelling
+  under 5 cm are excluded from the normalised forms only, with the count
+  stated). RPE is **unaligned, beside the aligned ATE** — that pairing is the
+  point: ATE shows where the trajectory sits, RPE shows how it deforms.
+
+Run it inside the running container (second host terminal, repository root):
+
+```sh
+docker --context default exec -i g1-sim /glim-gpu-entrypoint.sh python3 - \
+  --seconds 90 --ate --rpe < tools/glim_diagnostics/compare_poses.py
+```
+
+The tool only subscribes (a passive observer — simulated truth never feeds
+SLAM), matches timestamps within 20 ms, checks the expected frame names, and
+is bounded in wall-clock time. State the gauge with every ATE number and the
+delta plus normalisation with every RPE number; these are observer-side
+timestamps from a single run, scene- and host-specific — re-measure before
+reusing. The full first-pose diagnostic (without these flags) is documented
+under the live pose comparison earlier in this file.
+
 ## Diagnosing an empty global map
 
 The raw live cloud and `/glim_ros/aligned_points` are not the global map. The

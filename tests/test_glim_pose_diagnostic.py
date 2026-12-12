@@ -318,5 +318,119 @@ class PoseDiagnosticTest(unittest.TestCase):
         self.assertIsNone(result['rotation_error_deg'])
 
 
+def line_pairs(n=40, step=1.0, dt_ns=100_000_000,
+               est_offset=(0., 0., 0.), est_scale=1., yaw_per_metre=0.):
+    """Time-ordered matched pairs along a straight truth line on +x."""
+    rows = []
+    for k in range(n):
+        stamp = k * dt_ns
+        tp = (k * step, 0., 0.)
+        tq = (0., 0., 0., 1.)
+        ep = (tp[0] * est_scale + est_offset[0],
+              tp[1] * est_scale + est_offset[1],
+              tp[2] * est_scale + est_offset[2])
+        angle = yaw_per_metre * tp[0]
+        eq = (0., 0., math.sin(angle / 2), math.cos(angle / 2))
+        rows.append((stamp, ep, eq, tp, tq))
+    return rows
+
+
+class TrajectoryMetricsTest(unittest.TestCase):
+    def test_stats_median_and_mean(self):
+        self.assertAlmostEqual(m.stats([1., 2., 3., 4.])['median'], 2.5)
+        self.assertAlmostEqual(m.stats([1., 2., 3., 4.])['mean'], 2.5)
+        self.assertAlmostEqual(m.stats([1., 2., 3.])['median'], 2.)
+        self.assertAlmostEqual(m.stats([2., 4.])['rmse'], math.sqrt(10.))
+        self.assertIsNone(m.stats([]))
+
+    def test_pose_series_stores_pairs_and_ate_block(self):
+        series = m.PoseSeries()
+        gt = [((1., 2., 3.), yaw(.1)), ((2., 3., 3.), yaw(.6))]
+        est = [transformed(p, (3., -2., .5), yaw(1.)) for p in gt]
+        times = [1_000_000_000, 2_000_000_000]
+        for t, pose in zip(times, est):
+            series.add(t, pose)
+        series.match(times, gt)
+        self.assertEqual(len(series.pairs), 2)
+        self.assertEqual(series.pairs[0][0], times[0])
+        block = m.ate_block(series)
+        self.assertEqual(block['matched'], 2)
+        self.assertIn('first-pose', block['gauge'])
+        self.assertIn('median', block['translation_m'])
+
+    def test_rpe_zero_for_identical_trajectories(self):
+        records = m.rpe_pairs(line_pairs(), delta_m=1.0)
+        self.assertEqual(len(records), 39)          # first crossing at i+1
+        for r in records:
+            self.assertAlmostEqual(r['translation_error_m'], 0., places=9)
+            self.assertAlmostEqual(r['rotation_error_deg'], 0., places=9)
+            self.assertAlmostEqual(r['actual_distance_m'], 1.0, places=9)
+        ten = m.rpe_pairs(line_pairs(), delta_m=10.0)
+        self.assertEqual(len(ten), 30)
+        self.assertAlmostEqual(ten[0]['actual_distance_m'], 10.0, places=9)
+        onesec = m.rpe_pairs(line_pairs(), delta_s=1.0)
+        self.assertEqual(len(onesec), 30)
+        self.assertAlmostEqual(onesec[0]['actual_time_s'], 1.0, places=9)
+        self.assertAlmostEqual(onesec[0]['actual_distance_m'], 10.0, places=9)
+
+    def test_rpe_is_gauge_free(self):
+        base = m.rpe_report(line_pairs())
+        gauge_p, gauge_q = (2.5, -1., .3), (0., 0., math.sin(.4), math.cos(.4))
+        shifted = [(stamp,
+                    tuple(a + b for a, b in zip(m.rotate(gauge_q, ep), gauge_p)),
+                    m.qmul(gauge_q, eq), tp, tq)
+                   for (stamp, ep, eq, tp, tq) in line_pairs()]
+        moved = m.rpe_report(shifted)
+        for delta in ('1m', '10m', '1s'):
+            self.assertEqual(base['deltas'][delta]['pairs'],
+                             moved['deltas'][delta]['pairs'])
+            self.assertAlmostEqual(
+                base['deltas'][delta]['translation_m']['rmse'],
+                moved['deltas'][delta]['translation_m']['rmse'], places=12)
+            self.assertAlmostEqual(
+                base['deltas'][delta]['rotation_deg']['max'],
+                moved['deltas'][delta]['rotation_deg']['max'], places=12)
+
+    def test_rpe_constant_offset_is_invisible(self):
+        records = m.rpe_pairs(
+            line_pairs(est_offset=(3., -1., .5)), delta_m=1.0)
+        for r in records:
+            self.assertAlmostEqual(r['translation_error_m'], 0., places=9)
+
+    def test_rpe_accumulating_yaw(self):
+        gamma = .01  # rad per metre
+        records = m.rpe_pairs(line_pairs(yaw_per_metre=gamma), delta_m=1.0)
+        for r in records:
+            self.assertAlmostEqual(r['rotation_error_deg'],
+                                   math.degrees(gamma * 1.0), places=9)
+        ten = m.rpe_pairs(line_pairs(n=60, yaw_per_metre=gamma), delta_m=10.0)
+        for r in ten:
+            self.assertAlmostEqual(r['rotation_error_deg'],
+                                   math.degrees(gamma * 10.0), places=9)
+
+    def test_rpe_distance_normalisation(self):
+        # Positions scaled 1.1x: relative motion error is 10% of any distance.
+        records = m.rpe_pairs(line_pairs(est_scale=1.1), delta_m=1.0)
+        block = m.rpe_stats(records)
+        self.assertAlmostEqual(
+            block['translation_pct_of_distance']['median'], 10., places=9)
+        self.assertAlmostEqual(
+            block['rotation_deg_per_m']['max'], 0., places=9)
+        self.assertEqual(block['normalised_pairs'], block['pairs'])
+
+    def test_rpe_report_empty_and_invalid_inputs(self):
+        report = m.rpe_report([])
+        self.assertEqual(report['deltas']['1m'], {'pairs': 0})
+        self.assertIn('note', report)
+        json.dumps(report)
+        with self.assertRaises(ValueError):
+            m.rpe_pairs(line_pairs())
+        with self.assertRaises(ValueError):
+            m.rpe_pairs(line_pairs(), delta_m=1.0, delta_s=1.0)
+        reversed_rows = list(reversed(line_pairs()))
+        with self.assertRaises(ValueError):
+            m.rpe_pairs(reversed_rows, delta_m=1.0)
+
+
 if __name__ == '__main__':
     unittest.main()

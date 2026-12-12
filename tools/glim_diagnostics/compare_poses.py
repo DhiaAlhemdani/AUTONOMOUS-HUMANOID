@@ -4,6 +4,12 @@
 Run inside the ROS container. GLIM's odom and pose streams both describe the
 IMU, not the torso. Gauge-align each stream using its first time-matched pose;
 never publish or feed simulated truth to SLAM. Wall-clock duration is bounded.
+
+--ate adds the explicit absolute-trajectory-error block (the single
+first-pose gauge, per stream); --rpe adds gauge-free relative pose error at
+1 m, 10 m and 1 s on the optimized global stream (pair selection follows the
+truth path). Report the gauge with every ATE number and the delta with every
+RPE number; never merge aligned ATE and unaligned RPE into one figure.
 """
 import argparse
 from bisect import bisect_left
@@ -48,6 +54,19 @@ def stamp_ns(stamp):
     return int(stamp.sec) * 1_000_000_000 + int(stamp.nanosec)
 
 
+def stats(values):
+    """Summary of an error sample list; None when empty."""
+    if not values:
+        return None
+    s = sorted(values)
+    return {'last': values[-1], 'max': s[-1],
+            'p95': s[math.ceil(.95 * len(s)) - 1],
+            'median': (s[(len(s) - 1) // 2] if len(s) % 2
+                       else (s[len(s) // 2 - 1] + s[len(s) // 2]) / 2.),
+            'mean': sum(values) / len(values),
+            'rmse': math.sqrt(sum(v * v for v in values) / len(values))}
+
+
 class PoseSeries:
     """Match estimated IMU poses to nearest IMU truth, then fix first-pose gauge."""
     def __init__(self, max_delta_ns=20_000_000, on_match=None):
@@ -61,6 +80,7 @@ class PoseSeries:
         self.last_stamp = None
         self.errors_m = []
         self.errors_deg = []
+        self.pairs = []
         self.max_truth_displacement = 0.0
         self.max_match_delta_ms = 0.0
 
@@ -110,6 +130,7 @@ class PoseSeries:
             dot = min(1.0, max(0.0, abs(sum(a*b for a, b in zip(aligned_q, truth_q)))))
             self.errors_m.append(math.dist(aligned, truth_p))
             self.errors_deg.append(math.degrees(2 * math.acos(dot)))
+            self.pairs.append((timestamp, est_p, est_q, truth_p, truth_q))
             self.max_truth_displacement = max(self.max_truth_displacement, math.dist(truth_p, self.first_truth))
             self.max_match_delta_ms = max(self.max_match_delta_ms, delta / 1e6)
             self.last_stamp = timestamp
@@ -126,12 +147,6 @@ class PoseSeries:
         self.pending = kept
 
     def result(self):
-        def stats(values):
-            if not values:
-                return None
-            s = sorted(values)
-            return {'last': values[-1], 'max': s[-1], 'p95': s[math.ceil(.95 * len(s)) - 1],
-                    'rmse': math.sqrt(sum(v*v for v in values) / len(values))}
         return {'received': self.received, 'matched': len(self.errors_m), 'unmatched': self.unmatched,
                 'invalid': self.invalid, 'pending': len(self.pending), 'pending_overflow': self.overflow,
                 'matched_sim_duration_s': ((self.last_stamp-self.first_stamp)/1e9 if self.first_stamp is not None else None),
@@ -139,6 +154,115 @@ class PoseSeries:
                 'max_timestamp_difference_ms': self.max_match_delta_ms if self.first_truth else None,
                 'translation_error_m': stats(self.errors_m), 'rotation_error_deg': stats(self.errors_deg)}
 
+
+
+def _pose_inv(p, q):
+    qi = qinv(q)
+    return rotate(qi, tuple(-x for x in p)), qi
+
+
+def _pose_compose(pa, qa, pb, qb):
+    """Rigid composition (pa, qa) o (pb, qb)."""
+    return tuple(a + b for a, b in zip(pa, rotate(qa, pb))), qmul(qa, qb)
+
+
+def relative_pose(pi, qi, pj, qj):
+    """T_i^-1 o T_j as (translation, quaternion_xyzw)."""
+    ip, iq = _pose_inv(pi, qi)
+    return _pose_compose(ip, iq, pj, qj)
+
+
+def rotation_angle_deg(q):
+    """Angle of a unit quaternion in degrees (0..180)."""
+    return math.degrees(2.0 * math.acos(min(1.0, abs(q[3]))))
+
+
+def rpe_pairs(pairs, delta_s=None, delta_m=None):
+    """Gauge-free relative pose error for one delta.
+
+    pairs: time-ordered (stamp_ns, est_p, est_q, truth_p, truth_q) matches.
+    Each pair (i, j) is the first index crossing the delta measured along the
+    truth path (arc length or stamps); the error compares relative motions
+    (T_i^-1 o T_j), so any constant frame transform cancels. Records carry the
+    ACTUAL distance/time of every pair for normalisation.
+    """
+    if (delta_s is None) == (delta_m is None):
+        raise ValueError('exactly one of delta_s or delta_m is required')
+    n = len(pairs)
+    stamps = [row[0] for row in pairs]
+    if any(stamps[k] >= stamps[k + 1] for k in range(n - 1)):
+        raise ValueError('pairs are not strictly time-ordered')
+    arc = [0.0] * n
+    for k in range(1, n):
+        arc[k] = arc[k - 1] + math.dist(pairs[k - 1][3], pairs[k][3])
+    records = []
+    for i in range(n - 1):
+        if delta_m is not None:
+            j = bisect_left(arc, arc[i] + delta_m, i + 1)
+        else:
+            j = bisect_left(stamps, stamps[i] + int(delta_s * 1e9), i + 1)
+        if j >= n:
+            continue
+        _, ep_i, eq_i, tp_i, tq_i = pairs[i]
+        _, ep_j, eq_j, tp_j, tq_j = pairs[j]
+        est_rel = relative_pose(ep_i, eq_i, ep_j, eq_j)
+        truth_rel = relative_pose(tp_i, tq_i, tp_j, tq_j)
+        inv_p, inv_q = _pose_inv(*truth_rel)
+        err_p, err_q = _pose_compose(inv_p, inv_q, est_rel[0], est_rel[1])
+        records.append({
+            'i': i, 'j': j,
+            'actual_distance_m': arc[j] - arc[i],
+            'actual_time_s': (stamps[j] - stamps[i]) / 1e9,
+            'translation_error_m': math.sqrt(sum(x * x for x in err_p)),
+            'rotation_error_deg': rotation_angle_deg(err_q),
+        })
+    return records
+
+
+def rpe_stats(records):
+    """Aggregate pair records: raw errors plus distance-normalised forms."""
+    if not records:
+        return {'pairs': 0}
+    block = {
+        'pairs': len(records),
+        'translation_m': stats([r['translation_error_m'] for r in records]),
+        'rotation_deg': stats([r['rotation_error_deg'] for r in records]),
+    }
+    usable = [r for r in records if r['actual_distance_m'] >= 0.05]
+    if usable:
+        block['normalised_pairs'] = len(usable)
+        block['translation_pct_of_distance'] = stats(
+            [100. * r['translation_error_m'] / r['actual_distance_m']
+             for r in usable])
+        block['rotation_deg_per_m'] = stats(
+            [r['rotation_error_deg'] / r['actual_distance_m']
+             for r in usable])
+    return block
+
+
+def rpe_report(pairs):
+    """Gauge-free RPE at 1 m, 10 m and 1 s on one matched trajectory."""
+    report = {
+        'gauge': ('none - relative pairs cancel any constant transform; '
+                  'pair selection follows the truth path (first crossing)'),
+        'stream': 'global (/glim_ros/pose), full-history optimized trajectory',
+        'deltas': {
+            '1m': rpe_stats(rpe_pairs(pairs, delta_m=1.0)),
+            '10m': rpe_stats(rpe_pairs(pairs, delta_m=10.0)),
+            '1s': rpe_stats(rpe_pairs(pairs, delta_s=1.0)),
+        },
+    }
+    if not pairs:
+        report['note'] = 'no matched pairs yet'
+    return report
+
+
+def ate_block(series):
+    """Explicit ATE view of one gauge-aligned stream."""
+    return {'matched': len(series.pairs),
+            'gauge': 'one first-pose alignment, constant for the whole run',
+            'translation_m': stats(series.errors_m),
+            'rotation_deg': stats(series.errors_deg)}
 
 
 class StreamStats:
@@ -331,6 +455,10 @@ def main():
     parser.add_argument('--scan-stats', action='store_true', help='stream adapter input and conditional preprocess predictions')
     parser.add_argument('--scan-config', default='/workspace/install/share/g1_sim/glim_gpu_config/config_preprocess.json',
                         help='image preprocess config snapshot (default: GPU profile)')
+    parser.add_argument('--ate', action='store_true',
+                        help='add the explicit absolute-trajectory-error block (single first-pose gauge, per stream)')
+    parser.add_argument('--rpe', action='store_true',
+                        help='add gauge-free relative pose error at 1 m, 10 m and 1 s on the optimized global stream')
     args = parser.parse_args()
     if not 1 <= args.seconds <= 600 or not 1 <= args.checkpoint_seconds <= 600:
         parser.error('durations must be between 1 and 600 seconds')
@@ -459,6 +587,16 @@ def main():
     def snapshot(kind):
         result = {'note': 'Diagnostic only: independently first-pose aligned streams, not an absolute map accuracy or loop-closure test.',
                   'counters': dict(counters), 'local_odom_imu': odom.result(), 'global_pose_imu': global_pose.result()}
+        if args.ate:
+            result['ate'] = {
+                'gauge': ('one first-pose alignment per estimate stream, taken '
+                          'at its first time-matched pose and held constant; '
+                          'simulated truth never feeds SLAM'),
+                'streams': {'odom': ate_block(odom),
+                            'global': ate_block(global_pose)},
+            }
+        if args.rpe:
+            result['rpe'] = rpe_report(global_pose.pairs)
         if telemetry is not None or args.samples_jsonl:
             result['kind'] = kind
         if args.samples_jsonl:
