@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 580" font-family="Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arrow" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto">
+      <path d="M0,0 L7,3 L0,6 z" fill="#444"/>
+    </marker>
+    <marker id="arrowRed" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto">
+      <path d="M0,0 L7,3 L0,6 z" fill="#d62728"/>
+    </marker>
+    <marker id="arrowBlue" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto">
+      <path d="M0,0 L7,3 L0,6 z" fill="#1f77b4"/>
+    </marker>
+  </defs>
+  <rect width="960" height="580" fill="#ffffff"/>
+  <text x="480" y="26" text-anchor="middle" font-size="15" font-weight="bold" fill="#222">
+    Localization phase — data flow (simulation only; ground truth never feeds SLAM)
+  </text>
+
+  <!-- Simulator -->
+  <rect x="20" y="60" width="215" height="132" rx="8" fill="#eef6ff" stroke="#1f77b4" stroke-width="1.6"/>
+  <text x="127" y="84" text-anchor="middle" font-size="12.5" font-weight="bold" fill="#16324f">MuJoCo simulation</text>
+  <text x="127" y="104" text-anchor="middle" font-size="11" fill="#333">Mars scene · G1 · Holosoma</text>
+  <text x="127" y="122" text-anchor="middle" font-size="11" fill="#333">100 Hz tick (articulation</text>
+  <text x="127" y="138" text-anchor="middle" font-size="11" fill="#333">snapshots every tick)</text>
+  <text x="127" y="162" text-anchor="middle" font-size="10.5" fill="#666">sensors: 2× LiDAR 10 Hz, IMU</text>
+  <text x="127" y="178" text-anchor="middle" font-size="10.5" fill="#666">truth: /g1/ground_truth/*</text>
+
+  <!-- Bridge -->
+  <rect x="300" y="52" width="205" height="74" rx="8" fill="#ffffff" stroke="#7f7f7f" stroke-width="1.4"/>
+  <text x="402" y="74" text-anchor="middle" font-size="12" font-weight="bold" fill="#222">glim points bridge</text>
+  <text x="402" y="92" text-anchor="middle" font-size="10.5" fill="#333">validates dual-origin cloud,</text>
+  <text x="402" y="108" text-anchor="middle" font-size="10.5" fill="#333">adds zero per-point time</text>
+
+  <!-- GLIM -->
+  <rect x="575" y="52" width="235" height="120" rx="8" fill="#fff7ec" stroke="#ff7f0e" stroke-width="1.6"/>
+  <text x="692" y="76" text-anchor="middle" font-size="12.5" font-weight="bold" fill="#5a3a10">GLIM (GPU backend)</text>
+  <text x="692" y="96" text-anchor="middle" font-size="11" fill="#333">GTSAM 4.3a0 + gtsam_points</text>
+  <text x="692" y="112" text-anchor="middle" font-size="11" fill="#333">pinned · submaps → global</text>
+  <text x="692" y="128" text-anchor="middle" font-size="11" fill="#333">optimization</text>
+  <text x="692" y="152" text-anchor="middle" font-size="10.5" fill="#666">inputs: /g1/glim/points + /g1/imu</text>
+
+  <!-- sim -> bridge -->
+  <line x1="235" y1="95" x2="296" y2="95" stroke="#444" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <text x="266" y="86" text-anchor="middle" font-size="10" fill="#1f77b4">cloud</text>
+  <!-- sim -> GLIM (imu) -->
+  <path d="M235 140 H 560 V 120" fill="none" stroke="#444" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <text x="400" y="132" text-anchor="middle" font-size="10" fill="#1f77b4">/g1/imu</text>
+  <!-- bridge -> GLIM -->
+  <line x1="505" y1="89" x2="571" y2="89" stroke="#444" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <text x="538" y="80" text-anchor="middle" font-size="10" fill="#1f77b4">10 Hz</text>
+
+  <!-- TF / map outputs -->
+  <rect x="575" y="200" width="235" height="66" rx="8" fill="#ffffff" stroke="#ff7f0e" stroke-width="1.4"/>
+  <text x="692" y="222" text-anchor="middle" font-size="11.5" font-weight="bold" fill="#222">map → odom → g1_tracking_link</text>
+  <text x="692" y="240" text-anchor="middle" font-size="10.5" fill="#333">/glim_ros/map (10 s throttle)</text>
+  <text x="692" y="256" text-anchor="middle" font-size="10.5" fill="#333">/glim_ros/aligned_points</text>
+  <line x1="692" y1="172" x2="692" y2="196" stroke="#444" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <!-- GT display anchor -->
+  <rect x="300" y="300" width="230" height="122" rx="8" fill="#eefaf0" stroke="#2ca02c" stroke-width="1.6"/>
+  <text x="415" y="324" text-anchor="middle" font-size="12.5" font-weight="bold" fill="#1c4a26">gt_display_anchor</text>
+  <text x="415" y="343" text-anchor="middle" font-size="10.5" fill="#333">display-only relay:</text>
+  <text x="415" y="361" text-anchor="middle" font-size="10.5" fill="#333">map→odom (spawn-anchored) as</text>
+  <text x="415" y="377" text-anchor="middle" font-size="10.5" fill="#333">map→ground_truth_world,</text>
+  <text x="415" y="395" text-anchor="middle" font-size="10.5" fill="#333">markers ⊕ tracking_pose →</text>
+  <text x="415" y="411" text-anchor="middle" font-size="10.5" fill="#333">/g1/visual_markers_gt @ 100 Hz</text>
+
+  <!-- anchor inputs -->
+  <path d="M610 266 V 330 H 534" fill="none" stroke="#2ca02c" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <text x="576" y="322" text-anchor="middle" font-size="10" fill="#2ca02c">map→odom</text>
+  <path d="M235 175 V 470 H 296 V 390" fill="none" stroke="#444" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <text x="252" y="440" font-size="10" fill="#1f77b4">truth poses +</text>
+  <text x="252" y="454" font-size="10" fill="#1f77b4">visual markers</text>
+
+  <!-- RViz -->
+  <rect x="620" y="300" width="230" height="110" rx="8" fill="#f4f4ff" stroke="#5b5bd6" stroke-width="1.6"/>
+  <text x="735" y="326" text-anchor="middle" font-size="12.5" font-weight="bold" fill="#26265e">RViz</text>
+  <text x="735" y="348" text-anchor="middle" font-size="10.5" fill="#333">GT robot: zero latency, seated</text>
+  <text x="735" y="365" text-anchor="middle" font-size="10.5" fill="#333">on the odom-built map</text>
+  <text x="735" y="382" text-anchor="middle" font-size="10.5" fill="#333">map + aligned points (30 s decay)</text>
+  <text x="735" y="399" text-anchor="middle" font-size="10.5" fill="#333">GLIM frame rate 60 Hz</text>
+
+  <!-- anchor -> rviz -->
+  <line x1="534" y1="361" x2="616" y2="361" stroke="#2ca02c" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <text x="575" y="352" text-anchor="middle" font-size="10" fill="#2ca02c">GT TF + markers</text>
+  <!-- map outputs -> rviz -->
+  <path d="M810 266 V 330 H 826" fill="none" stroke="#ff7f0e" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <text x="836" y="300" font-size="10" fill="#ff7f0e">map,</text>
+  <text x="836" y="314" font-size="10" fill="#ff7f0e">aligned</text>
+
+  <!-- truth -> SLAM never -->
+  <path d="M235 155 C 380 210, 470 175, 575 130" fill="none" stroke="#d62728" stroke-width="1.6"
+        stroke-dasharray="6 4" marker-end="url(#arrowRed)"/>
+  <text x="430" y="196" text-anchor="middle" font-size="11" font-weight="bold" fill="#d62728">truth → SLAM: never</text>
+  <text x="430" y="212" text-anchor="middle" font-size="10" fill="#d62728">diagnostic use only</text>
+
+  <!-- Validation -->
+  <rect x="300" y="470" width="430" height="86" rx="8" fill="#fff4f4" stroke="#d62728" stroke-width="1.4"/>
+  <text x="515" y="494" text-anchor="middle" font-size="12" font-weight="bold" fill="#7a1f1f">Validation tooling (offline / passive)</text>
+  <text x="515" y="514" text-anchor="middle" font-size="10.5" fill="#333">record_fusion → SQLite events (tf · imu · icp · truth) with coverage rules</text>
+  <text x="515" y="532" text-anchor="middle" font-size="10.5" fill="#333">compare_poses: estimate vs truth, 20 ms matching, first-pose gauge alignment</text>
+  <path d="M515 470 V 440 H 415 V 426" fill="none" stroke="#d62728" stroke-width="1.4"
+        stroke-dasharray="5 4" marker-end="url(#arrowRed)"/>
+  <text x="470" y="458" text-anchor="middle" font-size="10" fill="#d62728">estimates</text>
+</svg>
