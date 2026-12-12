@@ -71,11 +71,11 @@ and verified in this phase:
 | Diagnostics | RTAB-Map | ICP-diagnostics source only | full-SLAM experiment parked — not in the chain |
 | Recording | SQLite (`fusion_recording`) | tethered captures | the source of every recorded number in Chapter 5 |
 
-![Architecture](resources/architecture.svg)
+![Architecture](resources/architecture.png)
 
 **Figure 3 — Data flow.** Sensors feed GLIM; GLIM owns the TF chain; the
-display-only bridge joins ground truth to that chain for RViz. The red path
-is the phase's cardinal rule: **truth never feeds SLAM.**
+display-only bridge joins ground truth to that chain for RViz. Red marks
+the phase's cardinal rule: **truth never feeds SLAM.**
 
 ### The display pipeline
 
@@ -263,8 +263,8 @@ git pull
 PYTHONPATH=src/g1_sim python3 -m unittest tests.test_gt_display_anchor -v
 PYTHONPATH=src/g1_sim python3 -m unittest tests.test_fusion_recording -v
 
-# regenerate every generated figure in resources/:
-python3 docs/localization/generate_assets.py    # needs matplotlib, pillow, numpy
+# figures in resources/ are checked-in artwork (no regeneration step;
+# docs/localization/generate_assets.py is superseded and guarded)
 ```
 
 Live diagnostics against a running `g1-sim` container (passive, no motion

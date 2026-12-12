@@ -1,24 +1,20 @@
 #!/usr/bin/env python3
-"""Regenerate the localization-phase figures used by docs/localization/localization-phase.md.
+"""SUPERSEDED — the figures in resources/ are now checked-in artwork.
 
-Provenance of each figure (also stated in the doc's captions):
-
-* recorded numbers - results committed to this repository:
-    - fusion coverage / ICP tolerances: tests/test_mapping_integration.py,
-      src/g1_sim/g1_sim/fusion_recording.py (validate_coverage)
-    - RTF band: docs/mars-g1-glim-current-image.md
-    - submap keyframes / motion probe: localization/GLIM.md
-    - anchor invariant: tests/test_gt_display_anchor.py
-* schematic - illustrative animation only, NOT captured footage.
+The nine images were replaced by supplied versions (same data, same
+provenance); this script is retained only as the record of how the
+earlier renders were produced. Running it would overwrite the artwork,
+so main() refuses unless --force is passed.
 
 Run from the repository root:
-    python3 docs/localization/generate_assets.py
+    python3 docs/localization/generate_assets.py --force
 Requires: matplotlib, pillow, numpy.
 """
 from __future__ import annotations
 
 import io
 import math
+import sys
 from pathlib import Path
 
 import matplotlib
@@ -476,6 +472,15 @@ def map_growth_gif():
 
 
 def main():
+    outputs = ["anchor-invariant.png", "fusion-coverage.png",
+               "icp-tolerances.png", "motion-probe.png", "rtf-band.png",
+               "submap-keyframes.png", "map-growth.gif", "map-sync.gif"]
+    existing = [n for n in outputs if (OUT / n).exists()]
+    if existing and "--force" not in sys.argv:
+        print("Refusing to overwrite the checked-in figures in "
+              f"{OUT} ({len(existing)} files).")
+        print("They are supplied artwork; pass --force to regenerate anyway.")
+        return
     OUT.mkdir(parents=True, exist_ok=True)
     fusion_coverage()
     icp_tolerances()
