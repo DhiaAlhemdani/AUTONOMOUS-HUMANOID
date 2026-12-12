@@ -54,27 +54,15 @@ jobs:
 
       - name: Test G1 MuJoCo simulation and ROS bridge
         run: |
+          docker run --rm autonomous-humanoid:ci ros2 pkg prefix g1_sim
+          docker run --rm autonomous-humanoid:ci ros2 pkg prefix rviz2
+          docker run --rm autonomous-humanoid:ci ros2 pkg prefix rtabmap_odom
+          docker run --rm autonomous-humanoid:ci ros2 pkg prefix robot_localization
+          docker run --rm autonomous-humanoid:ci ros2 pkg prefix imu_filter_madgwick
           set +e
-          pkgfail=0
-          for pkg in g1_sim rviz2 rtabmap_odom robot_localization imu_filter_madgwick; do
-            out=$(docker run --rm autonomous-humanoid:ci ros2 pkg prefix "$pkg" 2>&1)
-            if [ $? -ne 0 ]; then
-              echo "::error::ros2 pkg prefix ${pkg} failed: ${out//$'\n'/ }"
-              pkgfail=1
-            fi
-          done
           docker run --rm -e G1_PHYSICS_BACKEND=cpu -e G1_TEST_RENDER=1 -e G1_TEST_MAPPING=1 autonomous-humanoid:ci python3 -m unittest discover -s /workspace/tests -v 2>&1 | tee /tmp/unittest.log
           status=${PIPESTATUS[0]}
-          if [ "$pkgfail" -ne 0 ]; then
-            status=1
-          fi
           if [ "$status" -ne 0 ]; then
-            fails=$(grep -E '^(FAIL|ERROR):' /tmp/unittest.log | head -20)
-            if [ -n "$fails" ]; then
-              echo "$fails" | sed 's/^/::error::/'
-            else
-              tail -30 /tmp/unittest.log | sed 's/^/::error::/'
-            fi
             {
               echo '### Unit test failures'
               echo '```'
