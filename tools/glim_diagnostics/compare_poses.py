@@ -9,8 +9,9 @@ never publish or feed simulated truth to SLAM. Wall-clock duration is bounded.
 first-pose gauge, per stream); --rpe adds gauge-free relative pose error at
 1 m, 10 m and 1 s on the optimized global stream (pair selection follows the
 truth path). --loop adds the loop-closure analysis: revisit residuals on
-truth-detected returns, correction-jump magnitudes, and ATE/RPE before vs
-after the first epoch. Report the gauge with every ATE number and the delta
+truth-detected returns, correction epochs from both the matched-pair truth
+residual and a truth-free full-estimate-stream jump detector, and ATE/RPE
+before vs after the first epoch. Report the gauge with every ATE number and the delta
 with every RPE number; never merge aligned ATE and unaligned RPE into one
 figure.
 """
@@ -289,6 +290,8 @@ REVISIT_MIN_LOOP_M = 5.0
 REVISIT_START_SPACING_M = 1.0
 CORRECTION_TRANS_M = 0.05
 CORRECTION_ROT_DEG = 3.0
+EST_JUMP_WINDOW = 5
+CORRECTION_MERGE_S = 0.3
 
 
 def detect_revisits(pairs, radius_m=REVISIT_RADIUS_M,
@@ -354,6 +357,8 @@ def detect_corrections(pairs, trans_threshold_m=CORRECTION_TRANS_M,
             events.append({
                 'index': k,
                 'time_s': (b[0] - pairs[0][0]) / 1e9,
+                'stamp_ns': b[0],
+                'source': 'truth_residual',
                 'translation_jump_m': trans,
                 'rotation_jump_deg': rot,
                 'estimate_step_m': math.dist(a[1], b[1]),
@@ -362,25 +367,116 @@ def detect_corrections(pairs, trans_threshold_m=CORRECTION_TRANS_M,
     return events
 
 
-def loop_report(series):
-    """Loop-closure view of one gauge-aligned stream (pairs + ATE errors)."""
+def detect_est_jumps(entries, trans_floor_m=CORRECTION_TRANS_M,
+                     rot_floor_deg=CORRECTION_ROT_DEG, window=EST_JUMP_WINDOW):
+    """Truth-free correction jumps on the raw estimate stream.
+
+    entries: time-ordered (stamp_ns, (position, quaternion_xyzw)) estimate
+    poses - the FULL stream, matched or not, so epochs after truth stops
+    are still visible. A jump is motion beyond the local pace: expected
+    motion per step is the median rate of the neighbouring steps (window
+    pairs each side) times that step's dt, so walking speed, sharp turns
+    and dropped-message gaps do not read as corrections; only the excess
+    over expectation crossing the floors (0.05 m / 3 deg - the same
+    magnitudes as the truth-referenced detector) counts. Events carry
+    translation_jump_m/rotation_jump_deg set to that excess so both
+    sources aggregate alike; time_s is relative to entries[0] and is
+    rebased by loop_report. Duplicate or non-increasing stamps are dropped.
+    """
+    ordered = [entries[0]] if entries else []
+    for entry in entries[1:]:
+        if entry[0] > ordered[-1][0]:
+            ordered.append(entry)
+    steps = []
+    for k in range(1, len(ordered)):
+        (ta, pa), (tb, pb) = ordered[k - 1], ordered[k]
+        dt = (tb - ta) / 1e9
+        rel_q = qmul(qinv(pa[1]), pb[1])
+        steps.append((dt, math.dist(pa[0], pb[0]), rotation_angle_deg(rel_q)))
+    events = []
+    for k, (dt, step_m, step_rot) in enumerate(steps):
+        neighbours = steps[max(0, k - window): k + window + 1]
+        v_med = stats([s[1] / s[0] for s in neighbours])['median']
+        w_med = stats([s[2] / s[0] for s in neighbours])['median']
+        expected_m = v_med * dt
+        expected_deg = w_med * dt
+        excess_m = max(0.0, step_m - expected_m)
+        excess_deg = max(0.0, step_rot - expected_deg)
+        if excess_m >= trans_floor_m or excess_deg >= rot_floor_deg:
+            stamp = ordered[k + 1][0]
+            events.append({
+                'index': k + 1,
+                'time_s': (stamp - ordered[0][0]) / 1e9,
+                'stamp_ns': stamp,
+                'source': 'est_stream',
+                'translation_jump_m': excess_m,
+                'rotation_jump_deg': excess_deg,
+                'translation_excess_m': excess_m,
+                'rotation_excess_deg': excess_deg,
+                'estimate_step_m': step_m,
+                'expected_step_m': expected_m,
+                'estimate_rotation_deg': step_rot,
+                'expected_rotation_deg': expected_deg,
+            })
+    return events
+
+
+def merge_corrections(truth_events, est_events, base_stamp_ns=None,
+                      merge_s=CORRECTION_MERGE_S):
+    """One event per physical epoch across both correction sources.
+
+    Events whose stamps fall within merge_s are the same epoch: keep the
+    truth-referenced residual when present (it is direction-complete),
+    else the est-stream excess. time_s is rebased onto base_stamp_ns
+    (the first matched pose) when given.
+    """
+    merged = sorted([dict(e) for e in truth_events] +
+                    [dict(e) for e in est_events],
+                    key=lambda e: e['stamp_ns'])
+    out = []
+    for event in merged:
+        if out and event['stamp_ns'] - out[-1]['stamp_ns'] <= int(merge_s * 1e9):
+            if out[-1].get('source') == 'est_stream' and event.get('source') == 'truth_residual':
+                out[-1] = event
+            continue
+        out.append(event)
+    if base_stamp_ns is not None:
+        for event in out:
+            event['time_s'] = (event['stamp_ns'] - base_stamp_ns) / 1e9
+    return out
+
+
+def loop_report(series, est_entries=None):
+    """Loop-closure view of one gauge-aligned stream (pairs + ATE errors).
+
+    est_entries: optional full estimate stream (stamp_ns, pose) feeding the
+    truth-free jump detector; without it only the matched-pair truth
+    residual is used.
+    """
     pairs = series.pairs
     report = {
         'gauge': ('revisit detection uses truth proximity (evaluation only, '
                   "truth never feeds SLAM); residuals compare relative "
-                  "motions; segment ATE shares the run's single first-pose "
+                  "motions; corrections merge the matched-pair truth "
+                  "residual with a truth-free full-estimate-stream jump "
+                  "detector; segment ATE shares the run's single first-pose "
                   'gauge'),
         'parameters': {'revisit_radius_m': REVISIT_RADIUS_M,
                        'min_loop_length_m': REVISIT_MIN_LOOP_M,
                        'start_spacing_m': REVISIT_START_SPACING_M,
                        'correction_trans_m': CORRECTION_TRANS_M,
-                       'correction_rot_deg': CORRECTION_ROT_DEG},
+                       'correction_rot_deg': CORRECTION_ROT_DEG,
+                       'est_jump_window_pairs': EST_JUMP_WINDOW,
+                       'correction_merge_window_s': CORRECTION_MERGE_S},
     }
     if not pairs:
         report['note'] = 'no matched pairs yet'
         return report
     closures = detect_revisits(pairs)
-    corrections = detect_corrections(pairs)
+    corrections = merge_corrections(
+        detect_corrections(pairs),
+        detect_est_jumps(est_entries) if est_entries else [],
+        base_stamp_ns=pairs[0][0])
     report['revisits'] = {
         'count': len(closures),
         'pairs': closures,
@@ -399,7 +495,7 @@ def loop_report(series):
     }
     split = basis = None
     if corrections:
-        split = pairs[corrections[0]['index']][0]
+        split = corrections[0]['stamp_ns']
         basis = 'first_correction'
     elif closures:
         split = pairs[closures[0]['end_index']][0]
@@ -629,7 +725,7 @@ def main():
     parser.add_argument('--rpe', action='store_true',
                         help='add gauge-free relative pose error at 1 m, 10 m and 1 s on the optimized global stream')
     parser.add_argument('--loop', action='store_true',
-                        help='add loop-closure analysis: revisit residuals, correction jumps, and ATE/RPE before vs after the first epoch')
+                        help='add loop-closure analysis: revisit residuals, full-stream correction epochs, and ATE/RPE before vs after the first epoch')
     args = parser.parse_args()
     if not 1 <= args.seconds <= 600 or not 1 <= args.checkpoint_seconds <= 600:
         parser.error('durations must be between 1 and 600 seconds')
@@ -769,7 +865,10 @@ def main():
         if args.rpe:
             result['rpe'] = rpe_report(global_pose.pairs)
         if args.loop:
-            result['loop_closure'] = loop_report(global_pose)
+            est_rows = [(row[0], (row[1], row[2])) for row in global_pose.pairs]
+            est_rows.extend(global_pose.pending)
+            est_rows.sort(key=lambda e: e[0])
+            result['loop_closure'] = loop_report(global_pose, est_rows)
         if telemetry is not None or args.samples_jsonl:
             result['kind'] = kind
         if args.samples_jsonl:

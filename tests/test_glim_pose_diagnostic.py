@@ -520,5 +520,95 @@ class LoopClosureTest(unittest.TestCase):
         json.dumps(m.loop_report(empty))
 
 
+    def test_est_jump_stationary_offset_and_speed_invariance(self):
+        stationary = [((100 + k) * 100_000_000, ((0., 0., 0.), (0., 0., 0., 1.)))
+                      for k in range(11)]
+        stationary.append((111 * 100_000_000, ((0.10, 0., 0.), (0., 0., 0., 1.))))
+        stationary += [((100 + k) * 100_000_000, ((0.10, 0., 0.), (0., 0., 0., 1.)))
+                       for k in range(12, 22)]
+        events = m.detect_est_jumps(stationary)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]['source'], 'est_stream')
+        self.assertEqual(events[0]['index'], 11)
+        self.assertAlmostEqual(events[0]['translation_jump_m'], 0.10, places=9)
+        # 1.5 m/s constant walk: a raw 0.05 m threshold would fire every
+        # step; the pace-normalised detector must stay silent.
+        fast = [((100 + k) * 100_000_000, ((0.15 * k, 0., 0.), (0., 0., 0., 1.)))
+                for k in range(30)]
+        self.assertEqual(m.detect_est_jumps(fast), [])
+
+    def test_est_jump_ignores_dropped_message_gap(self):
+        rows, t_ns, x = [], 100 * 100_000_000, 0.0
+        for k in range(21):
+            rows.append((t_ns, ((x, 0., 0.), (0., 0., 0., 1.))))
+            dt = 0.5 if k == 9 else 0.1
+            x += 0.4 * dt
+            t_ns += int(dt * 1e9)
+        self.assertEqual(m.detect_est_jumps(rows), [])
+
+    def test_est_jump_rotation_turn_is_calm_a_snap_is_not(self):
+        rows, t_ns = [], 100 * 100_000_000
+        for k in range(21):
+            rows.append((t_ns, ((0., 0., 0.), yaw(math.radians(6.0 * k)))))
+            t_ns += 100_000_000
+        self.assertEqual(m.detect_est_jumps(rows), [])
+        rows, t_ns = [], 100 * 100_000_000
+        for k in range(21):
+            deg = 6.0 * k + (30.0 if k >= 10 else 0.0)
+            rows.append((t_ns, ((0., 0., 0.), yaw(math.radians(deg)))))
+            t_ns += 100_000_000
+        events = m.detect_est_jumps(rows)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]['index'], 10)
+        self.assertAlmostEqual(events[0]['rotation_jump_deg'], 30.0, places=6)
+
+    def test_loop_report_sees_post_truth_tail_epoch(self):
+        class Series:
+            pass
+        pairs = out_and_back_pairs()
+        series = Series()
+        series.pairs = pairs
+        series.errors_m = [0.] * len(pairs)
+        series.errors_deg = [0.] * len(pairs)
+        est = [(row[0], (row[1], row[2])) for row in pairs]
+        last_stamp = est[-1][0]
+        x_end = pairs[-1][1][0]
+        # After truth stops: still, still, still, a 0.10 m correction, still.
+        for off in (1, 2, 3):
+            est.append((last_stamp + off * 100_000_000,
+                        ((x_end, 0., 0.), (0., 0., 0., 1.))))
+        est.append((last_stamp + 4 * 100_000_000,
+                    ((x_end + 0.10, 0., 0.), (0., 0., 0., 1.))))
+        for off in (5, 6):
+            est.append((last_stamp + off * 100_000_000,
+                        ((x_end + 0.10, 0., 0.), (0., 0., 0., 1.))))
+        report = m.loop_report(series, est)
+        self.assertEqual(report['corrections']['count'], 1)
+        event = report['corrections']['events'][0]
+        self.assertEqual(event['source'], 'est_stream')
+        self.assertAlmostEqual(event['translation_jump_m'], 0.10, places=6)
+        self.assertEqual(report['segments']['split_basis'], 'first_correction')
+        self.assertGreater(report['segments']['split_time_s'], 0.)
+
+    def test_loop_report_merges_duplicate_epoch_to_truth_source(self):
+        class Series:
+            pass
+        pairs = out_and_back_pairs(jump_at=25, jump=(0.2, 0., 0.))
+        series = Series()
+        series.pairs = pairs
+        arc = 0.
+        series.errors_m, series.errors_deg = [], []
+        for k, row in enumerate(pairs):
+            if k:
+                arc += abs(row[3][0] - pairs[k - 1][3][0])
+            series.errors_m.append(0.002 * arc + (0.2 if k >= 25 else 0.))
+            series.errors_deg.append(0.)
+        est = [(row[0], (row[1], row[2])) for row in pairs]
+        report = m.loop_report(series, est)
+        self.assertEqual(report['corrections']['count'], 1)
+        self.assertEqual(report['corrections']['events'][0]['source'],
+                         'truth_residual')
+
+
 if __name__ == '__main__':
     unittest.main()

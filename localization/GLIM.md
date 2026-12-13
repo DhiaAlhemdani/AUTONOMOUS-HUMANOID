@@ -730,10 +730,17 @@ place**. Three metrics, all from the same passive capture:
   each pair the residual is the relative-motion error over the loop
   `(T_truth_rel)⁻¹ ∘ (T_est_rel)` — for an exact return this *is*
   `T_est_end ∘ T_est_start⁻¹` against identity, in metres and degrees.
-* **Correction magnitudes** (`corrections`) — consecutive matched steps whose
-  estimate-vs-truth motion residual jumps past 0.05 m or 3°: truth is smooth,
-  so a crossing step is an optimization correction landing in the stream.
-  Every event is listed with its jump size and time.
+* **Correction epochs** (`corrections`) — moments where the estimate
+  discontinuously re-optimizes, from two merged sources: the
+  **truth-referenced residual** on matched steps (truth is smooth, so a
+  residual past 0.05 m / 3° is a correction landing in the stream), and a
+  **truth-free jump detector over the full estimate stream** — including
+  samples after truth stops — where each step is judged against the median
+  pace of its neighbouring steps (±5), so walking speed, sharp turns and
+  dropped messages never read as jumps; only motion *beyond* that
+  expectation crossing the same 0.05 m / 3° floors counts. Events within
+  0.3 s merge into one epoch (truth residual preferred). Every event lists
+  its source, jump size and time.
 * **Before/after segments** (`segments`) — ATE (same single first-pose gauge)
   and 1 m RPE split at the first correction (or first revisit end; the basis
   is stated), showing what the closure actually bought.
@@ -752,8 +759,8 @@ docker --context default exec -i g1-sim /glim-gpu-entrypoint.sh python3 - \
 ```
 
 Report the revisit parameters (radius, minimum loop, spacing) with every
-residual, the jump thresholds with every correction count, and the split
-basis with every before/after pair. Single run, observer-side timestamps,
+residual, the jump floors and pace window with every correction count, and
+the split basis with every before/after pair. Single run, observer-side timestamps,
 scene- and host-specific — re-measure before reusing.
 
 #### First recorded measurement (2026-12-12)
@@ -776,7 +783,11 @@ RMSE 0.112 m, max 0.147 m; rotation median 0.636°, RMSE 0.584°, max 0.689°.
 Reading it:
 
 * **No correction epoch was observable**: zero steps crossed the 0.05 m /
-  3° thresholds, so the before/after split fell back to
+  3° thresholds (measured with the original matched-pair residual detector;
+  it has since been hardened to also scan the full estimate stream with
+  pace-normalised floors — see the corrections bullet above — so a re-run
+  may reveal epochs this capture could not see), so the before/after split
+  fell back to
   `first_revisit_end` — which lands on the capture's final pose and leaves
   the *after* segment with one sample. The ATE/RPE before-vs-after
   comparison is therefore **not informative in this run**; it needs a
