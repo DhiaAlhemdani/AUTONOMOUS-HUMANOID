@@ -123,8 +123,15 @@ def load_wrapper(checkpoint: str) -> ExportWrapper:
     std = std.detach().float().reshape(OBS_DIM)
     if not torch.isfinite(mean).all() or not torch.isfinite(std).all():
         raise SystemExit(f"{checkpoint}: non-finite normalizer buffers")
-    if (std <= 0).any():
-        raise SystemExit(f"{checkpoint}: non-positive entries in obs std")
+    # The eval script divides by std + 1e-8 and runs fine even where a dim
+    # has zero empirical variance; keep that convention (bit-for-bit eval
+    # parity) instead of failing here.
+    bad = int((std <= 0).sum())
+    if bad:
+        idx = torch.nonzero(std <= 0).flatten()[:8].tolist()
+        print(f"[model] note: {bad} obs dims have std <= 0 (first indices "
+              f"{idx}); graph divides by std+1e-8 exactly like "
+              "mjlab_eval_pmt_ckpt.py")
 
     return ExportWrapper(mean, std, actor)
 
