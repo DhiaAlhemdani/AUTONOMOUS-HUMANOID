@@ -677,3 +677,35 @@ zero-shot style baseline (mjlab 0.75 rad DOES NOT TRACK) still bounds D2's
 ceiling - fixing the plant fixes the fall, not the clip mismatch; (3) the
 disposition question (D3 order vs iteration) stays with the owner after the
 re-run.
+
+### External evidence (web research, 2026-12-13)
+
+- **The port is training-faithful.** PMT's own Isaac training robot cfg
+  (`pmt_tasks/robots/g1.py`) uses exactly the transplanted constants:
+  `stiffness = armature * (2*pi*10Hz)^2` -> 14.26 / 40.31 / 99.34 / 16.85,
+  `damping = 2 * 2 * armature * 2*pi*10`, the same four armatures
+  (0.00361 / 0.01018 / 0.02510 / 0.00425), the same effort limits, the same
+  action-scale formula (0.25*effort/stiffness), and the same init pose
+  (z=0.78, KNEES_BENT). Stock kp=500 is 5-30x off the policy's training
+  plant; soft gains are in-distribution, stock is not.
+- **PMT docs/MJLAB_USAGE.md:** "Checkpoints do not transfer for free - two
+  physics engines, two policies. An Isaac-trained policy is only a partial
+  zero-shot in mjlab (stays upright, positive reward, body tracked - but not
+  deployment-grade). Exact tracking needs a short fine-tune." D1/D2's
+  fingerprint (body ~5 cm, joints ~0.75 rad, upright for seconds) IS this
+  documented partial transfer, not an integration bug.
+- **Sim-to-sim study** (earosenfeld/humanoid-locomotion-sim2sim): for
+  Isaac->MuJoCo G1 transfer, matching **armature** to the training value was
+  the dominant gap lever (Menagerie 0.01 vs training 0.03 -> 0.63 vs
+  0.80 m/s); joint friction made no measurable difference; one policy step
+  of action delay caused 20% falls unless training randomized delay.
+- **Menagerie now ships `g1_mjlab.xml`** (PR #343, merged 2026-10-20):
+  mjlab's model with capsule feet, refined colliders, and no baked
+  actuators - a candidate closer plant if the image carries it.
+- **Real G1 hardware gains** (Unitree tables): hip 100/2.5, knee 150/4,
+  ankle 40/1 - between the training soft gains and Menagerie's 500.
+
+**Action scale fix (commit a35dc45):** stock gains + baked mjlab scale
+thrashed the robot down in 0.75 s (5-30x oversized setpoints). `_scale` is
+now `0.25 * live forcerange / live gainprm` at init: torque-faithful under
+either gain mode.
