@@ -428,9 +428,13 @@ class PmtTrackingPolicy:
             [BFS_BODIES.index(b) for b in TRACKED_BODIES], dtype=np.int64)
 
         # --- port mjlab actuator constants onto the Menagerie model -------
+        # G1_PMT_STOCK_GAINS=1 skips the port (diagnostic control: hold
+        # probes with the model's own actuator settings).
         self._default = default_joint_pos_vec()
         self._scale = action_scale_vec()
-        for i, name in enumerate(BFS_JOINTS):
+        stock_gains = os.environ.get("G1_PMT_STOCK_GAINS", "0") == "1"
+        self.stock_gains = stock_gains
+        for i, name in enumerate(BFS_JOINTS) if not stock_gains else ():
             kp, kd, effort, armature = actuator_constants(name)
             aid = int(self._act_index[i])
             dof = int(self._dof_index[i])

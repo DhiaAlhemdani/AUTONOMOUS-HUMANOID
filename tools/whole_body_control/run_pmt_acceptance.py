@@ -126,6 +126,7 @@ def main() -> int:
         "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "hold_default": bool(args.hold_default),
         "hold_stand": bool(args.hold_stand),
+        "stock_gains": os.environ.get("G1_PMT_STOCK_GAINS", "0") == "1",
     }
     print("[pmt] env stamp:")
     for key, value in stamp.items():
