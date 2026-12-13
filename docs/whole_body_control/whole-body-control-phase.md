@@ -521,8 +521,8 @@ Test evidence: 20/20 new tests pass; full local suite **343 passed**
 with the same 14 pre-existing env-only failures (the sandbox lacks
 `/opt/humanoid/models/unitree_g1/scene.xml` — CI is the authority).
 
-Status: **implemented, not yet run** — D2 acceptance is the laptop
-runbook below.
+Status: **implemented; first acceptance run recorded below** (fell at
+2.85 s — baseline-bound, reading in the run record).
 
 **D2 runbook (laptop — export, then acceptance).** The tools are not on
 `main`; step 0 pulls this branch.
@@ -577,3 +577,59 @@ ls -la ~/g1_pmt/
 
 _Paste the full output of steps 1, 3 and 4 here; the `[pmt] VERDICT: …`
 line plus the means line become the D2 acceptance record._
+
+### 2026-12-13 — D2 first acceptance run: baseline transfers; FELL at 2.85 s
+
+Full pipeline executed on the laptop (export → parity → container run).
+Environment stamp from the run (`~/g1_pmt/pmt_acceptance.json`): python
+3.12.3, mujoco 3.3.7, onnxruntime 1.20.1, scene
+`/opt/humanoid/models/unitree_g1/scene.xml`, ONNX sha256
+`e8423eac4c96bca61d271efd9fd0216b48098dc46b72922280e11c241f91f6d4`
+(torch-vs-ORT parity 2.861e-06), clip
+`walk_with_dance1_subject2_arms_f30_round_0019_dx+7.900_dy+19.630_dyaw-0.3163_raw.npz`
+(1500 frames @ 50 fps = 30.0 s), physics timestep 0.002 s, policy
+period 0.02 s (**50 Hz**), started 2026-12-13T20:37:05Z.
+
+| t (s) | joint err (rad) | anchor err (m) | body err (m) | pelvis z (m) |
+|---|---|---|---|---|
+| 0.05 | 0.3531 | 0.0095 | 0.0349 | 0.787 |
+| 1.00 | 0.7573 | 0.2870 | 0.0511 | 0.797 |
+| 2.00 | 0.7802 | 0.4459 | 0.0590 | 0.790 |
+| 2.85 | **FELL** (z < 0.30 m or tilt > 60°) → exit 3 | | | |
+
+**`VERDICT: FELL ❌ at t=2.85 s`** (acceptance: 30 s without falling).
+
+**Reading:**
+
+1. **The adapter reproduces the mjlab baseline almost exactly.** Body
+   error 5.1 → 5.9 cm against mjlab's 5.1 cm; joint error 0.76–0.78 rad
+   against mjlab's 0.75–0.77 rad; anchor drift of the same order (0.45 m
+   by t=2 vs mjlab's 0.32 → 0.60 m over 4 s). The 286-dim obs, BFS
+   mapping, action scaling and the ported PD therefore behave like the
+   eval — design decision 4's engine-to-engine pair did its job:
+   **g1_sim inherits D1's ❌, it does not invent a new failure.**
+2. **Acceptance not met — the fall is the third-engine gap on top of a
+   non-tracking policy.** mjlab held this clip for 4 s (200 steps) with
+   body error still ~5 cm at the end; g1_sim buckles at 2.85 s with the
+   joint error sitting at ~0.78 rad (above the ~0.6 rad zero-action
+   drift line PMT's own eval comment cites). Menagerie model + ported
+   actuator constants vs mjlab's g1.xml is the plausible earlier-collapse
+   cause; a `--hold-default` probe (bypass policy, hold KNEES_BENT
+   targets) was added to the runner to demonstrate the PD port holds
+   stance on its own.
+3. **No alternative walk clip exists in the public bundle.** The assets
+   ship exactly one family — 99 `walk_with_dance1_subject2_arms_f30_*`
+   raw variants under `terrain_mocaphouse/walk_dance1sub2start`
+   (arm-dance style; the LaFAN walk clips the policy trained on are not
+   public, per D1). The flat checkpoint family is all Isaac-trained
+   (documented partial zero-shot in mjlab). **With shipped assets,
+   strict D2 acceptance is bounded by D1's baseline.**
+
+**Status: D2 implementation complete, first run recorded, acceptance
+NOT met (baseline-bound).** Disposition options put to the owner:
+(a) run the `--hold-default` PD probe for the stability line;
+(b) proceed to D3 (measurement tool) per plan order — recommended, since
+D3's stamped measurements are the plan's instrument for exactly this
+transfer question; (c) owner-directed checkpoint experiment (flat family
+shares the Isaac→mjlab gap; the walk-dance student `ppoft_vision_bigmap_walkdance.pt`
+is vision-conditioned → D4 scope).

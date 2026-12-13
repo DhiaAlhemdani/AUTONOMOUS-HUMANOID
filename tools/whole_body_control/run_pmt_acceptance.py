@@ -42,6 +42,8 @@ def main() -> int:
     ap.add_argument("--seconds", type=float, default=0.0,
                     help="duration; 0 = one full clip pass (default)")
     ap.add_argument("--log", default="", help="optional JSON output path")
+    ap.add_argument("--hold-default", action="store_true",
+                    help="probe: hold KNEES_BENT targets, bypass the policy")
     args = ap.parse_args()
 
     # G1Simulation reads these at construction time.
@@ -68,6 +70,17 @@ def main() -> int:
     chunk = max(1, int(round(0.05 / float(sim.model.opt.timestep))))  # 50 ms
     base = sim._base_qpos_index  # free-joint qpos offset (not assumed 0)
 
+    if args.hold_default:
+        # PD-stability probe: same actuator port, no policy action.
+        def _hold():
+            frame = pmt._frame
+            for i, aid in enumerate(pmt._act_index):
+                sim.data.ctrl[int(aid)] = pmt._default[i]
+            pmt._last_frame = frame
+            pmt._frame = (frame + 1) % pmt.clip["steps"]
+        pmt.update = _hold
+        print("[pmt] HOLD probe: policy bypassed, holding KNEES_BENT targets")
+
     import mujoco
     import onnxruntime as ort
 
@@ -88,6 +101,7 @@ def main() -> int:
         "thresholds": {"joint_rad": JOINT_LIMIT, "body_m": BODY_LIMIT,
                        "fall_z_m": FALL_Z, "fall_tilt_deg": 60.0},
         "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "hold_default": bool(args.hold_default),
     }
     print("[pmt] env stamp:")
     for key, value in stamp.items():
