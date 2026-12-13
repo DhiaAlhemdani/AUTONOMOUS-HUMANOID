@@ -65,8 +65,8 @@ def main() -> int:
     clip = pmt.clip
     fps = clip["fps"]
     duration = args.seconds if args.seconds > 0 else clip["steps"] / fps
-    total_steps = int(round(duration / float(sim.model.opt.timestep)))
     chunk = max(1, int(round(0.05 / float(sim.model.opt.timestep))))  # 50 ms
+    base = sim._base_qpos_index  # free-joint qpos offset (not assumed 0)
 
     import mujoco
     import onnxruntime as ort
