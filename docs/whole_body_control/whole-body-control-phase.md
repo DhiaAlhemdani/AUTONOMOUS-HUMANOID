@@ -757,3 +757,28 @@ Drop-off: `~/g1_pmt/<name>_raw.npz` (laptop) -> `docker cp` to `/tmp/` ->
 acceptance run with `--clip /tmp/<name>_raw.npz` on the current default
 (training-plant gains). Interpretation plan: fall persists -> plant parity
 iteration (feet/scene); both clean -> first valid D2 verdict.
+
+### Walk-clip run: `walk1_subject1` (2026-12-13T23:06:56Z) - FELL 4.15 s
+
+Clip: `~/PMT/TCRS/assets/motions/walk1_subject1.npz`, 13065 frames @50 fps
+(261.3 s), schema-valid (BFS, 30 bodies). Gains: port (training plant),
+env-pinned. Stamp otherwise = standard (python 3.12.3 / mujoco 3.3.7 /
+onnxruntime 1.20.1, scene `scene.xml`, physics 0.002, policy 50 Hz).
+
+Samples: t=0.05 joint=0.3876 anchor=0.0122 body=0.0178 z=0.787;
+t=1.00 joint=0.8282 anchor=0.3989 body=0.0589 z=0.786; t=2.00 joint=0.7348
+anchor=0.9095 body=0.0233 z=0.793; t=3.00 joint=0.8893 anchor=1.0347
+body=0.0565 z=0.747; t=3.50 joint=1.0116 anchor=0.8054 body=0.0652
+z=0.743; t=4.00 joint=2.1418 anchor=0.8720 body=0.2226 z=0.609.
+Group means: legs=0.1327, arms=0.1607, waist=0.1076 rad; worst = left_elbow
+0.306, left_wrist_roll 0.221, right_wrist_pitch 0.215, right_knee 0.198.
+**VERDICT: FELL at t=4.15 s; exit 3** (`~/g1_pmt/pmt_walk1.json`).
+
+Reading: body tracking excellent (<=6.5 cm pre-fall), per-joint errors
+modest, but the reference root outpaces the robot (anchor lag ~1.0 m by
+t=2.5-3.0) until the policy leaves its training envelope and collapses -
+the same anchor-lag signature D1 saw on the dance clip (0.6 m at 4 s),
+here reaching the fall. Survival 4.15 s ~ mjlab's 4.0 s (D1). Decisive
+next test: mjlab eval on THIS clip (E5) - mjlab also falls ~4 s ->
+deficit is upstream zero-shot (all public clips at ceiling -> D3);
+mjlab survives 30 s -> our plant still has a gap -> iterate.
