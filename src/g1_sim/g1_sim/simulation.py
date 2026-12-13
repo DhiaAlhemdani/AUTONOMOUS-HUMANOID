@@ -156,6 +156,28 @@ class G1Simulation:
             self.locomotion = VelocityPolicy(self.model, self.data, self.names,
                                              self.qpos_indices, self.dof_indices)
 
+        # PMT (Perceptive BFM) whole-body tracker — phase doc D2. Enabled by
+        # env only: G1_PMT_POLICY (ONNX) + G1_PMT_CLIP (motion npz), optional
+        # G1_PMT_ONNX_SHA256 pin. Mutually exclusive with locomotion.
+        self.pmt = None
+        pmt_onnx = os.environ.get('G1_PMT_POLICY', '')
+        pmt_clip = os.environ.get('G1_PMT_CLIP', '')
+        if pmt_onnx or pmt_clip:
+            if locomotion:
+                raise ValueError(
+                    'The PMT tracker and the locomotion policy are mutually '
+                    'exclusive (phase doc D2); pass locomotion=False to run PMT')
+            if not pmt_onnx or not pmt_clip:
+                raise ValueError(
+                    'PMT requires both G1_PMT_POLICY (ONNX path) and '
+                    'G1_PMT_CLIP (motion npz path)')
+            if motion_mode != 'physics':
+                raise ValueError('PMT requires untethered physics mode')
+            from .pmt_policy import PmtTrackingPolicy
+            self.pmt = PmtTrackingPolicy(
+                self.model, self.data, pmt_clip, pmt_onnx,
+                expected_sha256=os.environ.get('G1_PMT_ONNX_SHA256') or None)
+
         self.physics_profiler = None
         self.warp_physics = None
         if self.physics_backend == 'warp_cuda':
@@ -183,8 +205,10 @@ class G1Simulation:
         Reject invalid messages instead of partially applying or silently clipping them.
         Model control ranges are applied; this is not a safety controller.
         """
-        if self.locomotion is not None:
-            raise ValueError('Joint commands are disabled while the locomotion policy is active')
+        if self.locomotion is not None or self.pmt is not None:
+            raise ValueError(
+                'Joint commands are disabled while a policy '
+                '(locomotion or PMT) is active')
         if self.motion_mode == 'kinematic_sweep':
             raise ValueError('Joint commands are disabled during the kinematic mapping sweep')
         if not names or len(names) != len(positions):
@@ -213,13 +237,13 @@ class G1Simulation:
         self.locomotion.set_command((vx, vy, yaw_rate))
 
     def step(self, steps=1):
-        if self.locomotion is None:
+        controller = self.locomotion if self.locomotion is not None else self.pmt
+        if controller is None:
             self._step_physics(steps)
             return
         if not isinstance(steps, int) or steps < 1:
             raise ValueError('steps must be a positive integer')
         while steps:
-            controller = self.locomotion
             if controller.steps_since_update == 0:
                 with self.physics_profiler.measure('policy_update') if self.physics_profiler else nullcontext():
                     controller.update()

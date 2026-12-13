@@ -208,7 +208,7 @@ Carried over from the localization phase, adapted to tracking:
 | 2 | **Checkpoint → runnable artifact in g1_sim.** `.pt` needs torch; sim image has ONNX Runtime only. ONNX export of the vision student is not shipped (SONIC is the only official ONNX). | Decide in D1/D2: export ourselves in a dev env vs torch-in-image |
 | 3 | **Engine transfer is three-way now:** Isaac-trained → (mjlab) → our Menagerie MuJoCo. PMT documents partial zero-shot even engine-to-engine. | Quantified honestly by D3, not assumed away |
 | 4 | **Elevation grid mismatch.** Training grid is torso-centered, dense, control-rate; our LiDAR is 10 Hz, 16-beam, sparse; GLIM map throttles/decays. | Design question for D4 — flat-ground D1–D3 unaffected |
-| 5 | **Policy rate.** PMT configs show `sim_dt 0.005 × decimation 4 = 25 Hz` but mark the values `TODO(real value)`; our walking adapter runs 50 Hz. | Pin the real rate from code in D1; publish at that rate in D2 |
+| 5 | **Policy rate.** PMT configs show `sim_dt 0.005 × decimation 4` marked `TODO(real value)`; the product is 0.02 s → **50 Hz**, the same rate as our walking adapter (an earlier note here wrote 25 Hz — arithmetic slip, corrected 2026-12-13). | Pin the real rate from code in D1; publish at that rate in D2 |
 | 6 | **Compute.** Isaac Lab install is large; RTX 2060 is entry-class; mjlab (Warp) is the lighter path. Training is cluster-class (D5 parked). | D1 chooses mjlab-first |
 | 7 | **Assets & mirrors.** Checkpoints are LFS pointers until fetched from HuggingFace/Drive; robot archive is external (SHA-pinned). | Documented commands in D1 |
 | 8 | **Config honesty quirks.** PMT configs carry `TODO(real value)` comments; provenance notes disclaim exact transfer. | Read code, not comments, when pinning parameters |
@@ -294,9 +294,10 @@ nvidia-smi --query-gpu=name,driver_version --format=csv,noheader
 
 Laptop run, output verbatim-recorded below. Environment table from the
 run itself: 16 envs, `cuda:0` (NVIDIA GeForce RTX 2060, driver
-595.112.07), physics step 0.005 s, **environment step 0.02 s → 25 Hz
+595.112.07), physics step 0.005 s, **environment step 0.02 s → 50 Hz
 policy rate** (this pins the config's `TODO(real value)` pair: 0.005 ×
-decimation 4), actor obs 286 (command 58 / anchor 3+6 / body 42+84 /
+decimation 4 = 0.02 s; *correction 2026-12-13: earlier recorded here as
+25 Hz — 1/0.02 s = 50 Hz, arithmetic slip caught while building D2*), actor obs 286 (command 58 / anchor 3+6 / body 42+84 /
 base vel 3+3 / joint 29+29 / actions 29), action term `joint_pos` (29),
 command term `MotionCommand`. Software: mjlab 1.6.1, torch 2.15.0,
 warp-lang 1.20.1.
@@ -389,9 +390,14 @@ Decisions:
    contract `obs [1,286] → action [1,29]`, **BFS joint order inside the
    graph**, mirroring the eval's weight loading (actor layers
    0/2/4/6 = 512/256/128 ELU).
-2. **Control rate 25 Hz** (env step 0.02 s; physics 0.005 × 4) — the
-   adapter publishes `/g1_sim/joint_position_commands` at 25 Hz; the
-   `actions` obs slice is the previous 25 Hz action (zeros at start).
+2. **Control rate 50 Hz** (env step 0.02 s = physics 0.005 × decimation 4;
+   *corrected from an earlier "25 Hz" note: 1/0.02 s = 50 Hz, and the flat
+   clips are 50 fps, so exactly one clip frame advances per policy step*).
+   The adapter runs **in-loop** through `G1Simulation.step()` exactly like
+   the locomotion policy — a deliberate deviation from the milestone's
+   `joint_position_commands` wording, because the observation needs body
+   world poses every step (recorded at build below). The `actions` obs
+   slice is the previous 50 Hz action (zeros at start).
 3. **Joint order bridged by NAME** at the adapter boundary
    (BFS list from the eval script vs Menagerie names — same
    `side_joint_joint` vocabulary as `locomotion.py`; set-equality check
@@ -418,7 +424,7 @@ slices in BFS order):
 | 109:193 | 84 | 14 tracked body orientations | 6D (first two columns) |
 | 193:196 | 3 | base linear velocity | root-frame (decision 5) |
 | 196:199 | 3 | base angular velocity | root-frame (decision 5) |
-| 199:228 | 29 | robot joint positions | BFS order |
+| 199:228 | 29 | robot joint positions **minus default** (`qpos − KNEES_BENT`; mjlab `joint_pos_rel`) | BFS order |
 | 228:257 | 29 | robot joint velocities | BFS order |
 | 257:286 | 29 | previous action | BFS order |
 
@@ -454,3 +460,111 @@ Recorded consequences:
    an adapter launch flag — exact wiring at implementation). Holosoma
    then remains fallback-only until the owner retires it; **removal is an
    explicit PR, owner's say**, not an assumption of this phase.
+
+### 2026-12-13 — D2 build: adapter implemented (awaiting laptop run)
+
+Deliverables (this branch):
+
+- `tools/whole_body_control/export_pmt_onnx.py` — laptop-run exporter:
+  rebuilds the eval MLP (512/256/128 ELU), loads `actor.0/2/4/6` weights
+  plus `actor_obs_normalizer._mean/_std`, bakes normalization into the
+  graph (`obs [1,286] → action [1,29]`, BFS inside), exports opset-17
+  ONNX, prints the SHA256, and asserts a torch-vs-ONNXRuntime parity
+  below 1e-4.
+- `src/g1_sim/g1_sim/pmt_policy.py` — the in-loop adapter: clip player
+  (50 fps, one frame per 0.02 s policy step, wraps), 286-dim obs builder
+  per the spec table, ONNX Runtime session (name/shape checks, optional
+  `G1_PMT_ONNX_SHA256` pin), BFS↔Menagerie mapping **by name** (29 joints,
+  14 tracked bodies, anchor — all resolved at init, fail-loud), mjlab
+  actuator port, and `tracking_errors()` (joint/anchor/body, same
+  definitions as `mjlab_eval_pmt_ckpt.py`).
+- `src/g1_sim/g1_sim/simulation.py` — wiring: `G1_PMT_POLICY` (ONNX path)
+  + `G1_PMT_CLIP` (npz path) enable the tracker; mutually exclusive with
+  `locomotion` (both on → `ValueError`); the `set_positions` guard is
+  extended; `step()` drives either controller through the same
+  `period_steps` machinery.
+- `tools/whole_body_control/run_pmt_acceptance.py` — headless acceptance
+  run: one clip pass (or `--seconds`), per-second joint/anchor/body log,
+  fall watch (pelvis z < 0.30 m or tilt > 60°), verdict using the mjlab
+  eval's thresholds (joint mean < 0.3 rad AND body mean < 0.3 m), JSON
+  env stamp, exit code 0/2/3.
+- `tests/test_pmt_policy.py` — 20 ROS-free tests (constants, actuator
+  group table, quaternion/6D math, obs slice assembly, clip validation,
+  sha256).
+
+Build-time findings (they sharpen the spec above):
+
+1. `joint_pos`/`joint_vel` obs are **relative to default** — mjlab's
+   critic terms use `joint_pos_rel` (`qpos − KNEES_BENT`), not raw qpos.
+2. The `body_pos`/`body_ori` slices are the **robot's own** tracked
+   bodies in the robot-anchor frame (clean proprioception — training
+   noise is applied only to the joint slices), not the reference's body
+   cloud; the reference enters through the command and anchor slices.
+3. mjlab `JointPositionAction`: `target = KNEES_BENT + scale·action`
+   with `scale = 0.25·effort/stiffness` per joint; actions are **not
+   clipped**.
+4. The actuator port sets per joint: kp/kd from mjlab's motor groups
+   (5020 family, 7520×2 hips/knees, 2×5020 waist/ankle), `jnt_armature`
+   = reflected rotor inertia, `ctrllimited = 0` (setpoints may leave the
+   joint range, as in mjlab), `forcerange = ±effort_limit`.
+5. Init pose = **clip t=0** (root from the clip's pelvis, joints from the
+   clip), zero base velocity, previous action zeros; ctrl starts at
+   KNEES_BENT targets.
+6. Base velocity obs = free-joint qvel in the body-local frame — already
+   the root-frame convention (decision 5); Probe A's patch and the
+   default reading are the same quantity here.
+
+Test evidence: 20/20 new tests pass; full local suite **343 passed**
+with the same 14 pre-existing env-only failures (the sandbox lacks
+`/opt/humanoid/models/unitree_g1/scene.xml` — CI is the authority).
+
+Status: **implemented, not yet run** — D2 acceptance is the laptop
+runbook below.
+
+**D2 runbook (laptop — export, then acceptance).** The tools are not on
+`main`; step 0 pulls this branch.
+
+```bash
+# 0) pull this branch (the D2 tools are not on main)
+cd ~/AUTONOMOUS-HUMANOID
+git pull --ff-only origin arena/3ce73da6-autonomous-humanoid
+
+# 1) export the ONNX (the mjlab venv from the D1 runbook has torch)
+source ~/mjlab-venv/bin/activate
+python -m pip install -q onnx onnxruntime        # once
+mkdir -p ~/g1_pmt
+python tools/whole_body_control/export_pmt_onnx.py \
+  --checkpoint ~/PMT/checkpoints/pretrained/multimotionv2_flat.pt \
+  --out ~/g1_pmt/pmt_flat_policy.onnx 2>&1 | tee ~/g1_pmt/export.log
+grep sha256 ~/g1_pmt/export.log
+
+# 2) the SAME raw walk_dance clip D1 used (BFS order, 50 fps — not the
+#    mjlab-remapped derivative)
+CLIP=$(find ~/PMT/assets/motions/terrain_mocaphouse/walk_dance1sub2start/raw -name "*_raw.npz" | head -1)
+echo "clip: $CLIP"
+cp "$CLIP" ~/g1_pmt/walk_dance_raw.npz
+ls -la ~/g1_pmt/
+
+# 3) preflight inside the sim container
+docker --context default exec g1-sim /glim-gpu-entrypoint.sh \
+  python3 -c "import g1_sim, onnxruntime; print('preflight OK:', g1_sim.__file__)"
+
+# 4) stage artifacts and run the acceptance (one full clip pass)
+docker --context default cp ~/g1_pmt/pmt_flat_policy.onnx g1-sim:/tmp/pmt_flat_policy.onnx
+docker --context default cp ~/g1_pmt/walk_dance_raw.npz g1-sim:/tmp/walk_dance_raw.npz
+SHA=$(sed -n 's/.*G1_PMT_ONNX_SHA256=//p' ~/g1_pmt/export.log)
+docker --context default exec -i -e "G1_PMT_ONNX_SHA256=$SHA" g1-sim \
+  /glim-gpu-entrypoint.sh python3 - \
+  --onnx /tmp/pmt_flat_policy.onnx \
+  --clip /tmp/walk_dance_raw.npz \
+  --log /tmp/pmt_acceptance.json \
+  < tools/whole_body_control/run_pmt_acceptance.py
+echo "acceptance exit=$?"
+
+# 5) pull the JSON log out for the record
+docker --context default cp g1-sim:/tmp/pmt_acceptance.json ~/g1_pmt/pmt_acceptance.json
+ls -la ~/g1_pmt/
+```
+
+_Paste the full output of steps 1, 3 and 4 here; the `[pmt] VERDICT: …`
+line plus the means line become the D2 acceptance record._

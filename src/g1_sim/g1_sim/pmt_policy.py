@@ -1,0 +1,577 @@
+"""PMT (Perceptive BFM) whole-body tracking adapter for g1_sim.
+
+Phase: docs/whole_body_control/whole-body-control-phase.md (D2, decision 2-6).
+Selected policy: Mondo-Robotics/PMT @1a92390 (arXiv 2606.08059, BSD-3).
+
+What it does
+------------
+Plays a PMT motion clip (npz, 50 fps) as the reference and, every control
+period (0.02 s = 50 Hz, same as the locomotion policy), builds the 286-dim
+observation the policy was trained on, runs the ONNX-exported actor, and
+applies the 29 actions as position targets through PD — entirely in-loop,
+like VelocityPolicy (not via /g1_sim/joint_position_commands).
+
+286-dim observation layout (mjlab critic terms == PMT training layout;
+source: mjlab 1.6.1 tasks/tracking/tracking_env_cfg.py + mdp/observations.py,
+PMT scripts/mjlab_eval_pmt_ckpt.py layout comment):
+
+    [0:58]    command        = ref joint_pos(29) ++ joint_vel(29), BFS order
+    [58:61]   anchor_pos     = motion anchor pos in robot-anchor frame
+    [61:67]   anchor_ori     = motion anchor ori relative to robot anchor, 6D
+                               (first two columns of R, row-major 3x2 flatten)
+    [67:109]  body_pos       = ROBOT's 14 tracked bodies in robot-anchor frame
+    [109:193] body_ori       = same, 6D (14 x 6)
+    [193:196] base_lin_vel   = root linear velocity, base (local) frame
+    [196:199] base_ang_vel   = root angular velocity, base (local) frame
+    [199:228] joint_pos      = robot joint_pos - default (KNEES_BENT), BFS
+    [228:257] joint_vel      = robot joint_vel, BFS
+    [257:286] actions        = previous policy action, BFS
+
+The eval script permutes joint-indexed slices from mjlab's joint order into
+BFS before the actor; this adapter builds every slice directly in BFS order
+(mapped by joint NAME), so no permutation exists here and the ONNX graph is
+the raw trained actor with the normalizer baked in.
+
+Actuator port (design decision: locomotion.py pattern)
+------------------------------------------------------
+mjlab's G1 position actuators are recreated on the Menagerie model by name:
+gainprm[0]=kp, biasprm[1]=-kp, biasprm[2]=-kd (AFFINE), ctrllimited off
+(setpoints may leave the joint range), forcerange = +/- effort_limit, and
+jnt_armature = reflected rotor inertia — all computed from mjlab 1.6.1
+asset_zoo/robots/unitree_g1/g1_constants.py constants (formulas inlined
+below with source references).
+
+CAVEATS (engine / actuator drift — recorded per phase doc D2):
+  * Menagerie scene.xml and mjlab's g1.xml are different models (inertias,
+    transmissions, geometry, contact). Porting mjlab's actuator constants
+    improves fidelity but cannot equalise the dynamics.
+  * PMT was trained in Isaac Lab and evaluated in mjlab; this engine is a
+    third one. Expect drift — acceptance is qualitative tracking without
+    falling (phase doc D2), not metric parity with mjlab.
+  * Sim-only warnings stay intact; nothing here reaches hardware.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import os
+
+import mujoco
+import numpy as np
+
+OBS_DIM = 286
+ACT_DIM = 29
+POLICY_PERIOD = 0.02  # 50 Hz — matches locomotion.VelocityPolicy
+TRACKED_BODIES = (
+    "pelvis",
+    "left_hip_roll_link",
+    "left_knee_link",
+    "left_ankle_roll_link",
+    "right_hip_roll_link",
+    "right_knee_link",
+    "right_ankle_roll_link",
+    "torso_link",
+    "left_shoulder_roll_link",
+    "left_elbow_link",
+    "left_wrist_yaw_link",
+    "right_shoulder_roll_link",
+    "right_elbow_link",
+    "right_wrist_yaw_link",
+)  # mjlab unitree_g1_flat_tracking_env_cfg order (anchor torso_link first-class)
+ANCHOR_BODY = "torso_link"
+
+# BFS joint/body order of PMT motion npz files. Verbatim from
+# Mondo-Robotics/PMT @1a92390 scripts/pmt_npz_to_mjlab.py (BFS_JOINTS,
+# BFS_BODIES). The npz joint/body arrays are stored in exactly these orders.
+BFS_JOINTS = (
+    "left_hip_pitch_joint", "right_hip_pitch_joint", "waist_yaw_joint",
+    "left_hip_roll_joint", "right_hip_roll_joint", "waist_roll_joint",
+    "left_hip_yaw_joint", "right_hip_yaw_joint", "waist_pitch_joint",
+    "left_knee_joint", "right_knee_joint",
+    "left_shoulder_pitch_joint", "right_shoulder_pitch_joint",
+    "left_ankle_pitch_joint", "right_ankle_pitch_joint",
+    "left_shoulder_roll_joint", "right_shoulder_roll_joint",
+    "left_ankle_roll_joint", "right_ankle_roll_joint",
+    "left_shoulder_yaw_joint", "right_shoulder_yaw_joint",
+    "left_elbow_joint", "right_elbow_joint",
+    "left_wrist_roll_joint", "right_wrist_roll_joint",
+    "left_wrist_pitch_joint", "right_wrist_pitch_joint",
+    "left_wrist_yaw_joint", "right_wrist_yaw_joint",
+)
+BFS_BODIES = (
+    "pelvis", "left_hip_pitch_link", "right_hip_pitch_link", "waist_yaw_link",
+    "left_hip_roll_link", "right_hip_roll_link", "waist_roll_link",
+    "left_hip_yaw_link", "right_hip_yaw_link", "torso_link",
+    "left_knee_link", "right_knee_link",
+    "left_shoulder_pitch_link", "right_shoulder_pitch_link",
+    "left_ankle_pitch_link", "right_ankle_pitch_link",
+    "left_shoulder_roll_link", "right_shoulder_roll_link",
+    "left_ankle_roll_link", "right_ankle_roll_link",
+    "left_shoulder_yaw_link", "right_shoulder_yaw_link",
+    "left_elbow_link", "right_elbow_link",
+    "left_wrist_roll_link", "right_wrist_roll_link",
+    "left_wrist_pitch_link", "right_wrist_pitch_link",
+    "left_wrist_yaw_link", "right_wrist_yaw_link",
+)
+
+# mjlab KNEES_BENT_KEYFRAME (asset_zoo/robots/unitree_g1/g1_constants.py) —
+# also the default_joint_pos offset the JointPositionAction adds.
+def default_joint_pos_vec() -> np.ndarray:
+    """KNEES_BENT keyframe as a (29,) vector in BFS_JOINTS order."""
+    out = np.zeros(ACT_DIM, dtype=np.float64)
+    for i, j in enumerate(BFS_JOINTS):
+        if j.endswith("_hip_pitch_joint"):
+            out[i] = -0.312
+        elif j.endswith("_knee_joint"):
+            out[i] = 0.669
+        elif j.endswith("_ankle_pitch_joint"):
+            out[i] = -0.363
+        elif j.endswith("_elbow_joint"):
+            out[i] = 0.6
+        elif j == "left_shoulder_roll_joint":
+            out[i] = 0.2
+        elif j == "left_shoulder_pitch_joint":
+            out[i] = 0.2
+        elif j == "right_shoulder_roll_joint":
+            out[i] = -0.2
+        elif j == "right_shoulder_pitch_joint":
+            out[i] = 0.2
+    return out
+
+
+def _reflected_inertia(rotor: tuple[float, float, float],
+                       gears: tuple[float, float, float]) -> float:
+    """mjlab.utils.actuator.reflected_inertia_from_two_stage_planetary."""
+    assert gears[0] == 1.0, gears
+    return (rotor[0] * (gears[1] * gears[2]) ** 2
+            + rotor[1] * gears[2] ** 2
+            + rotor[2])
+
+
+# mjlab g1_constants.py: NATURAL_FREQ = 10 Hz, DAMPING_RATIO = 2.0,
+# STIFFNESS = armature * w^2, DAMPING = 2 * ratio * armature * w.
+_OMEGA = 10.0 * 2.0 * math.pi
+_DAMPING_RATIO = 2.0
+
+_J5020 = _reflected_inertia(
+    (0.139e-4, 0.017e-4, 0.169e-4), (1.0, 1.0 + 46.0 / 18.0, 1.0 + 56.0 / 16.0))
+_J7520_14 = _reflected_inertia(
+    (0.489e-4, 0.098e-4, 0.533e-4), (1.0, 4.5, 1.0 + 48.0 / 22.0))
+_J7520_22 = _reflected_inertia(
+    (0.489e-4, 0.109e-4, 0.738e-4), (1.0, 4.5, 5.0))
+_J4010 = _reflected_inertia((0.068e-4, 0.0, 0.0), (1.0, 5.0, 5.0))
+
+
+def actuator_constants(joint: str) -> tuple[float, float, float, float]:
+    """(kp, kd, effort_limit, armature) for one G1 joint, mjlab semantics.
+
+    Group membership mirrors mjlab's target_names_expr patterns in
+    g1_constants.py; effort limits are the ElectricActuator specs; waist and
+    ankles are 4-bar linkages driven by two 5020 motors (2x everything).
+    """
+    if joint.endswith(("_elbow_joint", "_shoulder_pitch_joint",
+                       "_shoulder_roll_joint", "_shoulder_yaw_joint",
+                       "_wrist_roll_joint")):
+        j, effort = _J5020, 25.0
+    elif joint.endswith(("_hip_pitch_joint", "_hip_yaw_joint")) or \
+            joint == "waist_yaw_joint":
+        j, effort = _J7520_14, 88.0
+    elif joint.endswith(("_hip_roll_joint", "_knee_joint")):
+        j, effort = _J7520_22, 139.0
+    elif joint.endswith(("_wrist_pitch_joint", "_wrist_yaw_joint")):
+        j, effort = _J4010, 5.0
+    elif joint in ("waist_pitch_joint", "waist_roll_joint"):
+        j, effort = 2.0 * _J5020, 50.0
+    elif joint.endswith(("_ankle_pitch_joint", "_ankle_roll_joint")):
+        j, effort = 2.0 * _J5020, 50.0
+    else:
+        raise ValueError(f"no mjlab actuator group for joint {joint!r}")
+    kp = j * _OMEGA ** 2
+    kd = 2.0 * _DAMPING_RATIO * j * _OMEGA
+    return kp, kd, effort, j
+
+
+def action_scale_vec() -> np.ndarray:
+    """mjlab G1_ACTION_SCALE = 0.25 * effort_limit / stiffness, BFS order."""
+    return np.array([
+        0.25 * actuator_constants(j)[2] / actuator_constants(j)[0]
+        for j in BFS_JOINTS
+    ], dtype=np.float64)
+
+
+# ---------------------------------------------------------------------------
+# Pure math helpers (unit-tested without a MuJoCo model)
+# ---------------------------------------------------------------------------
+
+def mat_from_quat(q: np.ndarray) -> np.ndarray:
+    """Rotation matrix from wxyz quaternions (scalar first); (...,4)->(...,3,3)."""
+    q = np.asarray(q, dtype=np.float64)
+    if q.shape[-1] != 4:
+        raise ValueError(f"expected (...,4) quaternion, got {q.shape}")
+    n = np.linalg.norm(q, axis=-1, keepdims=True)
+    if (n < 1e-12).any():
+        raise ValueError("zero-norm quaternion")
+    qn = q / n
+    w, x, y, z = (qn[..., i] for i in range(4))
+    m = np.empty(q.shape[:-1] + (3, 3), dtype=np.float64)
+    m[..., 0, 0] = 1 - 2 * (y * y + z * z)
+    m[..., 0, 1] = 2 * (x * y - w * z)
+    m[..., 0, 2] = 2 * (x * z + w * y)
+    m[..., 1, 0] = 2 * (x * y + w * z)
+    m[..., 1, 1] = 1 - 2 * (x * x + z * z)
+    m[..., 1, 2] = 2 * (y * z - w * x)
+    m[..., 2, 0] = 2 * (x * z - w * y)
+    m[..., 2, 1] = 2 * (y * z + w * x)
+    m[..., 2, 2] = 1 - 2 * (x * x + y * y)
+    return m
+
+
+def quat_inv(q: np.ndarray) -> np.ndarray:
+    w, x, y, z = q
+    return np.array([w, -x, -y, -z], dtype=np.float64)
+
+
+def quat_mul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    aw, ax, ay, az = a
+    bw, bx, by, bz = b
+    return np.array([
+        aw * bw - ax * bx - ay * by - az * bz,
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+    ], dtype=np.float64)
+
+
+def _rel_pos(ref_pos: np.ndarray, anchor_pos: np.ndarray,
+             anchor_mat: np.ndarray) -> np.ndarray:
+    """Points relative to the anchor frame: R_a^T (p - p_a).  (...,3)"""
+    return (ref_pos - anchor_pos) @ anchor_mat
+
+
+def _rel_mat(ref_mat: np.ndarray, anchor_mat: np.ndarray) -> np.ndarray:
+    """Rotations relative to the anchor frame: R_a^T R.  (...,3,3)"""
+    return np.einsum("ji,...jl->...il", anchor_mat, ref_mat)
+
+
+def _six_d(mat: np.ndarray) -> np.ndarray:
+    """6D orientation: first two columns of R, row-major 3x2 flatten.
+
+    Matches torch `matrix_from_quat(...)[..., :2].reshape(n, -1)` used by
+    mjlab's motion_anchor_ori_b / robot_body_ori_b.
+    """
+    return np.asarray(mat)[..., :, :2].reshape(*mat.shape[:-2], 6)
+
+
+def build_obs(
+    *,
+    ref_joint_pos: np.ndarray,       # (29,) BFS, clip current frame
+    ref_joint_vel: np.ndarray,       # (29,) BFS
+    ref_anchor_pos: np.ndarray,      # (3,) world
+    ref_anchor_quat: np.ndarray,     # (4,) wxyz world
+    robot_anchor_pos: np.ndarray,    # (3,) world
+    robot_anchor_quat: np.ndarray,   # (4,) wxyz world
+    robot_body_pos: np.ndarray,      # (14, 3) world
+    robot_body_quat: np.ndarray,     # (14, 4) wxyz world
+    base_lin_vel_b: np.ndarray,      # (3,) base frame
+    base_ang_vel_b: np.ndarray,      # (3,) base frame
+    robot_joint_pos_rel: np.ndarray, # (29,) qpos - default, BFS
+    robot_joint_vel: np.ndarray,     # (29,) BFS
+    prev_action: np.ndarray,         # (29,)
+) -> np.ndarray:
+    """Assemble the 286-dim PMT observation (layout table in the module doc)."""
+    a_mat = mat_from_quat(robot_anchor_quat)
+    ref_a_pos = _rel_pos(ref_anchor_pos, robot_anchor_pos, a_mat)
+    ref_a_mat = _rel_mat(mat_from_quat(ref_anchor_quat), a_mat)
+    rob_b_pos = _rel_pos(robot_body_pos, robot_anchor_pos, a_mat)
+    rob_b_mat = _rel_mat(mat_from_quat(robot_body_quat), a_mat)
+
+    parts = (
+        np.asarray(ref_joint_pos, dtype=np.float64),
+        np.asarray(ref_joint_vel, dtype=np.float64),
+        ref_a_pos,
+        _six_d(ref_a_mat),
+        rob_b_pos.reshape(-1),
+        _six_d(rob_b_mat).reshape(-1),
+        np.asarray(base_lin_vel_b, dtype=np.float64),
+        np.asarray(base_ang_vel_b, dtype=np.float64),
+        np.asarray(robot_joint_pos_rel, dtype=np.float64),
+        np.asarray(robot_joint_vel, dtype=np.float64),
+        np.asarray(prev_action, dtype=np.float64),
+    )
+    obs = np.concatenate(parts)
+    if obs.shape != (OBS_DIM,):
+        raise ValueError(f"obs has shape {obs.shape}, expected ({OBS_DIM},)")
+    if not np.isfinite(obs).all():
+        raise RuntimeError("non-finite observation")
+    return obs
+
+
+def load_clip(path: str) -> dict:
+    """Load and validate a PMT motion npz at the control rate (50 fps)."""
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"motion clip not found: {path}")
+    data = np.load(path)
+    for key in ("fps", "joint_pos", "joint_vel", "body_pos_w", "body_quat_w"):
+        if key not in data:
+            raise ValueError(f"clip {path}: missing key {key!r}")
+    fps = float(np.asarray(data["fps"]).reshape(-1)[0])
+    expected_fps = 1.0 / POLICY_PERIOD
+    if abs(fps - expected_fps) > 1e-6:
+        raise ValueError(
+            f"clip {path}: fps {fps} != control rate {expected_fps} Hz "
+            "(the adapter plays one clip frame per policy step)")
+    jp = np.asarray(data["joint_pos"], dtype=np.float64)
+    jv = np.asarray(data["joint_vel"], dtype=np.float64)
+    bp = np.asarray(data["body_pos_w"], dtype=np.float64)
+    bq = np.asarray(data["body_quat_w"], dtype=np.float64)
+    steps = jp.shape[0] if jp.ndim == 2 else 0
+    if steps < 2:
+        raise ValueError(f"clip {path}: needs >= 2 frames, got {steps}")
+    if jp.shape != (steps, ACT_DIM) or jv.shape != (steps, ACT_DIM):
+        raise ValueError(
+            f"clip {path}: joint arrays must be (T,{ACT_DIM}), got "
+            f"{jp.shape} / {jv.shape}")
+    n_bodies = len(BFS_BODIES)
+    if bp.shape != (steps, n_bodies, 3) or bq.shape != (steps, n_bodies, 4):
+        raise ValueError(
+            f"clip {path}: body arrays must be (T,{n_bodies},3/4), got "
+            f"{bp.shape} / {bq.shape}")
+    if not all(np.isfinite(a).all() for a in (jp, jv, bp, bq)):
+        raise ValueError(f"clip {path}: non-finite values")
+    norms = np.linalg.norm(bq, axis=-1)
+    if not np.allclose(norms, 1.0, atol=1e-3):
+        raise ValueError(f"clip {path}: body quaternions are not unit norm")
+    return {"fps": fps, "joint_pos": jp, "joint_vel": jv,
+            "body_pos_w": bp, "body_quat_w": bq, "steps": steps}
+
+
+def sha256_of(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+class PmtTrackingPolicy:
+    """In-loop PMT whole-body tracker: clip -> obs(286) -> ONNX -> PD targets.
+
+    Mirrors locomotion.VelocityPolicy's integration contract:
+    `period_steps`, `steps_since_update`, `update()` called by
+    G1Simulation.step() every `period_steps` physics steps.
+    """
+
+    def __init__(self, model: mujoco.MjModel, data: mujoco.MjData,
+                 clip_path: str, onnx_path: str,
+                 expected_sha256: str | None = None) -> None:
+        if model.nq != 30 or model.nv != 29 or model.nu != 29:
+            raise ValueError(
+                f"expected the 29-DoF G1 model (nq=30, nv=29, nu=29), got "
+                f"nq={model.nq}, nv={model.nv}, nu={model.nu}")
+        self.model = model
+        self.data = data
+        self.clip = load_clip(clip_path)
+
+        timestep = float(model.opt.timestep)
+        ratio = POLICY_PERIOD / timestep
+        if abs(ratio - round(ratio)) > 1e-9:
+            raise ValueError(
+                f"policy period {POLICY_PERIOD} s is not a multiple of the "
+                f"timestep {timestep} s")
+        self.period_steps = int(round(ratio))
+        self.steps_since_update = 0
+
+        # --- name maps (fail loudly if the model vocabulary differs) -------
+        self._qpos_index = np.zeros(ACT_DIM, dtype=np.int64)
+        self._dof_index = np.zeros(ACT_DIM, dtype=np.int64)
+        self._act_index = np.zeros(ACT_DIM, dtype=np.int64)
+        for i, name in enumerate(BFS_JOINTS):
+            jid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, name)
+            if jid < 0:
+                raise ValueError(f"model is missing joint {name!r}")
+            if model.jnt_type[jid] != mujoco.mjtJoint.mjJNT_HINGE:
+                raise ValueError(f"joint {name!r} is not a hinge")
+            aid = int(model.jnt_actuatoradr[jid])
+            if aid < 0:
+                raise ValueError(f"joint {name!r} has no actuator")
+            self._qpos_index[i] = model.jnt_qposadr[jid]
+            self._dof_index[i] = model.jnt_dofadr[jid]
+            self._act_index[i] = aid
+
+        base = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT,
+                                 "floating_base_joint")
+        if base < 0 or model.jnt_type[base] != mujoco.mjtJoint.mjJNT_FREE:
+            raise ValueError("model must contain the free floating_base_joint")
+        self._base_qpos = int(model.jnt_qposadr[base])
+        self._base_dof = int(model.jnt_dofadr[base])
+
+        self._anchor_id = self._body_id(model, ANCHOR_BODY)
+        self._track_ids = np.array(
+            [self._body_id(model, b) for b in TRACKED_BODIES], dtype=np.int64)
+        # BFS_BODIES.index raises if a tracked body is absent from the npz
+        # vocabulary, so this also validates the clip body list.
+        self._clip_anchor_i = int(BFS_BODIES.index(ANCHOR_BODY))
+        self._clip_track_i = np.array(
+            [BFS_BODIES.index(b) for b in TRACKED_BODIES], dtype=np.int64)
+
+        # --- port mjlab actuator constants onto the Menagerie model -------
+        self._default = default_joint_pos_vec()
+        self._scale = action_scale_vec()
+        for i, name in enumerate(BFS_JOINTS):
+            kp, kd, effort, armature = actuator_constants(name)
+            aid = int(self._act_index[i])
+            dof = int(self._dof_index[i])
+            model.actuator_gaintype[aid] = mujoco.mjtGain.mjGAIN_FIXED
+            model.actuator_biastype[aid] = mujoco.mjtBias.mjBIAS_AFFINE
+            model.actuator_gainprm[aid, 0] = kp
+            model.actuator_biasprm[aid, 0] = 0.0
+            model.actuator_biasprm[aid, 1] = -kp
+            model.actuator_biasprm[aid, 2] = -kd
+            model.actuator_ctrllimited[aid] = 0  # setpoints may leave range
+            model.actuator_forcelimited[aid] = 1
+            model.actuator_forcerange[aid, 0] = -effort
+            model.actuator_forcerange[aid, 1] = effort
+            model.jnt_armature[dof] = armature
+
+        # --- ONNX actor (normalizer baked in by export_pmt_onnx.py) -------
+        if not os.path.isfile(onnx_path):
+            raise FileNotFoundError(f"policy ONNX not found: {onnx_path}")
+        self.onnx_sha256 = sha256_of(onnx_path)
+        if expected_sha256 and self.onnx_sha256 != expected_sha256:
+            raise ValueError(
+                f"ONNX sha256 mismatch for {onnx_path}: got "
+                f"{self.onnx_sha256}, expected {expected_sha256}")
+        import onnxruntime as ort
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = 1
+        opts.inter_op_num_threads = 1
+        self._session = ort.InferenceSession(
+            onnx_path, sess_options=opts, providers=["CPUExecutionProvider"])
+        inputs = self._session.get_inputs()
+        outputs = self._session.get_outputs()
+        if len(inputs) != 1 or len(outputs) != 1:
+            raise ValueError("policy ONNX must have one input and one output")
+        if inputs[0].name != "obs" or list(inputs[0].shape) != [1, OBS_DIM]:
+            raise ValueError(
+                f"policy ONNX input must be 'obs' [1,{OBS_DIM}], got "
+                f"{inputs[0].name} {inputs[0].shape}")
+        if outputs[0].name != "action" or list(outputs[0].shape) != [1, ACT_DIM]:
+            raise ValueError(
+                f"policy ONNX output must be 'action' [1,{ACT_DIM}], got "
+                f"{outputs[0].name} {outputs[0].shape}")
+        self._input_name = inputs[0].name
+
+        self._frame = 0
+        self._last_frame = 0
+        self._prev_action = np.zeros(ACT_DIM, dtype=np.float64)
+
+        # --- reset pose: clip t=0 (design decision; see phase doc D2) -----
+        self._apply_clip_pose(0)
+        for i, aid in enumerate(self._act_index):
+            self.data.ctrl[int(aid)] = self._default[i]
+        mujoco.mj_forward(model, self.data)
+
+    @staticmethod
+    def _body_id(model: mujoco.MjModel, name: str) -> int:
+        bid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name)
+        if bid < 0:
+            raise ValueError(f"model is missing body {name!r}")
+        return bid
+
+    def _apply_clip_pose(self, frame: int) -> None:
+        """Set qpos to the clip frame (root from pelvis, joints by name)."""
+        qpos = self.data.qpos
+        qvel = self.data.qvel
+        pelvis = BFS_BODIES.index("pelvis")
+        qpos[self._base_qpos:self._base_qpos + 3] = \
+            self.clip["body_pos_w"][frame, pelvis]
+        qpos[self._base_qpos + 3:self._base_qpos + 7] = \
+            self.clip["body_quat_w"][frame, pelvis]
+        for i in range(ACT_DIM):
+            qpos[int(self._qpos_index[i])] = self.clip["joint_pos"][frame, i]
+        qvel[:] = 0.0
+        # Free-joint velocity layout: [0:3] angular, [3:6] linear, local frame.
+        # The clip starts from (near) rest, so base velocity starts at zero;
+        # joint velocities take the clip frame's values.
+        for i in range(ACT_DIM):
+            qvel[int(self._dof_index[i])] = self.clip["joint_vel"][frame, i]
+
+    # -- state extraction ---------------------------------------------------
+
+    def _robot_state(self) -> dict:
+        data, model = self.data, self.model
+        qpos_j = data.qpos[self._qpos_index]
+        qvel_j = data.qvel[self._dof_index]
+        # MuJoCo free joint qvel: [0:3] angular, [3:6] linear — both in the
+        # body-local frame == mjlab root_link_{lin,ang}_vel_b (decision 5).
+        base = self._base_dof
+        return {
+            "robot_joint_pos_rel": qpos_j - self._default,
+            "robot_joint_vel": qvel_j,
+            "base_ang_vel_b": data.qvel[base:base + 3],
+            "base_lin_vel_b": data.qvel[base + 3:base + 6],
+            "robot_anchor_pos": data.xbody[self._anchor_id][:3],
+            "robot_anchor_quat": data.xbody[self._anchor_id][3:7],
+            "robot_body_pos": data.xbody[self._track_ids][:, :3],
+            "robot_body_quat": data.xbody[self._track_ids][:, 3:7],
+        }
+
+    # -- main entry points --------------------------------------------------
+
+    def update(self) -> None:
+        """One policy step: obs from the current frame, action applied."""
+        if not np.isfinite(self.data.qpos).all() or \
+                not np.isfinite(self.data.qvel).all():
+            raise RuntimeError("non-finite qpos/qvel; aborting PMT update")
+        frame = self._frame
+        anchor_i = self._clip_anchor_i
+        robot = self._robot_state()
+        obs = build_obs(
+            ref_joint_pos=self.clip["joint_pos"][frame],
+            ref_joint_vel=self.clip["joint_vel"][frame],
+            ref_anchor_pos=self.clip["body_pos_w"][frame, anchor_i],
+            ref_anchor_quat=self.clip["body_quat_w"][frame, anchor_i],
+            prev_action=self._prev_action,
+            **robot,
+        )
+        action = self._session.run(
+            [self._session.get_outputs()[0].name],
+            {self._input_name: obs.astype(np.float32).reshape(1, OBS_DIM)},
+        )[0].reshape(-1)
+        if action.shape != (ACT_DIM,) or not np.isfinite(action).all():
+            raise RuntimeError(f"bad policy action: shape {action.shape}")
+        target = self._default + self._scale * action
+        for i, aid in enumerate(self._act_index):
+            self.data.ctrl[int(aid)] = target[i]
+        self._prev_action = action
+        self._last_frame = frame
+        self._frame = (frame + 1) % self.clip["steps"]
+
+    def tracking_errors(self) -> dict:
+        """Sanity metrics vs the last-update reference frame.
+
+        Same definitions as PMT scripts/mjlab_eval_pmt_ckpt.py:
+        joint L2 (rad), anchor L2 (m), and root-relative body L2 (m).
+        """
+        f = self._last_frame
+        robot = self._robot_state()
+        ref_jp = self.clip["joint_pos"][f]
+        q_abs = robot["robot_joint_pos_rel"] + self._default
+        joint_err = float(np.linalg.norm(q_abs - ref_jp))
+        ref_a = self.clip["body_pos_w"][f, self._clip_anchor_i]
+        anchor_err = float(np.linalg.norm(
+            robot["robot_anchor_pos"] - ref_a))
+        # Reference body cloud re-anchored to the robot root (eval's
+        # body_pos_relative_w): robot xy, reference z, robot heading.
+        ref_b = self.clip["body_pos_w"][f, self._clip_track_i]
+        delta_pos = robot["robot_anchor_pos"].copy()
+        delta_pos[2] = ref_a[2]
+        delta_ori = quat_mul(robot["robot_anchor_quat"],
+                             quat_inv(self.clip["body_quat_w"][f,
+                                                               self._clip_anchor_i]))
+        body_rel = (ref_b - ref_a) @ mat_from_quat(delta_ori).T + delta_pos
+        body_err = float(np.mean(np.linalg.norm(
+            body_rel - robot["robot_body_pos"], axis=-1)))
+        return {"joint": joint_err, "anchor": anchor_err, "body": body_err,
+                "frame": f}
