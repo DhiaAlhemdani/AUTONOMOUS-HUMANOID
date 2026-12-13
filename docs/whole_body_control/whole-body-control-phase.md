@@ -8,7 +8,9 @@
 
 **Status: approved 2026-12-13 (owner: *"iapprove"*); D1 CLOSED (env
 verified, baseline ❌ recorded, velocity-obs hypothesis rejected by
-Probe A); D2 design notes recorded, implementation next.** Written 2026-12-13 on
+Probe A); D2 design notes recorded — including the owner's policy-role
+direction (PMT = main controlling policy, holosoma = temporary) —
+implementation next.** Written 2026-12-13 on
 `arena/3ce73da6-autonomous-humanoid` (branched from merged `main` at
 `8152dbc`). Execution follows the milestones below deliverable-by-deliverable;
 PR creation, granularity and merging remain the owner's
@@ -399,6 +401,9 @@ Decisions:
    checkpoint+clip (still not paper numbers; still caveated).
 5. **Velocity obs: root-frame convention** (probe showed insensitivity;
    follow PMT's documented training convention anyway).
+6. **Role (owner direction, 2026-12-13):** PMT = main controlling policy;
+   holosoma = temporary localization-phase walker, fallback until the
+   handover, retirement later and explicit.
 
 **286-dim observation spec** (extracted from `mjlab_eval_pmt_ckpt.py`'s
 layout comment + `pmt_tasks/mdp/observations.py` + `commands.py`; joint
@@ -427,3 +432,25 @@ Tracked bodies (14, from `TRACKED_BODY_NAMES`): `pelvis`,
 Menagerie MJCF at implementation time (URDF-derived names should match;
 verify, don't assume); clip start initialization (policy begins at clip
 t=0 with zero previous-action); clip stem trivia above.
+
+### 2026-12-13 — Owner direction: policy roles
+
+Verbatim: *"The main controlling policy is Perceptive-BFM, while holosoma
+was a temporary solution through the localization phase until we move on
+to the whole-body control phase."*
+
+Recorded consequences:
+
+1. **Perceptive-BFM (PMT) is the project's main controlling policy**
+   going forward — the WBC phase's adapter is the new control path, not a
+   side experiment.
+2. **`holosoma_policy` is a temporary localization-phase walker.** It
+   stays functional until the PMT adapter proves itself (D2 tracks; D3's
+   first measurement recorded) because nothing else walks the sim today
+   — disabling it before then would break the Mars/GLIM runbooks and the
+   `native_ray` smoke test (which asserts it).
+3. **Handover:** at D2-acceptance + D3-recorded, PMT becomes the default
+   controlling policy of the sim (`G1_LOCOMOTION_POLICY`-style switch or
+   an adapter launch flag — exact wiring at implementation). Holosoma
+   then remains fallback-only until the owner retires it; **removal is an
+   explicit PR, owner's say**, not an assumption of this phase.
