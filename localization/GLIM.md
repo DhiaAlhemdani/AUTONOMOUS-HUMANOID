@@ -756,6 +756,40 @@ residual, the jump thresholds with every correction count, and the split
 basis with every before/after pair. Single run, observer-side timestamps,
 scene- and host-specific — re-measure before reusing.
 
+#### First recorded measurement (2026-12-12)
+
+Deliberate out-and-back on the laptop (`:glim-gpu`,
+`--seconds 120 --ate --rpe --loop`), capture truncated by shutdown order at
+~76 s of wall time (7,643 truth messages; 602 estimates of which 496 matched
+over 49.5 s and 106 arrived after truth stopped; all frame counters 0;
+8.3 m maximum displacement):
+
+| closure | loop length | revisit gap | residual (m) | residual (deg) |
+|---|---|---|---|---|
+| start → end of capture | 22.63 m | 0.499 m | 0.028 | 0.283 |
+| index 82 → 369 | 18.24 m | 0.449 m | 0.092 | 0.689 |
+| index 97 → 354 | 16.02 m | 0.477 m | 0.147 | 0.606 |
+| index 112 → 346 | 14.60 m | 0.484 m | 0.138 | 0.665 |
+
+Residual statistics over the four closures: translation median 0.115 m,
+RMSE 0.112 m, max 0.147 m; rotation median 0.636°, RMSE 0.584°, max 0.689°.
+Reading it:
+
+* **No correction epoch was observable**: zero steps crossed the 0.05 m /
+  3° thresholds, so the before/after split fell back to
+  `first_revisit_end` — which lands on the capture's final pose and leaves
+  the *after* segment with one sample. The ATE/RPE before-vs-after
+  comparison is therefore **not informative in this run**; it needs a
+  capture where GLIM visibly re-optimizes after an early return.
+* The revisits themselves are **approximate**: every gap sits just under the
+  0.5 m detection radius (0.45–0.50 m), and truth-side detection plus the
+  stated residual definition keep that imperfection inside the measurement
+  rather than hiding it. n = 4, one run.
+* Same capture, trajectory context: ATE global RMSE 0.098 m vs odom
+  0.039 m — the optimized stream is *worse* than raw odometry in this run
+  (the opposite of the first run's tail improvement), an open question with
+  a single sample; RPE medians 1.9 cm at 1 m and 13.2 cm at 10 m.
+
 ## Diagnosing an empty global map
 
 The raw live cloud and `/glim_ros/aligned_points` are not the global map. The

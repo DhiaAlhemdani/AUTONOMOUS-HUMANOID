@@ -275,12 +275,12 @@ commands) are documented in [localization/GLIM.md](../../localization/GLIM.md)
 
 ## Epilogue — Limitations
 
-- Absolute numbers are claimed for **map geometry accuracy** and
-  **trajectory error** (both first measured 2026-12-12; gauges, bins, deltas
-  and caveats recorded in `localization/GLIM.md` under *Map accuracy against
-  the shipped terrain mesh* and *Trajectory error (ATE and RPE)*). The pose
+- Absolute numbers are claimed for **map geometry accuracy**, **trajectory
+  error** and **loop-closure error** (all first measured 2026-12-12; gauges,
+  bins, deltas, revisit parameters and caveats recorded in
+  `localization/GLIM.md` under the three measurement sections). The pose
   diagnostic additionally measures *capture-relative* drift with an
-  independent first-pose alignment. Loop-closure numbers remain unclaimed.
+  independent first-pose alignment.
 - Figures 5 and 8 are **schematics** generated from the documented
   behaviour; Figures 1, 2, 6 and 7 are **recorded footage** from laptop
   runs; the remaining figures plot **recorded numbers** committed to this
