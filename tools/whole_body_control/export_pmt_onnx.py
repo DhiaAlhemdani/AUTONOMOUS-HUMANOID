@@ -158,7 +158,13 @@ def parity_check(wrapper: ExportWrapper, onnx_path: str,
     with torch.no_grad():
         ref = wrapper(torch.from_numpy(x)).numpy()
     sess = ort.InferenceSession(onnx_path, providers=["CPUExecutionProvider"])
-    out = sess.run(["action"], {"obs": x})[0]
+    # The graph keeps a static batch of 1 — the adapter's [1,286]
+    # contract — so feed the parity samples one at a time.
+    out = np.concatenate(
+        [sess.run(["action"], {"obs": x[i:i + 1]})[0]
+         for i in range(samples)],
+        axis=0,
+    )
     diff = float(np.max(np.abs(ref - out)))
     print(f"[parity] torch vs onnxruntime max|diff| = {diff:.3e} "
           f"over {samples} samples")
