@@ -102,9 +102,9 @@ def main() -> int:
             sim.step(chunk)
             t += chunk * float(sim.model.opt.timestep)
             qpos = sim.data.qpos
-            z = float(qpos[2])
+            z = float(qpos[base + 2])
             tilt = math.acos(max(-1.0, min(1.0,
-                           float(mat_from_quat(qpos[3:7])[2, 2]))))
+                           float(mat_from_quat(qpos[base + 3:base + 7])[2, 2]))))
             if z < FALL_Z or tilt > FALL_TILT:
                 fall_time = t
                 break
