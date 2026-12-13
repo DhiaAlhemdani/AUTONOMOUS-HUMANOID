@@ -306,7 +306,9 @@ warp-lang 1.20.1.
   (ActorCritic MLP, 20k iters, train reward 40.9)
 - Clip: first `*_raw.npz` shipped under
   `assets/motions/terrain_mocaphouse/walk_dance1sub2start/raw`
-  (walk_dance family; exact stem = the run's `clip:` echo)
+  (walk_dance family; stem resolved 2026-12-13 — D2's step 2 reran the
+  same `find … | head -1` and got
+  `walk_with_dance1_subject2_arms_f30_round_0019_dx+7.900_dy+19.630_dyaw-0.3163_raw.npz`)
 - Eval: `mjlab_eval_pmt_ckpt.py --steps 200 --num-envs 16` (mjlab backend)
 
 | metric | mean | final | script threshold | verdict |
@@ -375,9 +377,10 @@ with engine/clip/rate + cross-engine caveat ✓, one diagnostic probe
 falsified the cheapest hypothesis ✓. Baseline stands as: **mjlab zero-shot
 of `multimotionv2_flat.pt` on a shipped walk_dance raw clip tracks bodies
 at ~5 cm but joints at ~0.77 rad — g1_sim expectations for D2/D3 are set
-from this baseline, not from the paper.** Outstanding trivia: exact clip
-stem (the first run's `clip:` echo) — to be filled when next at the
-terminal.
+from this baseline, not from the paper.** Clip-stem trivia: **resolved**
+2026-12-13 — D2's rerun of the runbook's `find … | head -1` yields
+`walk_with_dance1_subject2_arms_f30_round_0019_dx+7.900_dy+19.630_dyaw-0.3163_raw.npz`
+(same command, same tree → same file as D1).
 
 ### D2 design notes (recorded 2026-12-13, before implementation)
 
@@ -537,6 +540,12 @@ python tools/whole_body_control/export_pmt_onnx.py \
   --checkpoint ~/PMT/checkpoints/pretrained/multimotionv2_flat.pt \
   --out ~/g1_pmt/pmt_flat_policy.onnx 2>&1 | tee ~/g1_pmt/export.log
 grep sha256 ~/g1_pmt/export.log
+
+# 1b) start the sim container in ITS OWN terminal and leave it attached
+#     (run-glim-mars.sh is --rm -it foreground by design); run steps 2-5
+#     in a SECOND terminal:
+#       cd ~/AUTONOMOUS-HUMANOID
+#       ./docker/run-glim-mars.sh --image autonomous-humanoid:glim-gpu
 
 # 2) the SAME raw walk_dance clip D1 used (BFS order, 50 fps — not the
 #    mjlab-remapped derivative)
