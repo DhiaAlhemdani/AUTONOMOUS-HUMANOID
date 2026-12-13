@@ -782,3 +782,45 @@ here reaching the fall. Survival 4.15 s ~ mjlab's 4.0 s (D1). Decisive
 next test: mjlab eval on THIS clip (E5) - mjlab also falls ~4 s ->
 deficit is upstream zero-shot (all public clips at ceiling -> D3);
 mjlab survives 30 s -> our plant still has a gap -> iterate.
+
+### PMT repo inventory: checkpoints & motion clips (2026-12-13, owner hypothesis verified)
+
+Owner hypothesis: performance suffers because we use a simpler checkpoint
+and the wrong clips. Full repo/HF-bundle enumeration confirms BOTH counts.
+
+**Training distribution (configs/paths.yaml + task yamls):** every flat
+MultiMotionV2 task (`obs: proprio`, `network: mlp`) trains on
+`MULTIMOTION_FLAT_MOTION` = local `${MOTION_ROOT}/lafan_walk` / cluster
+`${SONIC_ROOT}/lafan1/robot_lafan1` (**40 paired SONIC LaFAN1 robot clips**).
+Neither path ships in the repo or the HF bundle - the training clips are
+cluster/local data. We have been testing on arm-dance terrain clips
+(99 `walk_dance*` in `assets/motions/`) that the flat family never trains on.
+
+**Checkpoint table (checkpoints/pretrained/README.md, reward = max
+Train/mean_reward):**
+
+| ckpt | network | reward | drop-in for our 286 adapter? |
+|---|---|---|---|
+| multimotionv2_flat (OURS) | ActorCritic MLP | 40.9 | yes |
+| multimotionv2_streaming_flat | ActorCritic MLP | 39.5 | yes |
+| **multimotionv2_adaptive_flat** | ActorCritic MLP | **46.4** | **yes (obs: proprio, mlp)** |
+| **multimotionv2_uniform_flat** | ActorCritic MLP | **46.4** | **yes (obs: proprio, mlp)** |
+| bpo_multimotionv2_flat | ActorCritic MLP | 33.7 | yes |
+| add_multimotion_flat | ActorCritic+disc | 18.0 | yes |
+| fpo_plus_singleclip_flat | DiffusionActorCritic | 39.9 | no (different network) |
+| rgmt_flat | TransformerActorCritic | 33.5 | no (history obs) |
+| sonic_onnx/ | SONIC 2-file ONNX | - | no (own contract) |
+| walkdance_bigmap_teacher / ppoft_vision / distill / perceptive_token / pcrbt | vision/terrain | 62-87 | no - elevation grid = **D4 scope** |
+
+**Motion inventory (repo == HF bundle `assets/`+`checkpoints/`+`TCRS/`):**
+99x `walk_with_dance1_subject2_arms_f30_*` (arm-dance, OOD) +
+`TCRS/assets/motions/walk1_subject1.npz` (261 s, all 7 schema keys, BFS
+30-body - closest public clip to the LaFAN walk distribution). LaFAN1 raw
+is an external public dataset, but PMT's retargeting pipeline
+(`motion_adapter`) is not in the repo; `robot_lafan1` is not mirrored.
+
+**Actions:** (1) E5 mjlab-vs-ours on walk1 (pending); (2) export
+`multimotionv2_uniform_flat` (46.4) with the existing exporter and re-run
+the walk1 acceptance (same contract, no adapter change); (3) owner asks
+PMT authors / cluster NAS for `robot_lafan1` (40 clips) - the actual
+training set - for the definitive in-distribution D2.
