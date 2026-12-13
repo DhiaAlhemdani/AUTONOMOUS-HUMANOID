@@ -385,6 +385,16 @@ class PmtTrackingPolicy:
         self.steps_since_update = 0
 
         # --- name maps (fail loudly if the model vocabulary differs) -------
+        # MjModel has no joint->actuator table; scan the transmissions the
+        # same way G1Simulation builds its actuator_indices.
+        joint_actuator: dict[int, int] = {}
+        for act in range(model.nu):
+            if model.actuator_trntype[act] != mujoco.mjtTrn.mjTRN_JOINT:
+                raise ValueError("expected joint actuator transmissions only")
+            jid_t = int(model.actuator_trnid[act, 0])
+            if jid_t in joint_actuator:
+                raise ValueError("multiple actuators target the same joint")
+            joint_actuator[jid_t] = act
         self._qpos_index = np.zeros(ACT_DIM, dtype=np.int64)
         self._dof_index = np.zeros(ACT_DIM, dtype=np.int64)
         self._act_index = np.zeros(ACT_DIM, dtype=np.int64)
@@ -394,7 +404,7 @@ class PmtTrackingPolicy:
                 raise ValueError(f"model is missing joint {name!r}")
             if model.jnt_type[jid] != mujoco.mjtJoint.mjJNT_HINGE:
                 raise ValueError(f"joint {name!r} is not a hinge")
-            aid = int(model.jnt_actuatoradr[jid])
+            aid = joint_actuator.get(jid, -1)
             if aid < 0:
                 raise ValueError(f"joint {name!r} has no actuator")
             self._qpos_index[i] = model.jnt_qposadr[jid]
@@ -426,6 +436,7 @@ class PmtTrackingPolicy:
             dof = int(self._dof_index[i])
             model.actuator_gaintype[aid] = mujoco.mjtGain.mjGAIN_FIXED
             model.actuator_biastype[aid] = mujoco.mjtBias.mjBIAS_AFFINE
+            model.actuator_dyntype[aid] = mujoco.mjtDyn.mjDYN_NONE
             model.actuator_gainprm[aid, 0] = kp
             model.actuator_biasprm[aid, 0] = 0.0
             model.actuator_biasprm[aid, 1] = -kp
