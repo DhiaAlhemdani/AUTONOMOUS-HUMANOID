@@ -4,7 +4,8 @@
 phase plan for Layer 3: adopting Perceptive BFM (Mondo-Robotics/PMT) in the
 simulated G1 stack, deliverable-by-deliverable (environment rollout →
 g1_sim adapter → measurement tool → perceptive input), with the binding
-measurement methodology and open questions. Draft awaiting owner approval.
+measurement methodology and open questions. Approved 2026-12-13; D1
+environment rollout issued.
 
 [Localization phase](localization/localization-phase.md) — documentary record
 of the GLIM SLAM phase: zero-latency GT display, spawn-anchor invariant,

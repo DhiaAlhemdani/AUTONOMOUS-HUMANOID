@@ -6,10 +6,11 @@
 > foundation policy, brought up deliverable-by-deliverable, measured before
 > it is believed.*
 
-**Status: draft — awaiting owner approval.** Written 2026-12-13 on
+**Status: approved 2026-12-13 (owner: *"iapprove"*); D1 issued, results
+pending.** Written 2026-12-13 on
 `arena/3ce73da6-autonomous-humanoid` (branched from merged `main` at
-`8152dbc`). Execution of every milestone below starts only after the owner
-approves this plan; PR creation, granularity and merging remain the owner's
+`8152dbc`). Execution follows the milestones below deliverable-by-deliverable;
+PR creation, granularity and merging remain the owner's
 say, exactly as in the localization phase.
 
 > **Scope.** Simulation only — our MuJoCo G1 stack, PMT's research codebase,
@@ -225,5 +226,65 @@ Carried over from the localization phase, adapted to tracking:
 
 ## Record
 
-*Execution log — appended as milestones land (nothing here exists yet
-beyond this plan).*
+### 2026-12-13 — Plan approved; D1 issued
+
+Owner: *"iapprove"* — this plan is binding; execution starts with D1.
+
+**D1 — Environment + pretrained rollout (runbook, laptop).**
+The build sandbox has no GPU, no Git-LFS egress, and no Google Storage
+route, so the rollout runs on the laptop (as the plan anticipated); the
+sandbox validated every command below against the cloned repo first
+(eval-script flags, clip paths, venv split, and which downloads the mjlab
+path does *not* need — `download_robot_assets.py` is Isaac-only).
+
+```bash
+# 0) one-time: HuggingFace CLI (assets mirror host)
+python3 -m pip install -U "huggingface_hub[cli]"
+
+# 1) clone PMT — separate from the project repo, no mixing
+git clone https://github.com/Mondo-Robotics/PMT.git ~/PMT
+cd ~/PMT
+
+# 2) checkpoints + demo clips (Git-LFS content lives on the HF mirror),
+#    checksum-verify, then copy into the checkout
+hf download aCodeDog/PMT-assets --repo-type dataset --local-dir /tmp/PMT-assets
+(cd /tmp/PMT-assets && shasum -a 256 -c SHA256SUMS.txt)
+rsync -a /tmp/PMT-assets/assets /tmp/PMT-assets/checkpoints /tmp/PMT-assets/TCRS ~/PMT/
+# guard against silent LFS pointers (each file must be far larger than ~133 bytes):
+ls -la ~/PMT/checkpoints/pretrained/multimotionv2_flat.pt   # expect ~7.5 MB
+find ~/PMT/assets/motions -name "*_raw.npz" | head -3      # expect real sizes
+
+# 3) mjlab gets its OWN venv; PMT installs editable into it
+python3 -m venv ~/mjlab-venv
+source ~/mjlab-venv/bin/activate
+python -m pip install -U pip
+python -m pip install mjlab
+python -m pip install -e ~/PMT        # provides motion_tracking_rl; run scripts from ~/PMT
+
+# 4) pick a shipped flat-retargeted demo clip and remap it to mjlab order
+cd ~/PMT
+CLIP=$(find assets/motions/terrain_mocaphouse/walk_dance1sub2start/raw -name "*_raw.npz" | head -1)
+echo "clip: $CLIP"
+python scripts/pmt_npz_to_mjlab.py "$CLIP" /tmp/eval_clip_mjlab.npz
+
+# 5) evaluate the pretrained flat checkpoint (mjlab backend)
+python scripts/mjlab_eval_pmt_ckpt.py \
+  --ckpt checkpoints/pretrained/multimotionv2_flat.pt \
+  --motion /tmp/eval_clip_mjlab.npz --steps 200 --num-envs 16
+
+# 6) versions for the record
+python -m pip show mjlab torch warp-lang | grep -E "^(Name|Version)"
+nvidia-smi --query-gpu=name,driver_version --format=csv,noheader
+```
+
+**Acceptance (D1):**
+
+1. Checkpoint rolls out — finite joint/anchor/body tracking errors printed
+   (expected shape: `[track] joint_pos err mean=… rad final=…`).
+2. Versions recorded below (mjlab, torch, warp-lang, GPU, driver).
+3. First numbers captured with engine, task, clip, and rate stated, plus
+   the standing caveat: *cross-engine zero-shot is partial by PMT's own
+   documentation* — these numbers are **mjlab-vs-clip**, not paper numbers
+   and not g1_sim numbers.
+
+**D1 results: _pending — awaiting the laptop run output.**
