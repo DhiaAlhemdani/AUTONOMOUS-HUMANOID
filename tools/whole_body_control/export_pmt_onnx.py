@@ -74,11 +74,17 @@ class ExportWrapper(nn.Module):
 
 
 def load_wrapper(checkpoint: str) -> ExportWrapper:
-    sd = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    ck = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    # PMT checkpoints are wrapped exactly as scripts/mjlab_eval_pmt_ckpt.py
+    # unwraps them: sd = ck["model_state_dict"].
+    if isinstance(ck, dict) and "model_state_dict" in ck:
+        sd = ck["model_state_dict"]
+    else:
+        sd = ck
     if not isinstance(sd, dict) or "actor.0.weight" not in sd:
         raise SystemExit(
             f"{checkpoint}: not a PMT ActorCritic state_dict "
-            "(missing 'actor.0.weight')"
+            "(missing 'actor.0.weight' and 'model_state_dict')"
         )
 
     actor = build_actor()
