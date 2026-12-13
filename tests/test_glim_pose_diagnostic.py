@@ -318,5 +318,297 @@ class PoseDiagnosticTest(unittest.TestCase):
         self.assertIsNone(result['rotation_error_deg'])
 
 
+def line_pairs(n=40, step=1.0, dt_ns=100_000_000,
+               est_offset=(0., 0., 0.), est_scale=1., yaw_per_metre=0.):
+    """Time-ordered matched pairs along a straight truth line on +x."""
+    rows = []
+    for k in range(n):
+        stamp = k * dt_ns
+        tp = (k * step, 0., 0.)
+        tq = (0., 0., 0., 1.)
+        ep = (tp[0] * est_scale + est_offset[0],
+              tp[1] * est_scale + est_offset[1],
+              tp[2] * est_scale + est_offset[2])
+        angle = yaw_per_metre * tp[0]
+        eq = (0., 0., math.sin(angle / 2), math.cos(angle / 2))
+        rows.append((stamp, ep, eq, tp, tq))
+    return rows
+
+
+class TrajectoryMetricsTest(unittest.TestCase):
+    def test_stats_median_and_mean(self):
+        self.assertAlmostEqual(m.stats([1., 2., 3., 4.])['median'], 2.5)
+        self.assertAlmostEqual(m.stats([1., 2., 3., 4.])['mean'], 2.5)
+        self.assertAlmostEqual(m.stats([1., 2., 3.])['median'], 2.)
+        self.assertAlmostEqual(m.stats([2., 4.])['rmse'], math.sqrt(10.))
+        self.assertIsNone(m.stats([]))
+
+    def test_pose_series_stores_pairs_and_ate_block(self):
+        series = m.PoseSeries()
+        gt = [((1., 2., 3.), yaw(.1)), ((2., 3., 3.), yaw(.6))]
+        est = [transformed(p, (3., -2., .5), yaw(1.)) for p in gt]
+        times = [1_000_000_000, 2_000_000_000]
+        for t, pose in zip(times, est):
+            series.add(t, pose)
+        series.match(times, gt)
+        self.assertEqual(len(series.pairs), 2)
+        self.assertEqual(series.pairs[0][0], times[0])
+        block = m.ate_block(series)
+        self.assertEqual(block['matched'], 2)
+        self.assertIn('first-pose', block['gauge'])
+        self.assertIn('median', block['translation_m'])
+
+    def test_rpe_zero_for_identical_trajectories(self):
+        records = m.rpe_pairs(line_pairs(), delta_m=1.0)
+        self.assertEqual(len(records), 39)          # first crossing at i+1
+        for r in records:
+            self.assertAlmostEqual(r['translation_error_m'], 0., places=9)
+            self.assertAlmostEqual(r['rotation_error_deg'], 0., places=9)
+            self.assertAlmostEqual(r['actual_distance_m'], 1.0, places=9)
+        ten = m.rpe_pairs(line_pairs(), delta_m=10.0)
+        self.assertEqual(len(ten), 30)
+        self.assertAlmostEqual(ten[0]['actual_distance_m'], 10.0, places=9)
+        onesec = m.rpe_pairs(line_pairs(), delta_s=1.0)
+        self.assertEqual(len(onesec), 30)
+        self.assertAlmostEqual(onesec[0]['actual_time_s'], 1.0, places=9)
+        self.assertAlmostEqual(onesec[0]['actual_distance_m'], 10.0, places=9)
+
+    def test_rpe_is_gauge_free(self):
+        base = m.rpe_report(line_pairs())
+        gauge_p, gauge_q = (2.5, -1., .3), (0., 0., math.sin(.4), math.cos(.4))
+        shifted = [(stamp,
+                    tuple(a + b for a, b in zip(m.rotate(gauge_q, ep), gauge_p)),
+                    m.qmul(gauge_q, eq), tp, tq)
+                   for (stamp, ep, eq, tp, tq) in line_pairs()]
+        moved = m.rpe_report(shifted)
+        for delta in ('1m', '10m', '1s'):
+            self.assertEqual(base['deltas'][delta]['pairs'],
+                             moved['deltas'][delta]['pairs'])
+            self.assertAlmostEqual(
+                base['deltas'][delta]['translation_m']['rmse'],
+                moved['deltas'][delta]['translation_m']['rmse'], places=12)
+            self.assertAlmostEqual(
+                base['deltas'][delta]['rotation_deg']['max'],
+                moved['deltas'][delta]['rotation_deg']['max'], places=12)
+
+    def test_rpe_constant_offset_is_invisible(self):
+        records = m.rpe_pairs(
+            line_pairs(est_offset=(3., -1., .5)), delta_m=1.0)
+        for r in records:
+            self.assertAlmostEqual(r['translation_error_m'], 0., places=9)
+
+    def test_rpe_accumulating_yaw(self):
+        gamma = .01  # rad per metre
+        records = m.rpe_pairs(line_pairs(yaw_per_metre=gamma), delta_m=1.0)
+        for r in records:
+            self.assertAlmostEqual(r['rotation_error_deg'],
+                                   math.degrees(gamma * 1.0), places=9)
+        ten = m.rpe_pairs(line_pairs(n=60, yaw_per_metre=gamma), delta_m=10.0)
+        for r in ten:
+            self.assertAlmostEqual(r['rotation_error_deg'],
+                                   math.degrees(gamma * 10.0), places=9)
+
+    def test_rpe_distance_normalisation(self):
+        # Positions scaled 1.1x: relative motion error is 10% of any distance.
+        records = m.rpe_pairs(line_pairs(est_scale=1.1), delta_m=1.0)
+        block = m.rpe_stats(records)
+        self.assertAlmostEqual(
+            block['translation_pct_of_distance']['median'], 10., places=9)
+        self.assertAlmostEqual(
+            block['rotation_deg_per_m']['max'], 0., places=9)
+        self.assertEqual(block['normalised_pairs'], block['pairs'])
+
+    def test_rpe_report_empty_and_invalid_inputs(self):
+        report = m.rpe_report([])
+        self.assertEqual(report['deltas']['1m'], {'pairs': 0})
+        self.assertIn('note', report)
+        json.dumps(report)
+        with self.assertRaises(ValueError):
+            m.rpe_pairs(line_pairs())
+        with self.assertRaises(ValueError):
+            m.rpe_pairs(line_pairs(), delta_m=1.0, delta_s=1.0)
+        reversed_rows = list(reversed(line_pairs()))
+        with self.assertRaises(ValueError):
+            m.rpe_pairs(reversed_rows, delta_m=1.0)
+
+
+def out_and_back_pairs(drift_per_m=0.0, jump_at=None, jump=(0., 0., 0.)):
+    """Synthetic matched pairs: out x=0..10 and back, yaw 0 throughout."""
+    xs = [i * 0.5 for i in range(21)] + [10. - i * 0.5 for i in range(1, 21)]
+    arc = 0.0
+    rows = []
+    for k, x in enumerate(xs):
+        if k:
+            arc += abs(x - xs[k - 1])
+        truth = (x, 0., 0.)
+        est = (x + drift_per_m * arc, 0., 0.)
+        if jump_at is not None and k >= jump_at:
+            est = tuple(a + b for a, b in zip(est, jump))
+        rows.append((k * 100_000_000, est, (0., 0., 0., 1.),
+                     truth, (0., 0., 0., 1.)))
+    return rows
+
+
+class LoopClosureTest(unittest.TestCase):
+    def test_pair_error_identity_and_offset_invariance(self):
+        a = ((1., 2., 3.), yaw(.4))
+        b = ((4., 0., -1.), yaw(-.9))
+        err_p, err_q = m.pair_error(a, b, a, b)
+        self.assertLess(math.sqrt(sum(x * x for x in err_p)), 1e-9)
+        self.assertLess(m.rotation_angle_deg(err_q), 1e-6)
+        gauge_p, gauge_q = (5., -2., .7), yaw(1.1)
+        ga = transformed(a, gauge_p, gauge_q)
+        gb = transformed(b, gauge_p, gauge_q)
+        err_p, err_q = m.pair_error(ga, gb, a, b)
+        self.assertLess(math.sqrt(sum(x * x for x in err_p)), 1e-9)
+        self.assertLess(m.rotation_angle_deg(err_q), 1e-6)
+
+    def test_revisit_detection_and_zero_residual(self):
+        pairs = out_and_back_pairs()
+        closures = m.detect_revisits(pairs)
+        self.assertGreaterEqual(len(closures), 5)
+        first = closures[0]
+        self.assertAlmostEqual(first['loop_length_m'], 19.5, places=6)
+        self.assertLessEqual(first['revisit_gap_m'], 0.5)
+        self.assertAlmostEqual(first['translation_error_m'], 0., places=9)
+        self.assertAlmostEqual(first['rotation_error_deg'], 0., places=9)
+
+    def test_revisit_residual_reports_accumulated_drift(self):
+        gamma = 0.005  # metres of drift per metre travelled
+        closures = m.detect_revisits(out_and_back_pairs(drift_per_m=gamma))
+        self.assertGreaterEqual(len(closures), 1)
+        # First start at arc 0 closes at arc 19.5: drift = gamma * 19.5.
+        self.assertAlmostEqual(closures[0]['translation_error_m'],
+                               gamma * 19.5, places=9)
+
+    def test_correction_jump_detected_once(self):
+        pairs = out_and_back_pairs(jump_at=25, jump=(0.2, 0., 0.))
+        events = m.detect_corrections(pairs)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]['index'], 25)
+        self.assertAlmostEqual(events[0]['translation_jump_m'], 0.2,
+                               places=9)
+        self.assertEqual(m.detect_corrections(out_and_back_pairs()), [])
+
+    def test_loop_report_segments_and_json(self):
+        class Series:
+            pass
+        pairs = out_and_back_pairs(drift_per_m=0.002, jump_at=30,
+                                   jump=(0.15, 0., 0.))
+        series = Series()
+        series.pairs = pairs
+        # ATE errors: per-pose offset magnitude of the drift model.
+        arc = 0.0
+        series.errors_m, series.errors_deg = [], []
+        for k, row in enumerate(pairs):
+            if k:
+                arc += abs(row[3][0] - pairs[k - 1][3][0])
+            series.errors_m.append(0.002 * arc + (0.15 if k >= 30 else 0.))
+            series.errors_deg.append(0.)
+        report = m.loop_report(series)
+        self.assertGreaterEqual(report['revisits']['count'], 5)
+        self.assertEqual(report['corrections']['count'], 1)
+        self.assertEqual(report['segments']['split_basis'],
+                         'first_correction')
+        self.assertGreater(report['segments']['before']['matched'], 0)
+        self.assertGreater(report['segments']['after']['matched'], 0)
+        self.assertIn('rpe_1m', report['segments']['before'])
+        json.dumps(report)
+        empty = Series()
+        empty.pairs, empty.errors_m, empty.errors_deg = [], [], []
+        self.assertIn('note', m.loop_report(empty))
+        json.dumps(m.loop_report(empty))
+
+
+    def test_est_jump_stationary_offset_and_speed_invariance(self):
+        stationary = [((100 + k) * 100_000_000, ((0., 0., 0.), (0., 0., 0., 1.)))
+                      for k in range(11)]
+        stationary.append((111 * 100_000_000, ((0.10, 0., 0.), (0., 0., 0., 1.))))
+        stationary += [((100 + k) * 100_000_000, ((0.10, 0., 0.), (0., 0., 0., 1.)))
+                       for k in range(12, 22)]
+        events = m.detect_est_jumps(stationary)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]['source'], 'est_stream')
+        self.assertEqual(events[0]['index'], 11)
+        self.assertAlmostEqual(events[0]['translation_jump_m'], 0.10, places=9)
+        # 1.5 m/s constant walk: a raw 0.05 m threshold would fire every
+        # step; the pace-normalised detector must stay silent.
+        fast = [((100 + k) * 100_000_000, ((0.15 * k, 0., 0.), (0., 0., 0., 1.)))
+                for k in range(30)]
+        self.assertEqual(m.detect_est_jumps(fast), [])
+
+    def test_est_jump_ignores_dropped_message_gap(self):
+        rows, t_ns, x = [], 100 * 100_000_000, 0.0
+        for k in range(21):
+            rows.append((t_ns, ((x, 0., 0.), (0., 0., 0., 1.))))
+            dt = 0.5 if k == 9 else 0.1
+            x += 0.4 * dt
+            t_ns += int(dt * 1e9)
+        self.assertEqual(m.detect_est_jumps(rows), [])
+
+    def test_est_jump_rotation_turn_is_calm_a_snap_is_not(self):
+        rows, t_ns = [], 100 * 100_000_000
+        for k in range(21):
+            rows.append((t_ns, ((0., 0., 0.), yaw(math.radians(6.0 * k)))))
+            t_ns += 100_000_000
+        self.assertEqual(m.detect_est_jumps(rows), [])
+        rows, t_ns = [], 100 * 100_000_000
+        for k in range(21):
+            deg = 6.0 * k + (30.0 if k >= 10 else 0.0)
+            rows.append((t_ns, ((0., 0., 0.), yaw(math.radians(deg)))))
+            t_ns += 100_000_000
+        events = m.detect_est_jumps(rows)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]['index'], 10)
+        self.assertAlmostEqual(events[0]['rotation_jump_deg'], 30.0, places=6)
+
+    def test_loop_report_sees_post_truth_tail_epoch(self):
+        class Series:
+            pass
+        pairs = out_and_back_pairs()
+        series = Series()
+        series.pairs = pairs
+        series.errors_m = [0.] * len(pairs)
+        series.errors_deg = [0.] * len(pairs)
+        est = [(row[0], (row[1], row[2])) for row in pairs]
+        last_stamp = est[-1][0]
+        x_end = pairs[-1][1][0]
+        # After truth stops: still, still, still, a 0.10 m correction, still.
+        for off in (1, 2, 3):
+            est.append((last_stamp + off * 100_000_000,
+                        ((x_end, 0., 0.), (0., 0., 0., 1.))))
+        est.append((last_stamp + 4 * 100_000_000,
+                    ((x_end + 0.10, 0., 0.), (0., 0., 0., 1.))))
+        for off in (5, 6):
+            est.append((last_stamp + off * 100_000_000,
+                        ((x_end + 0.10, 0., 0.), (0., 0., 0., 1.))))
+        report = m.loop_report(series, est)
+        self.assertEqual(report['corrections']['count'], 1)
+        event = report['corrections']['events'][0]
+        self.assertEqual(event['source'], 'est_stream')
+        self.assertAlmostEqual(event['translation_jump_m'], 0.10, places=6)
+        self.assertEqual(report['segments']['split_basis'], 'first_correction')
+        self.assertGreater(report['segments']['split_time_s'], 0.)
+
+    def test_loop_report_merges_duplicate_epoch_to_truth_source(self):
+        class Series:
+            pass
+        pairs = out_and_back_pairs(jump_at=25, jump=(0.2, 0., 0.))
+        series = Series()
+        series.pairs = pairs
+        arc = 0.
+        series.errors_m, series.errors_deg = [], []
+        for k, row in enumerate(pairs):
+            if k:
+                arc += abs(row[3][0] - pairs[k - 1][3][0])
+            series.errors_m.append(0.002 * arc + (0.2 if k >= 25 else 0.))
+            series.errors_deg.append(0.)
+        est = [(row[0], (row[1], row[2])) for row in pairs]
+        report = m.loop_report(series, est)
+        self.assertEqual(report['corrections']['count'], 1)
+        self.assertEqual(report['corrections']['events'][0]['source'],
+                         'truth_residual')
+
+
 if __name__ == '__main__':
     unittest.main()

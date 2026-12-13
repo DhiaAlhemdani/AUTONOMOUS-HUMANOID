@@ -642,6 +642,165 @@ Read it under the caveats above:
   magnitude as the previously recorded 4,114-point publish, above). Map
   geometry only — trajectory and loop-closure error remain unmeasured.
 
+### Trajectory error (ATE and RPE)
+
+`tools/glim_diagnostics/compare_poses.py --ate --rpe` measures how far GLIM's
+estimated poses drift from simulated IMU truth — the second measurement
+deliverable (map geometry above; loop closure pending). Two complementary
+numbers, reported together but never merged:
+
+* **ATE (`ate` block)** — absolute trajectory error after **one first-pose
+  gauge**: each estimate stream (`odom`, `global`) is aligned once, at its
+  first time-matched pose, and that transform is held constant for the whole
+  run. Translation RMSE/median/P95/max plus orientation error via quaternion
+  dot, per stream. The gauge is stated inside the output — "absolute" only
+  means anything together with it.
+* **RPE (`rpe` block)** — gauge-free relative pose error on the **global
+  stream only** (`/glim_ros/pose`, the full-history optimized trajectory):
+  pairs *(i, j)* are the first indices crossing 1 m, 10 m or 1 s measured
+  along the truth path; each pair compares relative motions
+  (`T_i⁻¹ ∘ T_j`), so any constant frame transform cancels. Reported as raw
+  metres/degrees plus `% of distance` and `deg per metre` (pairs travelling
+  under 5 cm are excluded from the normalised forms only, with the count
+  stated). RPE is **unaligned, beside the aligned ATE** — that pairing is the
+  point: ATE shows where the trajectory sits, RPE shows how it deforms.
+
+Run it inside the running container (second host terminal, repository root):
+
+```sh
+docker --context default exec -i g1-sim /glim-gpu-entrypoint.sh python3 - \
+  --seconds 90 --ate --rpe < tools/glim_diagnostics/compare_poses.py
+```
+
+The tool only subscribes (a passive observer — simulated truth never feeds
+SLAM), matches timestamps within 20 ms, checks the expected frame names, and
+is bounded in wall-clock time. State the gauge with every ATE number and the
+delta plus normalisation with every RPE number; these are observer-side
+timestamps from a single run, scene- and host-specific — re-measure before
+reusing. The full first-pose diagnostic (without these flags) is documented
+under the live pose comparison earlier in this file.
+
+#### First recorded measurement (2026-12-12)
+
+End-to-end on the laptop (`:glim-gpu`, `--seconds 90 --ate --rpe`): 557
+time-matched poses over 55.6 s of simulation and 15.4 m of travel (8 of 565
+unmatched; every frame counter 0; maximum stamp difference 1 µs — both
+streams share the simulator clock):
+
+| metric | median | RMSE | P95 | max |
+|---|---|---|---|---|
+| ATE translation, global (m) | 0.011 | 0.033 | 0.069 | 0.105 |
+| ATE translation, odom (m) | 0.010 | 0.034 | 0.081 | 0.112 |
+| ATE rotation, global (deg) | 0.116 | 0.254 | 0.521 | 0.798 |
+| RPE 1 m translation (m / % of distance) | 0.015 / 1.42 | 0.020 / 1.95 | 0.041 / 3.93 | 0.069 / 6.77 |
+| RPE 10 m translation (m / % of distance) | 0.041 / 0.404 | 0.057 / 0.570 | 0.107 / 1.064 | 0.157 / 1.566 |
+| RPE 1 m rotation (deg / deg per m) | 0.318 / 0.297 | 0.334 / 0.317 | 0.506 / 0.484 | 0.831 / 0.786 |
+| RPE 10 m rotation (deg / deg per m) | 0.361 / 0.0359 | 0.395 / 0.0393 | 0.645 / 0.0642 | 0.913 / 0.0906 |
+
+Reading it:
+
+* **ATE is anchored at the first matched pose** — early poses are near zero
+  by construction and error grows along the run (`last` ≈ `max`: 10.5 cm at
+  the end of the global stream). Quote the gauge with the number.
+* **Normalised RPE falls as the baseline grows** (1.42 %/m at 1 m →
+  0.40 %/m at 10 m; 0.30 deg/m → 0.036 deg/m): short-range errors are
+  correlated — bounded, locally-smooth drift rather than an uncorrelated
+  walk. This, not a raw ATE-vs-RPE comparison, is the health invariant.
+* The 1 s delta's normalised tails (up to 79 %) come from slow pairs — only
+  293 of 547 clear the 5 cm floor; medians and the raw metre/degree stats
+  are the readouts there.
+* Global optimization improves the tail over raw odom (P95 6.9 vs 8.1 cm);
+  the streams stay close over this short, low-drift run.
+* **Cross-deliverable consistency:** trajectory RMSE is 3.3 cm while the map
+  median distance to the surface is 0.44 m — an order of magnitude apart,
+  measured under *different gauges* (first IMU pose vs torso spawn). That is
+  the shape a dominant, roughly-constant **gauge offset** on the map number
+  would take, not 44 cm of SLAM drift; the flat-wall `plane_profile.py`
+  cross-check is what would confirm it. Single run either way.
+
+### Loop-closure error
+
+`compare_poses.py --loop` adds the third measurement deliverable: what happens
+to the optimized trajectory when the robot **returns to a previously visited
+place**. Three metrics, all from the same passive capture:
+
+* **Closure residuals** (`revisits`) — revisit pairs are detected on the
+  **truth side** (return within 0.5 m after ≥ 5 m of travel, starts spaced
+  1 m of arc; detection is evaluation-only — truth never feeds SLAM). For
+  each pair the residual is the relative-motion error over the loop
+  `(T_truth_rel)⁻¹ ∘ (T_est_rel)` — for an exact return this *is*
+  `T_est_end ∘ T_est_start⁻¹` against identity, in metres and degrees.
+* **Correction epochs** (`corrections`) — moments where the estimate
+  discontinuously re-optimizes, from two merged sources: the
+  **truth-referenced residual** on matched steps (truth is smooth, so a
+  residual past 0.05 m / 3° is a correction landing in the stream), and a
+  **truth-free jump detector over the full estimate stream** — including
+  samples after truth stops — where each step is judged against the median
+  pace of its neighbouring steps (±5), so walking speed, sharp turns and
+  dropped messages never read as jumps; only motion *beyond* that
+  expectation crossing the same 0.05 m / 3° floors counts. Events within
+  0.3 s merge into one epoch (truth residual preferred). Every event lists
+  its source, jump size and time.
+* **Before/after segments** (`segments`) — ATE (same single first-pose gauge)
+  and 1 m RPE split at the first correction (or first revisit end; the basis
+  is stated), showing what the closure actually bought.
+
+**Protocol:** within the capture window, drive a deliberate loop — out at
+least 5 m and back to the same spot (out-and-back or figure-eight) at the
+usual ~0.40 m/s, then keep driving a little past the return so the closure
+has room to land. One command measures all three deliverables of this file's
+measurement roadmap:
+
+```sh
+# while the run is up: snapshot the map first (map-accuracy section), then:
+docker --context default exec -i g1-sim /glim-gpu-entrypoint.sh python3 - \
+  --seconds 120 --ate --rpe --loop < tools/glim_diagnostics/compare_poses.py \
+  | tee ~/g1-loop.txt
+```
+
+Report the revisit parameters (radius, minimum loop, spacing) with every
+residual, the jump floors and pace window with every correction count, and
+the split basis with every before/after pair. Single run, observer-side timestamps,
+scene- and host-specific — re-measure before reusing.
+
+#### First recorded measurement (2026-12-12)
+
+Deliberate out-and-back on the laptop (`:glim-gpu`,
+`--seconds 120 --ate --rpe --loop`), capture truncated by shutdown order at
+~76 s of wall time (7,643 truth messages; 602 estimates of which 496 matched
+over 49.5 s and 106 arrived after truth stopped; all frame counters 0;
+8.3 m maximum displacement):
+
+| closure | loop length | revisit gap | residual (m) | residual (deg) |
+|---|---|---|---|---|
+| start → end of capture | 22.63 m | 0.499 m | 0.028 | 0.283 |
+| index 82 → 369 | 18.24 m | 0.449 m | 0.092 | 0.689 |
+| index 97 → 354 | 16.02 m | 0.477 m | 0.147 | 0.606 |
+| index 112 → 346 | 14.60 m | 0.484 m | 0.138 | 0.665 |
+
+Residual statistics over the four closures: translation median 0.115 m,
+RMSE 0.112 m, max 0.147 m; rotation median 0.636°, RMSE 0.584°, max 0.689°.
+Reading it:
+
+* **No correction epoch was observable**: zero steps crossed the 0.05 m /
+  3° thresholds (measured with the original matched-pair residual detector;
+  it has since been hardened to also scan the full estimate stream with
+  pace-normalised floors — see the corrections bullet above — so a re-run
+  may reveal epochs this capture could not see), so the before/after split
+  fell back to
+  `first_revisit_end` — which lands on the capture's final pose and leaves
+  the *after* segment with one sample. The ATE/RPE before-vs-after
+  comparison is therefore **not informative in this run**; it needs a
+  capture where GLIM visibly re-optimizes after an early return.
+* The revisits themselves are **approximate**: every gap sits just under the
+  0.5 m detection radius (0.45–0.50 m), and truth-side detection plus the
+  stated residual definition keep that imperfection inside the measurement
+  rather than hiding it. n = 4, one run.
+* Same capture, trajectory context: ATE global RMSE 0.098 m vs odom
+  0.039 m — the optimized stream is *worse* than raw odometry in this run
+  (the opposite of the first run's tail improvement), an open question with
+  a single sample; RPE medians 1.9 cm at 1 m and 13.2 cm at 10 m.
+
 ## Diagnosing an empty global map
 
 The raw live cloud and `/glim_ros/aligned_points` are not the global map. The
