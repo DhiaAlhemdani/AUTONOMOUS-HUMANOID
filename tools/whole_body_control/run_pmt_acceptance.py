@@ -45,7 +45,12 @@ def main() -> int:
     ap.add_argument("--log", default="", help="optional JSON output path")
     ap.add_argument("--hold-default", action="store_true",
                     help="probe: hold KNEES_BENT targets, bypass the policy")
+    ap.add_argument("--hold-stand", action="store_true",
+                    help="probe: hold the model's 'stand' keyframe, bypass "
+                         "the policy (port-vs-pose discriminator)")
     args = ap.parse_args()
+    if args.hold_default and args.hold_stand:
+        raise SystemExit("pick at most one of --hold-default / --hold-stand")
 
     # G1Simulation reads these at construction time.
     os.environ["G1_MARS_SCENE"] = "0"
@@ -82,6 +87,23 @@ def main() -> int:
         pmt.update = _hold
         print("[pmt] HOLD probe: policy bypassed, holding KNEES_BENT targets")
 
+    if args.hold_stand:
+        import mujoco as _mj
+        key = _mj.mj_name2id(sim.model, _mj.mjtObj.mjOBJ_KEY, "stand")
+        if key < 0:
+            raise SystemExit("model has no 'stand' keyframe")
+        stand_q = np.array(sim.model.key_qpos[key], dtype=float)
+
+        def _hold_stand():
+            frame = pmt._frame
+            for i, aid in enumerate(pmt._act_index):
+                sim.data.ctrl[int(aid)] = stand_q[int(pmt._qpos_index[i])]
+            pmt._last_frame = frame
+            pmt._frame = (frame + 1) % pmt.clip["steps"]
+        pmt.update = _hold_stand
+        print("[pmt] HOLD-STAND probe: policy bypassed, holding the model's "
+              "'stand' keyframe")
+
     import mujoco
     import onnxruntime as ort
 
@@ -103,6 +125,7 @@ def main() -> int:
                        "fall_z_m": FALL_Z, "fall_tilt_deg": 60.0},
         "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "hold_default": bool(args.hold_default),
+        "hold_stand": bool(args.hold_stand),
     }
     print("[pmt] env stamp:")
     for key, value in stamp.items():
