@@ -735,3 +735,25 @@ D1. H2 clip - guilty for the tracking ceiling (arms OOD, mjlab parity,
 0.75 rad both engines). H3 checkpoint - no independent evidence of a
 problem; PMT's own docs state Isaac->mjlab zero-shot is partial by design
 and exact tracking needs the (parked) fine-tune.
+
+### Disposition (owner decision, 2026-12-13): in-distribution walk clip
+
+The owner elected to **supply a flat-ground walk clip** so D2's acceptance
+is re-run in-distribution (both fall and tracking tested where the
+checkpoint has a chance to pass). Clip contract (`load_clip` validation):
+
+- `.npz` with keys `fps` (scalar, exactly **50.0**), `joint_pos` (T, 29),
+  `joint_vel` (T, 29), `body_pos_w` (T, 14, 3), `body_quat_w` (T, 14, 4);
+- joints in **BFS order** (as `BFS_JOINTS`), bodies in **BFS_BODIES order**,
+  body poses in **world frame**; quaternions unit-norm (1e-3);
+- finite values; T >= 2 - recommend >= 600 frames (12 s), ideally 1500
+  (30 s) to fill the acceptance window;
+- easiest source: any raw walk clip in the same format as
+  `walk_dance_raw.npz` (PMT motion library `*_raw.npz` - zero conversion).
+  If the source is BVH/other, a converter (resample to 50 fps + BFS
+  ordering + world-frame FK) will be written on arrival.
+
+Drop-off: `~/g1_pmt/<name>_raw.npz` (laptop) -> `docker cp` to `/tmp/` ->
+acceptance run with `--clip /tmp/<name>_raw.npz` on the current default
+(training-plant gains). Interpretation plan: fall persists -> plant parity
+iteration (feet/scene); both clean -> first valid D2 verdict.
