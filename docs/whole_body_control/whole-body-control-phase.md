@@ -6,9 +6,9 @@
 > foundation policy, brought up deliverable-by-deliverable, measured before
 > it is believed.*
 
-**Status: approved 2026-12-13 (owner: *"iapprove"*); D1 environment
-verified and first rollout recorded (DOES NOT TRACK baseline; velocity-obs
-probe pending).** Written 2026-12-13 on
+**Status: approved 2026-12-13 (owner: *"iapprove"*); D1 CLOSED (env
+verified, baseline ❌ recorded, velocity-obs hypothesis rejected by
+Probe A); D2 design notes recorded, implementation next.** Written 2026-12-13 on
 `arena/3ce73da6-autonomous-humanoid` (branched from merged `main` at
 `8152dbc`). Execution follows the milestones below deliverable-by-deliverable;
 PR creation, granularity and merging remain the owner's
@@ -355,3 +355,75 @@ python scripts/mjlab_eval_pmt_ckpt.py \
 
 _Record the three `[track]` lines and the verdict; append here with the
 clip stem from the original run's `clip:` echo._
+
+**Probe A results (2026-12-13):** joint_pos err mean **0.7731 rad**
+(baseline 0.7542), anchor_pos 0.2925 m (baseline 0.3183), body_pos
+0.0527 m (baseline 0.0514) — verdict unchanged: `DOES NOT TRACK ❌`.
+Patching obs[193:199] with root-frame velocities moved everything by
+noise-level amounts. **Hypothesis 1 (velocity-obs convention) rejected.**
+Remaining confounded pair: LaFAN-vs-walk_dance style OOD, and the
+Isaac→mjlab engine gap — not separable with publicly shipped assets
+(LaFAN-retargeted clips are not in the bundle).
+
+### D1 — CLOSED
+
+Acceptance met: rollout finite ✓, versions stamped ✓, numbers recorded
+with engine/clip/rate + cross-engine caveat ✓, one diagnostic probe
+falsified the cheapest hypothesis ✓. Baseline stands as: **mjlab zero-shot
+of `multimotionv2_flat.pt` on a shipped walk_dance raw clip tracks bodies
+at ~5 cm but joints at ~0.77 rad — g1_sim expectations for D2/D3 are set
+from this baseline, not from the paper.** Outstanding trivia: exact clip
+stem (the first run's `clip:` echo) — to be filled when next at the
+terminal.
+
+### D2 design notes (recorded 2026-12-13, before implementation)
+
+Decisions:
+
+1. **Policy artifact = ONNX**, exported on the laptop from
+   `multimotionv2_flat.pt` using mjlab-venv's torch (the sim image ships
+   ONNX Runtime only — `holosoma_policy.py` precedent). Export bakes the
+   obs normalizer (`actor_obs_normalizer._mean/_std`) into the graph:
+   contract `obs [1,286] → action [1,29]`, **BFS joint order inside the
+   graph**, mirroring the eval's weight loading (actor layers
+   0/2/4/6 = 512/256/128 ELU).
+2. **Control rate 25 Hz** (env step 0.02 s; physics 0.005 × 4) — the
+   adapter publishes `/g1_sim/joint_position_commands` at 25 Hz; the
+   `actions` obs slice is the previous 25 Hz action (zeros at start).
+3. **Joint order bridged by NAME** at the adapter boundary
+   (BFS list from the eval script vs Menagerie names — same
+   `side_joint_joint` vocabulary as `locomotion.py`; set-equality check
+   before permutation, holosoma discipline).
+4. **Clip for D2 = the same walk_dance raw clip as D1** so mjlab and
+   g1_sim numbers are an engine-to-engine pair on identical
+   checkpoint+clip (still not paper numbers; still caveated).
+5. **Velocity obs: root-frame convention** (probe showed insensitivity;
+   follow PMT's documented training convention anyway).
+
+**286-dim observation spec** (extracted from `mjlab_eval_pmt_ckpt.py`'s
+layout comment + `pmt_tasks/mdp/observations.py` + `commands.py`; joint
+slices in BFS order):
+
+| slice | dims | content | frame / semantics |
+|---|---|---|---|
+| 0:58 | 58 | reference `joint_pos`(29) + `joint_vel`(29) at the current command time step | clip values, BFS order |
+| 58:61 | 3 | motion anchor position | `subtract_frame_transforms(robot_anchor ← motion anchor)` |
+| 61:67 | 6 | motion anchor orientation | rotation matrix, **first two columns** (6D) |
+| 67:109 | 42 | 14 tracked robot body positions | in robot-anchor frame; anchor = `torso_link` |
+| 109:193 | 84 | 14 tracked body orientations | 6D (first two columns) |
+| 193:196 | 3 | base linear velocity | root-frame (decision 5) |
+| 196:199 | 3 | base angular velocity | root-frame (decision 5) |
+| 199:228 | 29 | robot joint positions | BFS order |
+| 228:257 | 29 | robot joint velocities | BFS order |
+| 257:286 | 29 | previous action | BFS order |
+
+Tracked bodies (14, from `TRACKED_BODY_NAMES`): `pelvis`,
+`left/right_hip_roll_link`, `left/right_knee_link`,
+`left/right_ankle_roll_link`, `torso_link`,
+`left/right_shoulder_roll_link`, `left/right_elbow_link`,
+`left/right_wrist_yaw_link`. Robot anchor = `torso_link`.
+
+**D2 open items:** verify the 14 body names + 29 joint names against the
+Menagerie MJCF at implementation time (URDF-derived names should match;
+verify, don't assume); clip start initialization (policy begins at clip
+t=0 with zero previous-action); clip stem trivia above.
