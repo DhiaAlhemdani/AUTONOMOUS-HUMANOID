@@ -526,10 +526,10 @@ class PmtTrackingPolicy:
             "robot_joint_vel": qvel_j,
             "base_ang_vel_b": data.qvel[base:base + 3],
             "base_lin_vel_b": data.qvel[base + 3:base + 6],
-            "robot_anchor_pos": data.xbody[self._anchor_id][:3],
-            "robot_anchor_quat": data.xbody[self._anchor_id][3:7],
-            "robot_body_pos": data.xbody[self._track_ids][:, :3],
-            "robot_body_quat": data.xbody[self._track_ids][:, 3:7],
+            "robot_anchor_pos": data.xpos[self._anchor_id],
+            "robot_anchor_quat": data.xquat[self._anchor_id],
+            "robot_body_pos": data.xpos[self._track_ids],
+            "robot_body_quat": data.xquat[self._track_ids],
         }
 
     # -- main entry points --------------------------------------------------
