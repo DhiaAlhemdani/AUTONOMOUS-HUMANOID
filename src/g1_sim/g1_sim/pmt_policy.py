@@ -365,9 +365,11 @@ class PmtTrackingPolicy:
     def __init__(self, model: mujoco.MjModel, data: mujoco.MjData,
                  clip_path: str, onnx_path: str,
                  expected_sha256: str | None = None) -> None:
-        if model.nq != 30 or model.nv != 29 or model.nu != 29:
+        # Free base = 7 qpos / 6 dof, plus 29 hinge joints: 36/35/29.
+        if model.nq != 36 or model.nv != 35 or model.nu != 29:
             raise ValueError(
-                f"expected the 29-DoF G1 model (nq=30, nv=29, nu=29), got "
+                f"expected the 29-DoF G1 model with a free base "
+                f"(nq=36, nv=35, nu=29), got "
                 f"nq={model.nq}, nv={model.nv}, nu={model.nu}")
         self.model = model
         self.data = data
