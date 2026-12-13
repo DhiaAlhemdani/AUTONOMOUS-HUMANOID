@@ -1,0 +1,229 @@
+# The Whole-Body Control Phase
+
+**A phase plan for Layer 3 — whole-body control with Perceptive BFM (PMT)**
+
+> *From knowing where the robot is to making it move: one motion-tracking
+> foundation policy, brought up deliverable-by-deliverable, measured before
+> it is believed.*
+
+**Status: draft — awaiting owner approval.** Written 2026-12-13 on
+`arena/3ce73da6-autonomous-humanoid` (branched from merged `main` at
+`8152dbc`). Execution of every milestone below starts only after the owner
+approves this plan; PR creation, granularity and merging remain the owner's
+say, exactly as in the localization phase.
+
+> **Scope.** Simulation only — our MuJoCo G1 stack, PMT's research codebase,
+> and its pretrained checkpoints. Nothing here claims hardware readiness,
+> safety, or comparability with published numbers. Ground truth in our
+> simulator stays *diagnostic only*: never published into, never consumed
+> by any policy.
+
+---
+
+## Chapter 1 — Why this, and the decision
+
+The project's [roadmap](../roadmap.md) reserves Layer 3 as *whole-body
+control* and names the desired approach outright:
+
+> `### a. Desired approach: Perceptive-BFM RL`
+
+On 2026-12-13 the owner confirmed both the phase and the specific system:
+**Perceptive BFM**, first milestone = *plan document first* (this document),
+then deliverable-by-deliverable execution — the same rhythm that closed the
+localization phase.
+
+**Selected: [Mondo-Robotics/PMT](https://github.com/Mondo-Robotics/PMT)** —
+the official implementation of *Perceptive Behavior Foundation Model*
+([project page](https://acodedog.github.io/perceptive-bfm/),
+[arXiv:2606.08059](https://arxiv.org/abs/2606.08059), CoRL 2026, BSD-3
+license). The alternative sharing the name space —
+[Roboparty/P-BFM](https://github.com/Roboparty/P-BFM) (arXiv 2610.15833,
+unsupervised-RL variant) — was considered and not selected.
+
+**What Perceptive BFM does.** A single policy takes a *raw kinematic motion
+reference* as its command interface and adapts it to terrain from a
+robot-centric elevation grid: TCRS synthesizes terrain-conformal references
+offline for supervision only, a blind teacher tracks them, and a distilled
+vision student imitates the teacher through identity-gated residual paths
+that add terrain corrections only where needed. At deployment the raw
+reference remains the command; no terrain-conformal reference is supplied.
+
+---
+
+## Chapter 2 — What PMT gives us (repo reconnaissance)
+
+Cloned and read (shallow, LFS blobs skipped — 51 MB) on 2026-12-13:
+
+| Piece | What it is | Why it matters here |
+|---|---|---|
+| `motion_tracking_rl/` | RL core: network classes (ActorCritic, VisionTransformerActorCritic, …) | loads the `.pt` checkpoints |
+| `pmt_tasks/` + `configs/` | ~25 config-composed G1 tasks (robot/terrain/motion/obs/reward/network/algorithm/stage axes) | task catalog for rollouts |
+| `scripts/play.py` | rollout any pretrained checkpoint on its task | D1 entry point (Isaac Lab) |
+| `scripts/mjlab_eval_pmt_ckpt.py`, `mjlab_view_pmt_ckpt.py` | eval/view a PMT flat checkpoint on the **mjlab** (MuJoCo-Warp) backend | **recommended D1**: lighter than Isaac, MuJoCo-family physics |
+| `checkpoints/pretrained/` | 14 validated checkpoints (Git LFS + [HuggingFace mirror `aCodeDog/PMT-assets`](https://huggingface.co/datasets/aCodeDog/PMT-assets) with `SHA256SUMS.txt`) | the policies themselves |
+| `sonic_onnx/` | official ONNX release (encoder/decoder) + observation config | proof ONNX is a sanctioned deploy artifact in this project |
+| `TCRS/`, `assets/` | MPPI terrain-motion optimizer; 99 raw/optimized demo clip pairs + terrain meshes | later terrain milestones; clip examples for D2 |
+| `docs/` | `USAGE.md`, `MJLAB_USAGE.md`, `MOTION_DATA_FORMAT.md`, `ARCHITECTURE.md`, `compat_matrix.md` | the clip schema, backend scope, env-var table |
+
+**Checkpoint map (from `checkpoints/pretrained/README.md`):**
+
+- **Deployable perceptive student:** `ppoft_vision_bigmap_walkdance.pt`
+  (stage-3 PPO-finetuned vision student; pairs with the blind teacher
+  `walkdance_bigmap_teacher.pt`). *Vision/terrain tasks are Isaac-Lab only —
+  no mjlab builder yet.*
+- **mjlab-wired flat family:** `multimotionv2_{flat,streaming_flat,adaptive_flat,uniform_flat}.pt`
+  and siblings — roll out today on mjlab with `mjlab_eval_pmt_ckpt.py`.
+- Training provenance: internal A800 cluster, Isaac Lab / rsl_rl. The repo
+  is explicit: *Isaac-trained checkpoints are only a partial zero-shot in
+  mjlab; exact cross-engine tracking may need a short fine-tune.*
+
+---
+
+## Chapter 3 — Our integration surface (what already exists)
+
+From `src/g1_sim` (read 2026-12-13):
+
+- **Command interface:** `/g1_sim/joint_position_commands`
+  (`sensor_msgs/JointState`) → `node.on_command` — position targets for the
+  29-actuator Menagerie G1. This is where a PMT policy must publish.
+- **Two precedent adapters** — the pattern to copy:
+  - `holosoma_policy.py`: ONNX Runtime session, pinned blob hash, single
+    `[1,100] → [1,29]` interface, metadata-carried `dof_names`/`kp`/`kd`,
+    name-set validation against the live model.
+  - `locomotion.py`: 50 Hz velocity policy, explicit **joint-order
+    permutation** (hardware order ↔ policy order), kp/kd arrays, action
+    clamps, command watchdog, and an honest docstring about Menagerie-vs-
+    training actuator drift.
+- **Sensing for later perception:** dual LiDAR (`/g1/lidar/*`, 10 Hz,
+  16 beams) + GLIM map topics from the closed localization phase — the
+  future source of a torso-centered elevation grid.
+- **Truth topics** (`/g1/ground_truth/*`): diagnostic only, same rule as
+  before.
+- **Measurement culture:** `evaluate_*.py` JSON-line reporters and the
+  `tools/glim_diagnostics` standalone pattern — D3 extends this lineage.
+
+---
+
+## Chapter 4 — Milestones (deliverable-by-deliverable)
+
+Each deliverable lands with: code/tests, an honest doc section, a recorded
+measurement where one exists, and CI green. PRs remain the owner's call.
+
+### D1 — Environment + pretrained rollout *(first, after approval)*
+
+Bring PMT up on the laptop and roll out a pretrained checkpoint.
+
+- **Recommended path:** mjlab (MuJoCo-Warp) env + PMT editable install →
+  `scripts/mjlab_eval_pmt_ckpt.py` on `multimotionv2_flat.pt` (flat family,
+  mjlab-wired) → record the printed tracking error (joint-pos err, rad).
+- **Alternative/parallel:** Isaac Lab env (large install; RTX 2060 is
+  minimum-class) — required later anyway for the *vision* student.
+- **Assets:** `hf download aCodeDog/PMT-assets` (checksum-verify) +
+  `scripts/download_robot_assets.py` (SHA-pinned, ~181 MB expanded).
+- **Acceptance:** checkpoint rolls out; environment + versions documented
+  in this file's record section; first numbers captured with engine, task,
+  clip, and rate stated. Caveat carried into the record: *cross-engine
+  zero-shot is partial by PMT's own documentation.*
+
+### D2 — Adapter into `g1_sim`
+
+Run a PMT policy inside **our** simulator on flat ground.
+
+- New adapter following the `holosoma_policy`/`locomotion` patterns:
+  reference-clip player (`.npz` per `MOTION_DATA_FORMAT.md`), observation
+  builder (proprioception + reference window [+ elevation grid when D4
+  comes]), policy session (`.pt` via exported ONNX, or torch if export is
+  not viable — see risks), publishing to
+  `/g1_sim/joint_position_commands` at the policy's rate.
+- Joint-order mapping: Menagerie ↔ PMT's Isaac-Lab BFS order — reuse the
+  permutation discipline from `locomotion.py`; verify by forward kinematics
+  like PMT's own mjlab conversion check.
+- **Acceptance:** robot tracks a walk reference flat-ground for a stated
+  duration without falling; adapter docstring records engine/actuator
+  drift caveats exactly as `locomotion.py` does; sim-only warnings intact.
+
+### D3 — Measurement tool + first recorded measurement
+
+The deliverable that makes D2 *believable* — localization-phase style.
+
+- `tools/whole_body_diagnostics/` (or `evaluate_*` node, whichever fits):
+  compares the **command reference** against `/joint_states` + base state
+  and emits JSON: joint tracking error (mean/max, rad), root
+  velocity/heading error vs reference, foot-slide, contact timing
+  deviations — aligned with the paper's reported metric families where our
+  data allows.
+- **Honesty rules (binding):** metrics are *vs the command reference*, not
+  vs ground truth; every number states engine, asset version, clip, control
+  rate, kp/kd, and sim-to-sim caveats; no comparison to paper numbers
+  (different physics, assets, and clips); single-run, re-measure before
+  reusing.
+- **Acceptance:** tool + tests + JSON sample + first measurement recorded
+  in this document, with all parameters stated.
+
+### D4 — Perceptive input in our stack *(after D3)*
+
+Make the "perceptive" half real here: produce a torso-centered elevation
+grid for the policy from our LiDAR/GLIM stack, add a terrain scene in
+`g1_sim`, and run a blind-vs-perceptive comparison (the paper's
+zeroed-grid probe, restated for our sim). Scope confirmed with the owner
+before starting.
+
+### D5 — Training / fine-tune *(parked)*
+
+Only if D2/D3's transfer measurement shows zero-shot is insufficient
+(PMT documents exactly this risk). Isaac Lab training on local hardware is
+out of scope (paper/A800-class compute); roadmap Layer 4
+(*train off-robot → ONNX → ROS 2*) governs if/when this un-parks.
+
+---
+
+## Chapter 5 — Measurement methodology (phase-wide)
+
+Carried over from the localization phase, adapted to tracking:
+
+1. **Reference discipline.** Tracking error is measured against the
+   *command reference* (the raw clip the policy was given) — state that
+   explicitly with every number; it is not absolute truth and not the
+   paper's evaluation harness.
+2. **Environment stamp.** Engine (g1_sim MuJoCo / mjlab / Isaac), robot
+   asset (Menagerie pin vs PMT description), clip identity, control rate,
+   kp/kd, and checkpoint file go in every recorded measurement.
+3. **No cross-engine number-mixing.** A number from mjlab never sits in a
+   table with a number from g1_sim; paper numbers never sit in our tables.
+4. **JSON artifacts + recorded prose.** Tools print machine-readable
+   reports; this document records the human reading with caveats.
+5. **Single-run honesty.** Every record says what it cannot tell you.
+
+---
+
+## Chapter 6 — Risks & open questions
+
+| # | Risk / question | Status |
+|---|---|---|
+| 1 | **Joint ordering** — three orders in play: Menagerie MJCF, PMT Isaac-Lab BFS, hardware. PMT ships `pmt_npz_to_mjlab.py` for BFS↔MJCF; we need Menagerie↔BFS. | Mechanism exists (`locomotion.py` pattern); verify by FK in D2 |
+| 2 | **Checkpoint → runnable artifact in g1_sim.** `.pt` needs torch; sim image has ONNX Runtime only. ONNX export of the vision student is not shipped (SONIC is the only official ONNX). | Decide in D1/D2: export ourselves in a dev env vs torch-in-image |
+| 3 | **Engine transfer is three-way now:** Isaac-trained → (mjlab) → our Menagerie MuJoCo. PMT documents partial zero-shot even engine-to-engine. | Quantified honestly by D3, not assumed away |
+| 4 | **Elevation grid mismatch.** Training grid is torso-centered, dense, control-rate; our LiDAR is 10 Hz, 16-beam, sparse; GLIM map throttles/decays. | Design question for D4 — flat-ground D1–D3 unaffected |
+| 5 | **Policy rate.** PMT configs show `sim_dt 0.005 × decimation 4 = 25 Hz` but mark the values `TODO(real value)`; our walking adapter runs 50 Hz. | Pin the real rate from code in D1; publish at that rate in D2 |
+| 6 | **Compute.** Isaac Lab install is large; RTX 2060 is entry-class; mjlab (Warp) is the lighter path. Training is cluster-class (D5 parked). | D1 chooses mjlab-first |
+| 7 | **Assets & mirrors.** Checkpoints are LFS pointers until fetched from HuggingFace/Drive; robot archive is external (SHA-pinned). | Documented commands in D1 |
+| 8 | **Config honesty quirks.** PMT configs carry `TODO(real value)` comments; provenance notes disclaim exact transfer. | Read code, not comments, when pinning parameters |
+
+---
+
+## References
+
+- Roadmap: [docs/roadmap.md](../roadmap.md) — Layer 3a (this phase), Layer 4 (training/deployment pattern)
+- PMT: [github.com/Mondo-Robotics/PMT](https://github.com/Mondo-Robotics/PMT) · [project page](https://acodedog.github.io/perceptive-bfm/) · [arXiv:2606.08059](https://arxiv.org/abs/2606.08059)
+- Assets mirror: HuggingFace dataset `aCodeDog/PMT-assets`
+- mjlab: [github.com/mujocolab/mjlab](https://github.com/mujocolab/mjlab) (PMT `docs/MJLAB_USAGE.md` is the how-to)
+- Clip schema: PMT `docs/MOTION_DATA_FORMAT.md` (Isaac-Lab BFS order trap included)
+- Our precedents: `src/g1_sim/g1_sim/holosoma_policy.py`, `src/g1_sim/g1_sim/locomotion.py`
+- Localization phase record: [docs/localization/localization-phase.md](../localization/localization-phase.md) — the rhythm this phase reuses
+
+---
+
+## Record
+
+*Execution log — appended as milestones land (nothing here exists yet
+beyond this plan).*

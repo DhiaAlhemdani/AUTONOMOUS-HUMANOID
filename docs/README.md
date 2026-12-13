@@ -1,5 +1,11 @@
 # Documentation
 
+[Whole-body control phase](whole_body_control/whole-body-control-phase.md) —
+phase plan for Layer 3: adopting Perceptive BFM (Mondo-Robotics/PMT) in the
+simulated G1 stack, deliverable-by-deliverable (environment rollout →
+g1_sim adapter → measurement tool → perceptive input), with the binding
+measurement methodology and open questions. Draft awaiting owner approval.
+
 [Localization phase](localization/localization-phase.md) — documentary record
 of the GLIM SLAM phase: zero-latency GT display, spawn-anchor invariant,
 map-growth sync, validation results, with plots, diagrams and footage in
