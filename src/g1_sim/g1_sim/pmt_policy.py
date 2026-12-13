@@ -32,12 +32,20 @@ BFS before the actor; this adapter builds every slice directly in BFS order
 (mapped by joint NAME), so no permutation exists here and the ONNX graph is
 the raw trained actor with the normalizer baked in.
 
-Actuator port (design decision: locomotion.py pattern)
-------------------------------------------------------
-mjlab's G1 position actuators are recreated on the Menagerie model by name:
+Actuator gains (design decision: locomotion.py pattern)
+-------------------------------------------------------
+Default = Menagerie stock gains exactly as shipped (kp=500, dampratio=1,
+armature=0.01, stock forcerange): the E4 probe stood 10 s on these while the
+mjlab transplant collapsed static holds in ~1 s (E2/E3). The action scale is
+computed from the LIVE gains (0.25 * forcerange / kp), so a unit action maps
+to the intended torque fraction in either mode — baking mjlab's kp table
+into the scale on a kp=500 plant moved setpoints 5-30x too far and thrashed
+the robot down in 0.75 s.
+
+G1_PMT_GAINS_MODE=port reinstates the mjlab transplant:
 gainprm[0]=kp, biasprm[1]=-kp, biasprm[2]=-kd (AFFINE), ctrllimited off
 (setpoints may leave the joint range), forcerange = +/- effort_limit, and
-jnt_armature = reflected rotor inertia — all computed from mjlab 1.6.1
+dof_armature = reflected rotor inertia — all computed from mjlab 1.6.1
 asset_zoo/robots/unitree_g1/g1_constants.py constants (formulas inlined
 below with source references).
 
@@ -436,7 +444,6 @@ class PmtTrackingPolicy:
         # the gain values do not transplant. G1_PMT_GAINS_MODE=port
         # reinstates the transplant for bisect experiments.
         self._default = default_joint_pos_vec()
-        self._scale = action_scale_vec()
         mode = os.environ.get("G1_PMT_GAINS_MODE", "stock")
         if os.environ.get("G1_PMT_STOCK_GAINS", "0") == "1":
             mode = "stock"
@@ -459,6 +466,20 @@ class PmtTrackingPolicy:
             # Armature is stored per DOF in mjModel (mjlab sets it on the
             # joint in the spec; hinges map 1:1 to their dof).
             model.dof_armature[dof] = armature
+
+        # --- action scale from the LIVE plant ----------------------------
+        # mjlab's G1_ACTION_SCALE = 0.25 * effort / stiffness converts a
+        # unit action into the intended torque fraction. Evaluate it on the
+        # gains the model actually runs (stock kp=500 by default, mjlab
+        # values in port mode) so the mapping stays torque-faithful in both
+        # modes. Using the mjlab table on stock kp=500 moved setpoints
+        # 5-30x too far and thrashed the robot down in 0.75 s (2026-12-13).
+        self._scale = np.array([
+            0.25
+            * float(model.actuator_forcerange[int(self._act_index[i]), 1])
+            / float(model.actuator_gainprm[int(self._act_index[i]), 0])
+            for i in range(ACT_DIM)
+        ], dtype=float)
 
         # --- ONNX actor (normalizer baked in by export_pmt_onnx.py) -------
         if not os.path.isfile(onnx_path):
