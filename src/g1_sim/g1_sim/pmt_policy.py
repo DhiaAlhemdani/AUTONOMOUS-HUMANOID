@@ -34,20 +34,20 @@ the raw trained actor with the normalizer baked in.
 
 Actuator gains (design decision: locomotion.py pattern)
 -------------------------------------------------------
-Default = Menagerie stock gains exactly as shipped (kp=500, dampratio=1,
-armature=0.01, stock forcerange): the E4 probe stood 10 s on these while the
-mjlab transplant collapsed static holds in ~1 s (E2/E3). The action scale is
-computed from the LIVE gains (0.25 * forcerange / kp), so a unit action maps
-to the intended torque fraction in either mode — baking mjlab's kp table
-into the scale on a kp=500 plant moved setpoints 5-30x too far and thrashed
-the robot down in 0.75 s.
-
-G1_PMT_GAINS_MODE=port reinstates the mjlab transplant:
+Default = the TRAINING plant: mjlab/PMT actuator constants (stiffness =
+armature * (2*pi*10Hz)^2 = 14.26/40.31/99.34/16.85, damping = 2*zeta*armature*
+2pi*10 with zeta=2, armatures, effort limits) — bit-for-bit the configuration
+in PMT's own pmt_tasks/robots/g1.py, i.e. what the checkpoint was trained on.
 gainprm[0]=kp, biasprm[1]=-kp, biasprm[2]=-kd (AFFINE), ctrllimited off
-(setpoints may leave the joint range), forcerange = +/- effort_limit, and
-dof_armature = reflected rotor inertia — all computed from mjlab 1.6.1
-asset_zoo/robots/unitree_g1/g1_constants.py constants (formulas inlined
-below with source references).
+(setpoints may leave the joint range), forcerange = +/- effort_limit,
+dof_armature = reflected rotor inertia (formulas inlined below with source
+references to mjlab 1.6.1 g1_constants.py).
+
+G1_PMT_GAINS_MODE=stock leaves Menagerie's shipped gains alone (kp=500,
+dampratio=1, armature=0.01): static holds stand rock-solid (E4) but the
+policy cannot run on them — see the ctor comment for the two measured
+failure modes. The action scale is computed from the LIVE gains
+(0.25 * forcerange / kp), which equals the training scale in port mode.
 
 CAVEATS (engine / actuator drift — recorded per phase doc D2):
   * Menagerie scene.xml and mjlab's g1.xml are different models (inertias,
@@ -435,16 +435,20 @@ class PmtTrackingPolicy:
         self._clip_track_i = np.array(
             [BFS_BODIES.index(b) for b in TRACKED_BODIES], dtype=np.int64)
 
-        # --- actuator gains: Menagerie stock by default -------------------
-        # Diagnosis (E2/E3/E4, 2026-12-13): the mjlab gain transplant
-        # (kp 15-99, kd 1-6.4, armature J-based) collapsed static holds in
-        # ~1 s on this model, while stock gains (kp=500, dampratio=1,
-        # armature=0.01) held the same pose rock-solid for 10 s. mjlab's
-        # forcerange matches stock exactly (same G1 hardware limits) -- only
-        # the gain values do not transplant. G1_PMT_GAINS_MODE=port
-        # reinstates the transplant for bisect experiments.
+        # --- actuator gains: TRAINING plant (mjlab/PMT constants) default -
+        # Full diagnosis 2026-12-13 (E1-E4 + stock2, phase doc):
+        #   * these constants ARE PMT's training plant (pmt_tasks/robots/
+        #     g1.py: same armature*(2pi*10Hz)^2 stiffness, zeta=2 damping,
+        #     armatures, effort limits, action scale) -> port = in-
+        #     distribution for the policy; stock kp=500 is 5-30x off it.
+        #   * stock static holds stand (E4, 10 s) while the transplant sags
+        #     (E2/E3) -- but the policy cannot run on stock: baked scale
+        #     slams 12x too much torque (fell 0.75 s), live scale gives 12x
+        #     too little excursion, arms never leave DEFAULT (fell 1.75 s).
+        #   * forcerange matches stock exactly either way (same G1 limits).
+        # G1_PMT_GAINS_MODE=stock keeps the E2-E4 probe configuration.
         self._default = default_joint_pos_vec()
-        mode = os.environ.get("G1_PMT_GAINS_MODE", "stock")
+        mode = os.environ.get("G1_PMT_GAINS_MODE", "port")
         if os.environ.get("G1_PMT_STOCK_GAINS", "0") == "1":
             mode = "stock"
         self.gains_mode = mode

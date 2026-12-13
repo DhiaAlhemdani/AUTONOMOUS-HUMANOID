@@ -709,3 +709,29 @@ re-run.
 thrashed the robot down in 0.75 s (5-30x oversized setpoints). `_scale` is
 now `0.25 * live forcerange / live gainprm` at init: torque-faithful under
 either gain mode.
+
+### Stock branch closed (stock2 run, 2026-12-13T22:39:54Z)
+
+Stock gains + live scale (the torque-faithful mapping) FELL at t=1.75 s:
+arms pinned at shoulder_roll err ~1.1-1.2 rad (never left DEFAULT), anchor
+drifted to 0.50 m, z leaned 0.79 -> 0.69 -> collapse. Mechanism: on kp=500
+the live scale yields 0.25*25/500 = 0.0125 rad per unit action - 12x too
+little target excursion - so the policy cannot reach reference poses and its
+balance corrections are 12x too weak. Together with the baked-scale run
+(12x too much torque -> 0.75 s thrash) this is structural: when kp differs
+12x, an action mapping cannot be torque-faithful and excursion-faithful at
+the same time, and the policy needs the training impedance itself.
+
+**Conclusion:** gains default flipped back to the training plant
+(`G1_PMT_GAINS_MODE=port`, bit-for-bit PMT `g1.py`); stock remains
+available only for the E2-E4 hold probes. The image carries
+`g1_mjlab.xml` but Menagerie PR #343 ships it WITHOUT actuator definitions
+(programmatic MjSpec config), so it is not a drop-in scene swap.
+
+**Root cause (final):** H1 integration - guilty for the fall, now fixed
+(training-plant gains + live scale); the residual port-mode gap (2.85 s vs
+mjlab 4 s) is third-engine structure (feet/scene/solver) documented since
+D1. H2 clip - guilty for the tracking ceiling (arms OOD, mjlab parity,
+0.75 rad both engines). H3 checkpoint - no independent evidence of a
+problem; PMT's own docs state Isaac->mjlab zero-shot is partial by design
+and exact tracking needs the (parked) fine-tune.
