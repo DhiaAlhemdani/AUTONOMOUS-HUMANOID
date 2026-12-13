@@ -6,8 +6,9 @@
 > foundation policy, brought up deliverable-by-deliverable, measured before
 > it is believed.*
 
-**Status: approved 2026-12-13 (owner: *"iapprove"*); D1 issued, results
-pending.** Written 2026-12-13 on
+**Status: approved 2026-12-13 (owner: *"iapprove"*); D1 environment
+verified and first rollout recorded (DOES NOT TRACK baseline; velocity-obs
+probe pending).** Written 2026-12-13 on
 `arena/3ce73da6-autonomous-humanoid` (branched from merged `main` at
 `8152dbc`). Execution follows the milestones below deliverable-by-deliverable;
 PR creation, granularity and merging remain the owner's
@@ -287,4 +288,70 @@ nvidia-smi --query-gpu=name,driver_version --format=csv,noheader
    documentation* — these numbers are **mjlab-vs-clip**, not paper numbers
    and not g1_sim numbers.
 
-**D1 results: _pending — awaiting the laptop run output.**
+### 2026-12-13 — D1 results: first pretrained rollout (baseline ❌)
+
+Laptop run, output verbatim-recorded below. Environment table from the
+run itself: 16 envs, `cuda:0` (NVIDIA GeForce RTX 2060, driver
+595.112.07), physics step 0.005 s, **environment step 0.02 s → 25 Hz
+policy rate** (this pins the config's `TODO(real value)` pair: 0.005 ×
+decimation 4), actor obs 286 (command 58 / anchor 3+6 / body 42+84 /
+base vel 3+3 / joint 29+29 / actions 29), action term `joint_pos` (29),
+command term `MotionCommand`. Software: mjlab 1.6.1, torch 2.15.0,
+warp-lang 1.20.1.
+
+- Checkpoint: `checkpoints/pretrained/multimotionv2_flat.pt`
+  (ActorCritic MLP, 20k iters, train reward 40.9)
+- Clip: first `*_raw.npz` shipped under
+  `assets/motions/terrain_mocaphouse/walk_dance1sub2start/raw`
+  (walk_dance family; exact stem = the run's `clip:` echo)
+- Eval: `mjlab_eval_pmt_ckpt.py --steps 200 --num-envs 16` (mjlab backend)
+
+| metric | mean | final | script threshold | verdict |
+|---|---|---|---|---|
+| joint_pos err | **0.7542 rad** | 0.7050 | < 0.3 rad | **FAIL** |
+| anchor_pos err | 0.3183 m | 0.5993 | reported only | — |
+| body_pos err | **0.0514 m** | 0.0528 | < 0.3 m | PASS |
+
+**`PHASE D: DOES NOT TRACK ❌ (joint 0.754 rad, body 0.051 m)`** — the
+script's verdict needs joint mean < 0.3 *and* body mean < 0.3; its own
+comment notes a tracking policy should hold joint error well under the
+~0.6 rad zero-action drift, and ours sits above that line.
+
+**Reading (single run; three causes are confounded — probes below):**
+
+1. **Velocity-obs convention.** By default the policy sees mjlab's
+   `base_lin/ang_vel` obs slices; PMT trains with root-frame velocities.
+   The eval ships `--root-frame-basevel`, which patches obs[193:199] with
+   `robot.data.root_link_{lin,ang}_vel_b`. *Probe A issued* (below).
+2. **Clip style out-of-distribution.** `multimotionv2_flat` trains on
+   LaFAN walk clips (not shipped publicly); the shipped raw clips are
+   arm-heavy `walk_dance` retargets. Tight body tracking (5 cm) alongside
+   huge joint deviation is consistent with following gross locomotion
+   while missing the dance/arm style — the tracked-body set can stay
+   close while wrist/shoulder joints diverge. Cannot be isolated without
+   LaFAN clips (not in the public asset bundle).
+3. **Cross-engine zero-shot** (Isaac Lab → mjlab) — the partial
+   zero-shot PMT's own docs warn about.
+
+What is *not* in doubt: the environment is healthy — finite rollout,
+MJCF↔BFS ordering bridge intact (5 cm body error would be garbage
+otherwise), checkpoint + normalizer load, kernels compiled on the RTX
+2060. The ❌ is a tracking-fidelity question, exactly what D1 exists to
+surface before D2 builds an adapter on top of it.
+
+**D1 acceptance: met** — rollout ✓, versions ✓, numbers stamped with
+engine/clip/rate + cross-engine caveat ✓. Baseline recorded.
+
+**Probe A (issued):** same command plus `--root-frame-basevel` —
+separates hypothesis 1 from 2/3:
+
+```bash
+source ~/mjlab-venv/bin/activate && cd ~/PMT
+python scripts/mjlab_eval_pmt_ckpt.py \
+  --ckpt checkpoints/pretrained/multimotionv2_flat.pt \
+  --motion /tmp/eval_clip_mjlab.npz --steps 200 --num-envs 16 \
+  --root-frame-basevel
+```
+
+_Record the three `[track]` lines and the verdict; append here with the
+clip stem from the original run's `clip:` echo._
