@@ -589,4 +589,4 @@ class PmtTrackingPolicy:
         body_err = float(np.mean(np.linalg.norm(
             body_rel - robot["robot_body_pos"], axis=-1)))
         return {"joint": joint_err, "anchor": anchor_err, "body": body_err,
-                "frame": f}
+                "frame": f, "joint_abs": np.abs(q_abs - ref_jp)}

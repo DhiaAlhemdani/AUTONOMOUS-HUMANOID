@@ -22,6 +22,7 @@ import argparse
 import json
 import math
 import os
+import numpy as np
 import platform
 import sys
 import time
@@ -53,7 +54,7 @@ def main() -> int:
 
     try:
         from g1_sim.simulation import G1Simulation
-        from g1_sim.pmt_policy import mat_from_quat
+        from g1_sim.pmt_policy import BFS_JOINTS, mat_from_quat
     except ImportError as exc:
         raise SystemExit(
             f"cannot import g1_sim ({exc}); run this inside the sim image "
@@ -124,18 +125,44 @@ def main() -> int:
                 break
             if t >= next_report - 1e-9:
                 err = pmt.tracking_errors()
+                ja = np.asarray(err["joint_abs"], dtype=float)
+                top = np.argsort(ja)[::-1][:3]
+                top_str = "  ".join(f"{BFS_JOINTS[j]}={ja[j]:.2f}" for j in top)
                 samples.append({"t": round(t, 2),
                                 "joint": err["joint"],
                                 "anchor": err["anchor"],
                                 "body": err["body"],
-                                "z": z})
+                                "z": z,
+                                "joint_abs": [round(float(v), 4) for v in ja]})
                 print(f"[pmt] t={t:5.2f}s  joint={err['joint']:.4f} rad  "
                       f"anchor={err['anchor']:.4f} m  body={err['body']:.4f} m"
-                      f"  z={z:.3f} m")
-                next_report += 1.0
+                      f"  z={z:.3f} m  top: {top_str}")
+                next_report += 0.5
     except RuntimeError as exc:
         print(f"[pmt] ABORTED: {exc}")
         stamp["abort"] = str(exc)
+
+    if samples:
+        # Where does the joint error live? Arms-dominant => clip style
+        # mismatch (dance arms vs walk training); legs-dominant =>
+        # control/zero-shot gap.
+        jmean = np.array([s["joint_abs"] for s in samples]).mean(axis=0)
+
+        def _mean(names_pred):
+            idx = [i for i, n in enumerate(BFS_JOINTS) if names_pred(n)]
+            return float(jmean[idx].mean()), len(idx)
+
+        legs = _mean(lambda n: any(k in n for k in ("hip", "knee", "ankle")))
+        arms = _mean(lambda n: n.startswith(
+            ("left_shoulder", "right_shoulder", "left_elbow", "right_elbow",
+             "left_wrist", "right_wrist")))
+        waist = _mean(lambda n: n.startswith("waist"))
+        print(f"[pmt] mean |err| by group: legs={legs[0]:.4f} rad "
+              f"({legs[1]} joints)  arms={arms[0]:.4f} rad ({arms[1]})  "
+              f"waist={waist[0]:.4f} rad ({waist[1]})")
+        worst = np.argsort(jmean)[::-1][:10]
+        print("[pmt] worst joints: " + ", ".join(
+            f"{BFS_JOINTS[i]}={jmean[i]:.3f}" for i in worst))
 
     if fall_time is not None:
         verdict = "FELL"
