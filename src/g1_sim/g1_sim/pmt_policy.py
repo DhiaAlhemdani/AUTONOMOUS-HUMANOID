@@ -427,14 +427,21 @@ class PmtTrackingPolicy:
         self._clip_track_i = np.array(
             [BFS_BODIES.index(b) for b in TRACKED_BODIES], dtype=np.int64)
 
-        # --- port mjlab actuator constants onto the Menagerie model -------
-        # G1_PMT_STOCK_GAINS=1 skips the port (diagnostic control: hold
-        # probes with the model's own actuator settings).
+        # --- actuator gains: Menagerie stock by default -------------------
+        # Diagnosis (E2/E3/E4, 2026-12-13): the mjlab gain transplant
+        # (kp 15-99, kd 1-6.4, armature J-based) collapsed static holds in
+        # ~1 s on this model, while stock gains (kp=500, dampratio=1,
+        # armature=0.01) held the same pose rock-solid for 10 s. mjlab's
+        # forcerange matches stock exactly (same G1 hardware limits) -- only
+        # the gain values do not transplant. G1_PMT_GAINS_MODE=port
+        # reinstates the transplant for bisect experiments.
         self._default = default_joint_pos_vec()
         self._scale = action_scale_vec()
-        stock_gains = os.environ.get("G1_PMT_STOCK_GAINS", "0") == "1"
-        self.stock_gains = stock_gains
-        for i, name in enumerate(BFS_JOINTS) if not stock_gains else ():
+        mode = os.environ.get("G1_PMT_GAINS_MODE", "stock")
+        if os.environ.get("G1_PMT_STOCK_GAINS", "0") == "1":
+            mode = "stock"
+        self.gains_mode = mode
+        for i, name in enumerate(BFS_JOINTS) if mode != "stock" else ():
             kp, kd, effort, armature = actuator_constants(name)
             aid = int(self._act_index[i])
             dof = int(self._dof_index[i])

@@ -127,6 +127,8 @@ def main() -> int:
         "hold_default": bool(args.hold_default),
         "hold_stand": bool(args.hold_stand),
         "stock_gains": os.environ.get("G1_PMT_STOCK_GAINS", "0") == "1",
+        "gains_mode": ("stock" if os.environ.get("G1_PMT_STOCK_GAINS", "0") == "1"
+                       else os.environ.get("G1_PMT_GAINS_MODE", "stock")),
     }
     print("[pmt] env stamp:")
     for key, value in stamp.items():

@@ -633,3 +633,47 @@ D3's stamped measurements are the plan's instrument for exactly this
 transfer question; (c) owner-directed checkpoint experiment (flat family
 shares the Isaac→mjlab gap; the walk-dance student `ppoft_vision_bigmap_walkdance.pt`
 is vision-conditioned → D4 scope).
+
+
+## D2 diagnosis (E1-E4): two failure channels (2026-12-13)
+
+The first acceptance run fell at 2.85 s on a walk-dance clip. Four probes
+partitioned the causes into two independent channels:
+
+**Channel A - the tracking error (joint 0.75-0.78 rad) is upstream (clip style
+OOD).** E1 per-joint breakdown: pre-fall group means are small and arms-
+dominant - legs 0.0915, arms 0.1404, waist 0.0762 rad - with the worst
+offenders all wrist/shoulder joints; the aggregate 0.75 rad is the 29-joint
+L2. Clip ROM (local, 1500 frames): arm joints swing 1.6-2.83 rad (left_wrist
+roll 2.827, shoulders 2.2-2.7) while legs top out at 1.41 and waist 0.36 -
+the arm-dance style is measured, not guessed. mjlab's independent run showed
+the same aggregate error (0.7542 vs 0.7573) with none of our code, so the
+checkpoint-vs-clip gap stands unchanged from D1.
+
+**Channel B - the fall is our actuator port (integration), not the policy.**
+
+| probe | gains | result |
+|---|---|---|
+| E2 hold KNEES_BENT, 10 s | ported | FELL 1.00 s |
+| E3 hold model's own `stand` keyframe | ported | FELL 1.25 s (z 0.79 -> 0.70 sag) |
+| E4 hold `stand` keyframe, same start | **stock** | **stood 10 s, z locked 0.792** |
+
+Stock actuator config (`g1.xml` default class): `kp=500 dampratio=1`,
+`armature=0.01`, forcerange +/-88/139/50/25... (identical to the mjlab values
+we ported - the efforts were never the problem). The ported gain values
+(kp 15-99, kd 1-6.4, armature J-based) are 5-30x softer than this model's
+tuning: stance sags, CoM shifts, robot tips. A dynamic policy masks soft
+gains by re-targeting 50x/s (why walking can look fine at kp=25); a static
+hold exposes them.
+
+**Fix applied:** actuator gains now default to Menagerie stock
+(`G1_PMT_GAINS_MODE=stock`, the E4-proven configuration); the mjlab
+transplant remains available under `G1_PMT_GAINS_MODE=port` for bisects.
+Forcerange stays at stock values in both modes (they match mjlab exactly).
+
+**Consequences:** (1) E1 was measured on a collapsing plant - all policy runs
+must be re-executed on stock gains before any acceptance verdict; (2) the
+zero-shot style baseline (mjlab 0.75 rad DOES NOT TRACK) still bounds D2's
+ceiling - fixing the plant fixes the fall, not the clip mismatch; (3) the
+disposition question (D3 order vs iteration) stays with the owner after the
+re-run.
