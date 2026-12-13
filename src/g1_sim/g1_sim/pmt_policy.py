@@ -445,7 +445,9 @@ class PmtTrackingPolicy:
             model.actuator_forcelimited[aid] = 1
             model.actuator_forcerange[aid, 0] = -effort
             model.actuator_forcerange[aid, 1] = effort
-            model.jnt_armature[dof] = armature
+            # Armature is stored per DOF in mjModel (mjlab sets it on the
+            # joint in the spec; hinges map 1:1 to their dof).
+            model.dof_armature[dof] = armature
 
         # --- ONNX actor (normalizer baked in by export_pmt_onnx.py) -------
         if not os.path.isfile(onnx_path):
