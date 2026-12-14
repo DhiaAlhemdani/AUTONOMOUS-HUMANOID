@@ -553,6 +553,25 @@ def build_teacher_feed(recs: list[dict]) -> dict:
     return {k: np.asarray(v, dtype=np.float32) for k, v in out.items()}
 
 
+def teacher_action_target(ref_joint_pos: np.ndarray, action: np.ndarray) -> np.ndarray:
+    """Residual action target for the transformer teacher.
+
+    PMT trains the stepping-stone/teacher family with a RESIDUAL action:
+    ``q_target = q_ref + 1.0 * action`` (PMTSteppingStoneEnvCfg.__post_init__:
+    ``actions.joint_pos.scale = 1.0`` + ``update_action_offset_with_ref =
+    True``, "residual action: q_target = q_ref + a, scale 1.0"). The flat
+    family instead uses ``q_target = default + G1_ACTION_SCALE * action``
+    (absolute) — the two mappings must not be mixed.
+    """
+    target = np.asarray(ref_joint_pos, dtype=np.float64) + \
+        np.asarray(action, dtype=np.float64)
+    if target.shape != (ACT_DIM,):
+        raise ValueError(f"teacher target shape {target.shape}, expected ({ACT_DIM},)")
+    if not np.isfinite(target).all():
+        raise RuntimeError("non-finite teacher action target")
+    return target
+
+
 def sha256_of(path: str) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -821,7 +840,9 @@ class PmtTrackingPolicy:
             [self._session.get_outputs()[0].name], feed)[0].reshape(-1)
         if action.shape != (ACT_DIM,) or not np.isfinite(action).all():
             raise RuntimeError(f"bad policy action: shape {action.shape}")
-        target = self._default + self._scale * action
+        # RESIDUAL: q_target = q_ref + action (scale 1.0) — NOT the flat
+        # default+scale mapping. See teacher_action_target().
+        target = teacher_action_target(self.clip["joint_pos"][frame], action)
         for i, aid in enumerate(self._act_index):
             self.data.ctrl[int(aid)] = target[i]
         self._prev_action = action

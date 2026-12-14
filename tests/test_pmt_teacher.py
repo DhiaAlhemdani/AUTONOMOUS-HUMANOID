@@ -17,6 +17,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "g1_sim"))
 
 from g1_sim.pmt_policy import (  # noqa: E402
+    ACT_DIM,
     BFS_BODIES,
     OBS_DIM,
     TEACHER_CMD_LEN,
@@ -30,6 +31,7 @@ from g1_sim.pmt_policy import (  # noqa: E402
     _zero_teacher_record,
     build_teacher_feed,
     load_clip,
+    teacher_action_target,
     mat_from_quat,
 )
 
@@ -322,3 +324,19 @@ def test_build_teacher_feed_windows_and_anchor_pose():
 def test_build_teacher_feed_rejects_short_history():
     with pytest.raises(RuntimeError, match="history"):
         build_teacher_feed(_synthetic_records(5))
+
+
+def test_teacher_action_target_is_residual():
+    ref = np.arange(ACT_DIM, dtype=float) * 0.01
+    act = np.full(ACT_DIM, 0.5)
+    t = teacher_action_target(ref, act)
+    np.testing.assert_allclose(t, ref + act)      # q_ref + a, scale 1.0
+    assert t.shape == (ACT_DIM,)
+
+
+def test_teacher_action_target_rejects_bad_shapes():
+    with pytest.raises(ValueError, match="shape"):
+        teacher_action_target(np.zeros(3), np.zeros(ACT_DIM))
+    with pytest.raises(RuntimeError, match="non-finite"):
+        teacher_action_target(np.zeros(ACT_DIM),
+                              np.full(ACT_DIM, np.nan))

@@ -978,3 +978,37 @@ therefore consumed 9/10 zero history tokens (out-of-distribution) → wild
 first action → slam → fall. Fix: `_TeacherHistory.push` replicates the first
 record (one-line semantic change; tests updated, 39/39 green). ONNX
 unchanged — same sha, re-run the same acceptance after pull + restart.
+
+### ④ second bug (2026-12-14): teacher is a RESIDUAL policy — `q_target = q_ref + a`
+
+After the history fix the teacher survived (walk1 2.60 s, native dance clip
+3.05 s) but the arms diverged to a persistent ~1.4 rad shoulder_roll error
+while legs tracked 0.21-0.23 rad. Per-step diag (`q/ref/tgt` column) showed
+the clip holds shoulders at ±1.64, the robot starts there, but the
+teacher's **targets sit at +0.1..+0.5 (arms down)** and the robot follows
+them — plateau error = `ref (1.64) - default (0.2) ≈ 1.44`.
+
+Source: `PMTSteppingStoneEnvCfg.__post_init__`
+(`pmt_tasks/env_cfgs/pmt/stepping_stone.py:404-405`):
+
+    # robot + residual action setup (residual action: q_target = q_ref + a, scale 1.0).
+    self.actions.joint_pos.scale = 1.0
+    self.commands.motion.update_action_offset_with_ref = True
+
+So the teacher (and the whole stepping-stone family) applies actions
+**residually on the current reference**: `q_target = q_ref + action`
+(scale 1.0, radians). The flat family uses
+`q_target = default + G1_ACTION_SCALE * action` (absolute —
+`multi_motion_flat.py:162` sets `scale = G1_ACTION_SCALE`, offset flag
+stays False), which is what the flat adapter always did. The teacher
+adapter had reused the flat mapping → every joint whose reference sits far
+from `default` (arms: 1.44 rad on shoulder_roll, 0.6-0.8 on elbows) was
+commanded ~that far off; legs partly worked because leg refs hover near
+`default`.
+
+Fix: `teacher_action_target()` in `pmt_policy.py` —
+`target = clip_joint_pos[frame] + action` — used by `_update_teacher`;
+diag's target column follows the mode. Tests 41/41. This also explains
+why the closed loop "acted as if error = 0": under a residual mapping a
+small action still targets the reference, which is exactly what the
+teacher printed while our absolute mapping dragged the arms off it.

@@ -108,10 +108,14 @@ def main() -> int:
         top = np.argsort(ja)[::-1][:3]
         top_str = " ".join(f"{BFS_JOINTS[j]}={ja[j]:.2f}" for j in top)
         qt = []
+        teacher = getattr(pmt, "_teacher", False)
         for tag, i, _rng in detail:
             q = float(sim.data.qpos[int(pmt._qpos_index[i])])
             r = float(pmt.clip["joint_pos"][pmt._last_frame, i])
-            tgt = float(pmt._default[i] + pmt._scale[i] * a[i])
+            if teacher:
+                tgt = r + float(a[i])            # residual: q_ref + action
+            else:
+                tgt = float(pmt._default[i] + pmt._scale[i] * a[i])
             qt.append(f"{tag} {q:+.2f}/{r:+.2f}/{tgt:+.2f}")
         print(f"[d] n={n:4d} t={n * 0.02:5.2f}s z={z:.3f} "
               f"joint={err['joint']:.3f} anchor={err['anchor']:.3f} "
