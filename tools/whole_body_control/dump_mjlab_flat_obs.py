@@ -78,6 +78,11 @@ def main() -> int:
     ap.add_argument("--motion", required=True, help="mjlab-ORDER npz")
     ap.add_argument("--steps", type=int, default=6)
     ap.add_argument("--out", default="/tmp/mjlab_flat_obs.npz")
+    ap.add_argument("--neutral", action="store_true",
+                    help="controlled config matching g1_sim: foot friction "
+                         "pinned to 0.6, no torso CoM offset, no encoder "
+                         "bias, no joint RSI noise (default eval draws "
+                         "friction U(0.3,1.2), CoM +/-5cm, joints +/-0.1)")
     args = ap.parse_args()
 
     device = "cuda:0" if torch.cuda.is_available() else "cpu"
@@ -91,6 +96,14 @@ def main() -> int:
     cfg = unitree_g1_flat_tracking_env_cfg(play=True)
     cfg.scene.num_envs = 1
     cfg.commands["motion"].motion_file = args.motion
+    if args.neutral:
+        # Match g1_sim's fixed setup (see module docstring): the default
+        # eval config draws foot friction U(0.3,1.2), shifts torso CoM by
+        # +/-5 cm, randomises encoder bias +/-0.01 and joint RSI +/-0.1.
+        cfg.events["foot_friction"].params["ranges"] = (0.6, 0.6)
+        cfg.events.pop("base_com", None)
+        cfg.events.pop("encoder_bias", None)
+        cfg.commands["motion"].joint_position_range = (0.0, 0.0)
     # Actor sees the PMT 286-dim critic layout, uncorrupted (== eval script).
     cfg.observations["actor"] = ObservationGroupCfg(
         terms=dict(cfg.observations["critic"].terms),
@@ -165,6 +178,14 @@ def main() -> int:
                       f"{BFS[j]}={jp_row[j]:+.4f}")
             act = policy(o_bfs)
             obs, _rew, _term, _trunc, _extra = env.step(act)
+            z = float(robot.data.root_link_pos_w[0, 2])
+            if z < 0.30:
+                print(f"[o] FELL at step {i + 1} t={(i + 1) * 0.02:.2f}s "
+                      f"(z={z:.3f})")
+                break
+        else:
+            print(f"[o] survived {args.steps} steps "
+                  f"({args.steps * 0.02:.2f}s), no fall")
 
     np.savez(args.out, obs=np.stack(rows))
     print(f"[d] dumped {len(rows)} obs rows -> {args.out}")
