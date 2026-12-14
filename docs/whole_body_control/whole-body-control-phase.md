@@ -1012,3 +1012,60 @@ diag's target column follows the mode. Tests 41/41. This also explains
 why the closed loop "acted as if error = 0": under a residual mapping a
 small action still targets the reference, which is exactly what the
 teacher printed while our absolute mapping dragged the arms off it.
+
+### ⑤ closed-loop gap isolated to the physics engine (2026-12-14)
+
+The flat MLP (`pmt_flat_policy.onnx`, sha `e8423eac…f6d4`) on walk1 is the
+apples-to-apples case (mjlab E5 survived 30 s with the same ONNX + clip).
+g1_sim fell at 3.30 s; a solver-match patch (`704074c`: PMT ctor now sets
+`timestep=0.005`, `integrator=implicitfast`, `iterations=10`,
+`ls_iterations=20` — the exact `tracking_env_cfg` values, before the 20 ms
+ratio check) raised it to **4.50 s**. Final matrix:
+
+| loop | plant | result |
+|---|---|---|
+| mjlab (`--neutral`: friction 0.6, no CoM/encoder/RSI draws) | mjlab scene | **30.00 s ✅** |
+| g1_sim adapter | container scene | 4.50 s ❌ |
+| g1_sim adapter | mjlab scene (export) | **3.98 s ❌** |
+
+**Two-sided obs dump proves the adapter's inputs are clean.**
+`diag_pmt_teacher.py --dump-obs` (side A) vs
+`tools/whole_body_control/dump_mjlab_flat_obs.py` (side B, mjlab env +
+ckpt MLP, actor=critic terms, no corruption): at the reset state every
+slice matches — `jp` 1.4678 exact, `body_pos` 0.7946 exact, `jv`/`ang`
+bit-exact, `command` = motion arrays at `time_steps` exactly
+(2.5766/1.6627). All n=1 deltas are mjlab-side harness artifacts: its
+first obs is at `time_steps=1` (reset path runs `_update_command` →
+`+1`) and `play` never clears `joint_position_range=(-0.1,0.1)` (±0.1
+rad RSI noise; our reset is the exact clip pose). Converter
+`pmt_npz_to_mjlab.py` = pure permutation (max-invariant).
+
+**mjlab eval config is stochastic by default** (not cleared by `play=True`
+except push_robot/pose/velocity): `foot_friction` startup draws
+U(0.3,1.2) on the 14 foot strips, `base_com` shifts torso CoM ±(0.025,
+0.05, 0.05), `encoder_bias` ±0.01. E5's 30 s was one sample; the neutral
+control shows 30 s holds without any of it, so draw-luck is refuted.
+
+**Eliminated this round:** obs layout/order/content (bit-clean vs
+oracle), converter values, action clip (mjlab `cfg.clip=None` — same
+`default + scale·a` unbounded formula), normalizer (baked with identical
+`(x−mean)/(std+1e-8)`), reset draws, plant/feet geometry (mjlab scene
+still 3.98 s), solver/timestep/integrator (real but partial gain).
+
+**Verdict:** with inputs, config and plant all matched, the residual is
+**cross-engine closed-loop divergence — mujoco_warp (f32, GPU) vs CPU
+MuJoCo 3.3.7** — a documented upstream phenomenon: same policy, bit-
+identical single-step forces, yet 99.6% (warp) vs 87.4% (CPU) success
+(google-deepmind/mujoco#3663). Consistent with PMT's own README
+("exact closed-loop transfer to a different physics engine may need a
+short fine-tune") and the sim2sim literature (armature/delay/sysid
+playbooks — our gains/scales/armature(0)/delay already match).
+
+**D2 options (owner decision):** (a) short fine-tune/distillation of the
+flat+teacher checkpoints on the g1_sim engine (cluster GPU — touches the
+parked D5 scope); (b) accept D2 with the engine caveat in the adapter
+docstring and a demonstrated duration of ~4 s (below the stated
+duration); (c) keep holosoma as the active controller (per the role
+direction) until (a) lands. Tooling for either path: `--dump-obs` npz
+side A (`/tmp/flat_obs_g1sim.npz`, 225 rows) + side B
+(`/tmp/mjlab_flat_neutral.npz`, 1500 rows) for trajectory-level diffs.
