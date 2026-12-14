@@ -430,8 +430,12 @@ def _zero_teacher_record() -> dict:
 class _TeacherHistory:
     """Per-policy-step history ring, Isaac CircularBuffer semantics.
 
-    Index 0 = oldest, newest last; slots before the first pushed frame are
-    zero records (Isaac zero-fills a fresh history buffer).
+    Index 0 = oldest, newest last. Isaac's CircularBuffer RESET zeroes the
+    buffer and arms ``_need_reset``; the FIRST append then backfills every
+    slot with that observation (``torch.where(is_first_push, data, buffer)``,
+    circular_buffer.py) — so a fresh history is ``[x0, x0, ..., x0]``, never
+    zeros. Before the first push this ring returns zero records (state the
+    adapter never reads: it pushes before building the feed).
     """
 
     def __init__(self, depth: int = TEACHER_HIST):
@@ -439,13 +443,19 @@ class _TeacherHistory:
         self._recs: list[dict] = []
 
     def push(self, rec: dict) -> None:
+        if not self._recs:
+            # Isaac first-push backfill: replicate the first observation
+            # across the whole window, then shift normally.
+            self._recs = [rec] * self.depth
+            return
         self._recs.append(rec)
         if len(self._recs) > self.depth:
             del self._recs[: len(self._recs) - self.depth]
 
     def frames(self) -> list[dict]:
-        pad = [_zero_teacher_record()] * (self.depth - len(self._recs))
-        return pad + self._recs
+        if not self._recs:
+            return [_zero_teacher_record()] * self.depth
+        return list(self._recs)
 
 
 def _teacher_windows(clip: dict, frame: int, anchor_i: int):

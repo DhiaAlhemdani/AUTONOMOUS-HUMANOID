@@ -184,38 +184,50 @@ def test_teacher_windows_clamp_at_clip_end(tmp_path):
 # History ring (Isaac CircularBuffer semantics)
 # ---------------------------------------------------------------------------
 
-def test_history_ring_zero_pads_then_oldest_first():
-    hist = _TeacherHistory()
-    frames = hist.frames()
-    assert len(frames) == TEACHER_HIST
-    assert all(np.all(r["flat"] == 0) for r in frames[:TEACHER_HIST])
-    rec = {"flat": np.ones(OBS_DIM), "g": np.ones(3),
-           "cmd": np.ones((21, 38)), "delta": np.ones((21, 3)),
-           "sonic": np.ones(580)}
-    hist.push(rec)
-    frames = hist.frames()
-    assert np.all(frames[0]["flat"] == 0)        # oldest slot still zero
-    assert np.all(frames[-1]["flat"] == 1)       # newest last
-    for _ in range(TEACHER_HIST + 5):
-        hist.push(rec)
-    frames = hist.frames()
-    assert len(frames) == TEACHER_HIST
-    assert np.all(frames[0]["flat"] == 1)        # depth respected
+def _rec(v):
+    return {"flat": np.full(OBS_DIM, v), "g": np.full(3, v),
+            "cmd": np.full((21, 38), v), "delta": np.full((21, 3), v),
+            "sonic": np.full(580, v)}
 
 
-def test_history_ring_partial_history_feeds_with_zero_padding():
-    # Isaac zero-fills a fresh history buffer: before the first frames the
-    # feed must still be buildable, with zeros in the oldest slots.
+def test_history_ring_first_push_backfills_like_isaac():
+    # Isaac CircularBuffer: reset zeroes + arms backfill; the first append
+    # replicates that observation across the whole window (never zeros).
     hist = _TeacherHistory()
-    rec = _zero_teacher_record()
-    rec["flat"] = np.full(OBS_DIM, 7.0)
-    rec["sonic"] = np.full(580, 7.0)
-    hist.push(rec)
+    assert all(np.all(r["flat"] == 0) for r in hist.frames())  # pre-push only
+    hist.push(_rec(1.0))
+    frames = hist.frames()
+    assert len(frames) == TEACHER_HIST
+    assert all(np.all(r["flat"] == 1.0) for r in frames)       # backfilled
+
+
+def test_history_ring_slides_oldest_first_after_backfill():
+    hist = _TeacherHistory()
+    hist.push(_rec(1.0))                    # backfill: [1 x10]
+    hist.push(_rec(2.0))                    # [1 x9, 2]
+    frames = hist.frames()
+    assert np.all(frames[0]["flat"] == 1.0)
+    assert np.all(frames[-1]["flat"] == 2.0)
+    for i in range(3, 13):                  # push until 1 slides out
+        hist.push(_rec(float(i)))
+    frames = hist.frames()
+    assert len(frames) == TEACHER_HIST
+    assert np.all(frames[0]["flat"] == 3.0)  # oldest kept is3
+    assert np.all(frames[-1]["flat"] == 12.0)
+
+
+def test_history_ring_single_push_feed_is_fully_backfilled():
+    # After the first push Isaac's window is [x0 x10]: every history slot
+    # (oldest command frame through newest actions) must carry that record.
+    hist = _TeacherHistory()
+    hist.push(_rec(7.0))
     feed = build_teacher_feed(hist.frames())
     policy = feed["policy"][0].astype(np.float64)
-    assert policy[0] == 0.0            # oldest (zero-padded) command frame
-    assert policy[580] == 7.0          # robot_motion = current SONIC window
+    assert policy[0] == 7.0            # oldest command frame = x0 (backfill)
+    assert policy[580] == 7.0          # robot_motion = SONIC window
     assert policy[-1] == 7.0           # newest actions frame
+    ph = feed["proprio_history"][0]
+    assert np.all(ph == 7.0)           # whole proprio history backfilled too
 
 
 # ---------------------------------------------------------------------------

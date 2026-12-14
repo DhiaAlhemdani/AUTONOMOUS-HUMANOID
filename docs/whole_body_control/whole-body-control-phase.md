@@ -949,13 +949,32 @@ the three normalizers (actor/history/command) are ordinary state-dict buffers.
         --log /tmp/pmt_teacher_walk1.json \
         < tools/whole_body_control/run_pmt_acceptance.py
 
-**Caveats / open**: (a) no reference parity for the teacher — a wrong history
-order or window convention would show up only as poor tracking, so the first
-walk1 run is also the contract's empirical check (flip history order is the
-first suspect if it flails immediately); (b) history zero-fill before the
-first frames assumes Isaac's fresh `CircularBuffer` reads zeros (only affects
-the first 0.2 s); (c) the teacher expects the 7-key npz (PMT format) —
-`walk1_subject1.npz` and the dance clips satisfy it; (d) teacher obs assembly
-reuses the flat per-frame 286 vector term-for-term (the flat layout was
-validated by the mjlab parity work), so only g_proj + the windows are new
-quantities.
+**Caveats / open**: (a) no reference parity for the teacher — a wrong
+window convention would show up only as poor tracking; (b) history reset
+semantics are now VERIFIED from IsaacLab source: `reset()` calls
+`compute(update_history=True)` and `CircularBuffer` backfills the first
+append across the whole window, so a fresh history is `[x0 x10]`, never
+zeros (see the 2026-12-14 fix below); (c) the teacher expects the 7-key npz
+(PMT format) — `walk1_subject1.npz` and the dance clips satisfy it; (d)
+teacher obs assembly reuses the flat per-frame 286 vector term-for-term (the
+flat layout was validated by the mjlab parity work), so only g_proj + the
+windows are new quantities.
+
+### ④ first teacher acceptance (2026-12-14): FELL 0.35 s — history backfill bug, fixed
+
+Export GREEN on the laptop (`walkdance_bigmap_teacher.pt` strict-loaded at
+exactly 3.3M params → cfg reconstruction confirmed; parity 9.5e-06; sha
+`40d3fd9a050926bc5507438e9c6b90fedc02f61d1b20b84e7ea9bb8d0a1b04e5`).
+Acceptance (`policy_kind: teacher` ✓, port gains, walk1): upright start
+(z=0.786, anchor 0.029 m) but joints already 2.66 rad off at t=0.05 s
+(worst right_elbow 0.96), **FELL at 0.35 s**.
+
+Root cause (IsaacLab source): the ring zero-padded a fresh history, but
+Isaac's `ManagerBasedEnv.reset()` computes with `update_history=True` and
+`CircularBuffer.append` backfills the first push across all slots
+(`torch.where(is_first_push, data, buffer)`) → training history is
+`[x0 x10]`, `[x0 x9, x1]`, … — **never zeros**. The adapter's first actions
+therefore consumed 9/10 zero history tokens (out-of-distribution) → wild
+first action → slam → fall. Fix: `_TeacherHistory.push` replicates the first
+record (one-line semantic change; tests updated, 39/39 green). ONNX
+unchanged — same sha, re-run the same acceptance after pull + restart.
