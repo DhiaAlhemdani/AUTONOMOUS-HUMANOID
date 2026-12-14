@@ -108,9 +108,10 @@ def main() -> int:
     # and the policy's command-history input.
     _fps = float(_clip["fps"])
     _dj = np.diff(_jp, axis=0) * _fps
+    _jv = np.asarray(pmt.clip["joint_vel"], dtype=float)
     print(f"[d] clip vel check: joint max|jv-d(jp)dt|="
-          f"{np.abs(_jp and _jp[1:] * 0 + (np.asarray(pmt.clip['joint_vel'])[1:] - _dj)).max():.3f} "
-          f"rad/s (jv max {np.abs(np.asarray(pmt.clip['joint_vel'])).max():.3f})")
+          f"{np.abs(_jv[1:] - _dj).max():.3f} "
+          f"rad/s (jv max {np.abs(_jv).max():.3f})")
     _db = np.diff(_bpw, axis=0) * _fps
     _blv = np.asarray(pmt.clip["body_lin_vel_w"], dtype=float)
     print(f"[d] clip vel check: lin  max|blv-d(bp)dt|="
