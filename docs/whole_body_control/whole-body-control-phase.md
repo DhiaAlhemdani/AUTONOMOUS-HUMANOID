@@ -839,3 +839,33 @@ vision families / SONIC / perceptive token trackers). `scripts/` holds
 train/play/mjlab eval+view+smoke, `pmt_npz_to_mjlab.py`,
 `download_robot_assets.py`, `precompute_motion_prior.py`, bfm_zero +
 sonic_test + submit/train_pmt. `tests/` = 37 files incl. phase gates.
+
+### E5 - mjlab parity on walk1 (2026-12-13): survives 30 s, ALSO does not track
+
+Command (laptop, mjlab-venv, D1 runbook): `mjlab_eval_pmt_ckpt.py --ckpt
+multimotionv2_flat.pt --motion walk1_mjlab.npz --steps 1500 --num-envs 16`
+(30 s, actor obs 286 / act 29 as expected). Results verbatim:
+
+```
+[track] joint_pos err  mean=0.6851 rad  final=0.7949
+[track] anchor_pos err mean=0.4068 m    final=0.7244
+[track] body_pos  err  mean=0.0371 m    final=0.0387
+PHASE D: DOES NOT TRACK ❌  (joint 0.685 rad, body 0.037 m)
+```
+
+Two conclusions, one per failure channel:
+
+1. **Tracking ceiling is upstream, proven on PMT's own engine:** mjlab +
+   PMT's eval script + their checkpoint + a flat walk clip = joint 0.685
+   rad >> 0.3. D2's joint gate cannot pass zero-shot on ANY engine; only a
+   stronger ckpt (uniform 46.4?) or the parked fine-tune (D5) can move it.
+2. **The fall IS our plant:** mjlab held 30 s upright on the same clip
+   (body err bounded 0.039 m at the final frame) where g1_sim fell at
+   4.15 s, and mjlab's anchor lag grows ~2x slower (0.72 m at 30 s vs our
+   1.0 m at 3 s). Plant parity (feet/scene/solver) is the remaining
+   integration work for the no-fall criterion.
+
+**uniform_flat export (queue item ②):** GREEN - sha256
+`888571be8e70a49d28ac1dc360559c7f218e9d0e1a960b07dfb22eb7337210fe`,
+ORT parity 3.338e-06, arch identical (286 -> 512/256/128 -> 29), same 5
+zero-std dims. Acceptance run pending (container restart wiped /tmp).
