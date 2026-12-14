@@ -54,7 +54,7 @@ def main() -> int:
     # --- scene / plant snapshot ---------------------------------------
     print(f"[c] timestep={model.opt.timestep} iterations={model.opt.iterations} "
           f"ls_iterations={model.opt.ls_iterations} "
-          f"solref={np.asarray(model.opt.solref)}")
+          f"o_solref={np.asarray(model.opt.o_solref)} o_solimp={np.asarray(model.opt.o_solimp)}")
     foot_ids = [int(mj.mj_name2id(model, mj.mjtObj.mjOBJ_BODY, b))
                 for b in FOOT_BODIES]
     foot_geoms: list[int] = []
