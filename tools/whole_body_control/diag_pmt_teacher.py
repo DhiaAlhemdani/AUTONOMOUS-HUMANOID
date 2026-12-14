@@ -75,7 +75,9 @@ def main() -> int:
     detail = []
     for name in ("left_shoulder_roll_joint", "right_shoulder_roll_joint",
                  "left_elbow_joint", "right_elbow_joint",
-                 "left_hip_yaw_joint", "right_hip_yaw_joint",
+                 "waist_pitch_joint", "waist_roll_joint",
+                 "left_hip_pitch_joint", "left_hip_yaw_joint",
+                 "left_knee_joint",
                  "left_ankle_pitch_joint", "right_ankle_pitch_joint"):
         i = BFS_JOINTS.index(name)
         jid = _mj.mj_name2id(sim.model, _mj.mjtObj.mjOBJ_JOINT, name)
@@ -86,6 +88,20 @@ def main() -> int:
               f"ctrl[{int(pmt._act_index[i])}] limits=[{rng[0]:+.2f},{rng[1]:+.2f}] "
               + (f"map=q_ref+1.0*a" if getattr(pmt, "_teacher", False)
                  else f"scale={pmt._scale[i]:.3f}"))
+    # Reference overview: is the CLIP itself violent where we diverge?
+    _bpw = np.asarray(pmt.clip["body_pos_w"], dtype=float)
+    rz = _bpw[:, 0, 2]
+    print(f"[d] clip: steps={int(pmt.clip['steps'])} "
+          f"ref_pelvis_z min={rz.min():.3f} (step {int(rz.argmin())}) "
+          f"max={rz.max():.3f} (step {int(rz.argmax())})")
+    _jp = np.asarray(pmt.clip["joint_pos"], dtype=float)
+    for _name in ("waist_pitch_joint", "waist_roll_joint",
+                  "left_hip_pitch_joint", "left_knee_joint",
+                  "left_ankle_pitch_joint"):
+        _i = BFS_JOINTS.index(_name)
+        _c = _jp[:, _i]
+        print(f"[d] clip {_name}: q_ref min={_c.min():+.2f} "
+              f"max={_c.max():+.2f} mean={_c.mean():+.2f}")
     hold = args.hold_frame
     real_update = pmt.update
     state = {"n": 0, "fell": False}
@@ -104,6 +120,7 @@ def main() -> int:
         ja = np.asarray(err["joint_abs"], dtype=float)
         a = np.asarray(pmt._prev_action, dtype=float)
         z = float(sim.data.qpos[base + 2])
+        refz = float(_bpw[pmt._last_frame, 0, 2])
         parts = []
         for gname, idx in groups:
             parts.append(f"{gname}: a_max={np.abs(a[idx]).max():5.2f}"
@@ -125,7 +142,7 @@ def main() -> int:
             else:
                 tgt = float(pmt._default[i] + pmt._scale[i] * a[i])
             qt.append(f"{tag} {q:+.2f}/{r:+.2f}/{tgt:+.2f}")
-        print(f"[d] n={n:4d} t={n * 0.02:5.2f}s z={z:.3f} "
+        print(f"[d] n={n:4d} t={n * 0.02:5.2f}s z={z:.3f} refz={refz:.3f} "
               f"joint={err['joint']:.3f} anchor={err['anchor']:.3f} "
               f"body={err['body']:.3f} | " + "  ".join(parts)
               + f" | a_top: {a_str}"
