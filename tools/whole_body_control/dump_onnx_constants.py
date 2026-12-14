@@ -20,6 +20,9 @@ import numpy as np
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--onnx", required=True)
+    ap.add_argument("--clip", default=None,
+                    help="motion npz: compare its joint means against the "
+                         "training normalizer's q_ref stats (order/scale check)")
     args = ap.parse_args()
 
     try:
@@ -67,6 +70,36 @@ def main() -> int:
                 shown += 1
     if shown == 0:
         print("[dump] NOTHING FOUND -- normalization may be absent from graph")
+
+    if args.clip:
+        # training q_ref stats live in command_obs_normalizer._mean/_std,
+        # dims 9..37 of the 41-vector [v3 w3 g3 q29].
+        cmean = cstd = None
+        for init in m.graph.initializer:
+            arr = numpy_helper.to_array(init)
+            if init.name.endswith("command_obs_normalizer._mean"):
+                cmean = arr.reshape(-1)[9:38]
+            if arr.shape == (1, 41) and not init.name.endswith("_mean"):
+                cstd = arr.reshape(-1)[9:38]  # divisor = std
+        if cmean is None or cstd is None:
+            print("[cmp] command normalizer stats not found")
+            return 1
+        data = np.load(args.clip)
+        jp = np.asarray(data["joint_pos"], dtype=np.float64)
+        mclip, sclip = jp.mean(0), jp.std(0)
+        print(f"[cmp] {'j':>3} {'clip_mean':>10} {'train_mean':>10} "
+              f"{'d_mean':>8} {'clip_std':>9} {'train_std':>10}  flag")
+        bad = 0
+        for i in range(min(29, len(mclip))):
+            dm = mclip[i] - cmean[i]
+            flag = ""
+            if abs(dm) > 0.30:
+                flag = "<-- MISMATCH"
+                bad += 1
+            print(f"[cmp] {i:2d} {mclip[i]:+10.3f} {cmean[i]:+10.3f} "
+                  f"{dm:+8.3f} {sclip[i]:9.3f} {cstd[i]:10.3f}  {flag}")
+        print(f"[cmp] {bad} joints with |d_mean| > 0.30 "
+              f"({'ORDER/ZERO MISMATCH' if bad else 'clip matches training'})")
     return 0
 
 
