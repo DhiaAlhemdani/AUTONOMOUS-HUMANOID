@@ -157,6 +157,7 @@ def main() -> int:
             if "pelvis" in BFS_BODIES else 0
         _clip = pmt.clip
         _f = pmt._last_frame
+        robot = pmt._robot_state()
         _cai = pmt._clip_anchor_i
         _R = mat_from_quat(_clip["body_quat_w"][_f, _pelvis])
         _live = build_obs(
