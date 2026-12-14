@@ -868,4 +868,23 @@ Two conclusions, one per failure channel:
 **uniform_flat export (queue item ②):** GREEN - sha256
 `888571be8e70a49d28ac1dc360559c7f218e9d0e1a960b07dfb22eb7337210fe`,
 ORT parity 3.338e-06, arch identical (286 -> 512/256/128 -> 29), same 5
-zero-std dims. Acceptance run pending (container restart wiped /tmp).
+zero-std dims.
+
+### ② / ②b - uniform_flat on both engines (2026-12-14): worse everywhere
+
+| | mjlab (PMT engine) | g1_sim (our plant) |
+|---|---|---|
+| original (40.9) | survive 30 s, joint **0.685** ❌, anchor 0.41/0.72 m | FELL 4.15 s, joint ~0.8 ❌ |
+| uniform (46.4) | survive 30 s, joint **0.787** ❌, anchor 1.42/1.11 m | **FELL 1.60 s** ❌, legs first (right_knee 1.52 @1 s; legs mean 0.26 rad) |
+
+uniform run stamps: ours 2026-12-14T15:18:25Z (gains_mode port, walk1,
+sha 888571be...); mjlab `e5b_mjlab_uniform_walk1.txt` (1500 steps, 16 envs,
+obs 286/act 29, terminations time_out+anchor_pos+anchor_ori+ee_body_pos).
+
+**Conclusions:** (1) the higher training reward does not transfer - uniform
+is worse on BOTH engines; checkpoint swapping within the same contract does
+not move the 0.3 gate; (2) zero-shot joint < 0.3 is unreachable with the
+shipped flat family (2 ckpts x 2 engines, all DOES NOT TRACK), so D2's
+joint gate requires either the teacher/other-architecture ckpt (④) or the
+parked fine-tune (D5); (3) the stability gap remains ours (both ckpts
+survive mjlab 30 s; both fall on g1_sim - uniform faster at 1.60 s).
