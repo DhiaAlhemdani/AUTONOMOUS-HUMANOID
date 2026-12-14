@@ -67,6 +67,34 @@ def main() -> int:
     print(f"[c] foot z@reset: L={data.xpos[foot_ids[0]][2]:+.4f} "
           f"R={data.xpos[foot_ids[1]][2]:+.4f} (0=ground, <0=penetration)")
 
+    # joint-level damping/frictionloss (URDF leftovers would add phase lag
+    # vs training/mjlab, which have none) + foot geom detail.
+    damp = np.asarray(model.dof_damping)
+    fro = np.asarray(model.dof_frictionloss)
+    print(f"[c] dof_damping: max={damp.max():.4f} sum={damp.sum():.4f} "
+          f"nonzero={int((damp > 0).sum())}/{model.nv} | "
+          f"frictionloss: max={fro.max():.4f} nonzero={int((fro > 0).sum())}")
+    leg_dof_ids = []
+    for bid, name in zip(foot_ids, FOOT_BODIES):
+        gids = [g for g in range(model.ngeom) if int(model.geom_bodyid[g]) == bid]
+        for g in gids:
+            gtype = int(model.geom_type[g])
+            size = np.asarray(model.geom_size[g])
+            pos = np.asarray(data.geom_xpos[g])
+            fr = np.asarray(model.geom_friction[g])
+            # approximate lowest point: box -> z-size2; capsule/sphere -> z-size0
+            if gtype == 6:      # mjGEOM_BOX
+                bottom = pos[2] - size[2]
+            elif gtype in (2, 5):  # SPHERE/CAPSULE (capsule along local z)
+                bottom = pos[2] - size[0]
+            else:
+                bottom = float("nan")
+            print(f"[c] foot geom[{g}] type={gtype} size={np.round(size,4)} "
+                  f"z={pos[2]:.4f} bottom~{bottom:+.4f} "
+                  f"condim={int(model.geom_condim[g])} "
+                  f"friction={fr[0]:.2f}/{fr[1]:.2f}/{fr[2]:.2f} "
+                  f"solref={np.asarray(model.geom_solref[g])}")
+
     leg_dofs, leg_limits, leg_kp = [], [], []
     for aid in range(model.nu):
         aname = mj.mj_id2name(model, mj.mjtObj.mjOBJ_ACTUATOR, aid) or ""
