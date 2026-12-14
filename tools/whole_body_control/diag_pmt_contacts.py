@@ -89,6 +89,13 @@ def main() -> int:
                 bottom = pos[2] - size[0]
             else:
                 bottom = float("nan")
+            if gtype == 7:      # mjGEOM_MESH: true lowest vertex in world
+                mid = int(model.geom_dataid[g])
+                va, vn = int(model.mesh_vertadr[mid]), int(model.mesh_vertnum[mid])
+                v = np.asarray(model.mesh_vert[va:va + vn], dtype=float)
+                xmat = np.asarray(model.geom_xmat[g], dtype=float).reshape(3, 3)
+                wz = (v @ xmat.T + pos)[:, 2]
+                bottom = float(wz.min())
             print(f"[c] foot geom[{g}] type={gtype} size={np.round(size,4)} "
                   f"z={pos[2]:.4f} bottom~{bottom:+.4f} "
                   f"condim={int(model.geom_condim[g])} "

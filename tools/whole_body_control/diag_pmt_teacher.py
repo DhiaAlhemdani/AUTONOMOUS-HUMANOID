@@ -103,6 +103,19 @@ def main() -> int:
         _c = _jp[:, _i]
         print(f"[d] clip {_name}: q_ref min={_c.min():+.2f} "
               f"max={_c.max():+.2f} mean={_c.mean():+.2f}")
+    # Clip internal consistency: velocity fields vs numerical derivative of
+    # the position fields. Inconsistent fields corrupt both the reset state
+    # and the policy's command-history input.
+    _fps = float(_clip["fps"])
+    _dj = np.diff(_jp, axis=0) * _fps
+    print(f"[d] clip vel check: joint max|jv-d(jp)dt|="
+          f"{np.abs(_jp and _jp[1:] * 0 + (np.asarray(pmt.clip['joint_vel'])[1:] - _dj)).max():.3f} "
+          f"rad/s (jv max {np.abs(np.asarray(pmt.clip['joint_vel'])).max():.3f})")
+    _db = np.diff(_bpw, axis=0) * _fps
+    _blv = np.asarray(pmt.clip["body_lin_vel_w"], dtype=float)
+    print(f"[d] clip vel check: lin  max|blv-d(bp)dt|="
+          f"{np.abs(_blv[1:] - _db).max():.3f} "
+          f"m/s (blv max {np.abs(_blv).max():.3f})")
     hold = args.hold_frame
     real_update = pmt.update
     state = {"n": 0, "fell": False}
