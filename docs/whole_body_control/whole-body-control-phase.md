@@ -888,3 +888,73 @@ shipped flat family (2 ckpts x 2 engines, all DOES NOT TRACK), so D2's
 joint gate requires either the teacher/other-architecture ckpt (④) or the
 parked fine-tune (D5); (3) the stability gap remains ours (both ckpts
 survive mjlab 30 s; both fall on g1_sim - uniform faster at 1.60 s).
+
+### ④ - Teacher integration (2026-12-14): `walkdance_bigmap_teacher.pt`
+
+**Decision** (ask_user `d2_next`, option "teacher"): the flat family is closed
+for the 0.3 gate (②/②b: uniform worse on both engines), so D2's next lever is
+the reward-86.6 `walkdance_bigmap_teacher.pt` — a `TransformerActorCritic`
+with 10-frame proprio history + 21-frame command window (trained on the
+walk_dance optimized clips, i.e. the clip family we own). No mjlab eval
+builder exists for it → no cheap parity; acceptance = the walk1 D2 gate on
+g1_sim.
+
+**Input contract** (reverse-engineered from the PMT repo; every number cites
+its defining source in `tools/whole_body_control/export_pmt_teacher_onnx.py`):
+
+| ONNX input | shape | source |
+|---|---|---|
+| `policy` | [1, 3440] | `SteppingStoneObservationsCfg.PolicyCfg`, history 10 per term (`robot_motion`=1, 580-dim SONIC future window t+0..t+45 stride 5), terms time-major oldest-first (`history_newest_first=False`) |
+| `proprio` | [1, 93] | `mdp.proprio` = [g_proj, ang_vel, q_rel, dq_rel, last_action] |
+| `proprio_history` | [1, 10, 93] | `ProprioHistoryCfg` (flatten off) |
+| `command_window` | [1, 21, 38] | `get_command_window`: t-10..t+10 clamped, [v_ref_b, w_ref_b, g_ref_b, q_ref] in the clip anchor frame |
+| `motion_anchor_delta_window` | [1, 21, 3] | `get_motion_anchor_delta_window`: R_anchor(t)^T (p_k - p_t) |
+| `anchor_body_pose` | [1, 126] | `AnchorBodyPoseCfg` body_pos+body_ori (for the anchor estimator head) |
+
+Anchor = `torso_link` (same constant as the flat adapter); tracked bodies =
+the same 14-name list; actor input additionally carries the in-graph
+`vel_hat`/`anchor_hat` (`use_vel_estimator/use_anchor_estimator=True`), and
+the three normalizers (actor/history/command) are ordinary state-dict buffers.
+
+**Built** (all on `arena/3ce73da6-autonomous-humanoid`):
+- `tools/whole_body_control/export_pmt_teacher_onnx.py` — constructs the
+  transformer from verified cfg values, `load_state_dict(strict)` as the
+  dimension check, exports 6 inputs → `action`, torch-vs-ORT parity, prints
+  `G1_PMT_TEACHER_ONNX_SHA256=`.
+- `src/g1_sim/g1_sim/pmt_policy.py` — auto-detects the teacher model from the
+  ONNX input count (1 input = flat, 6 = teacher); teacher path adds the
+  Isaac-faithful history ring (zero-padded, oldest-first), clip-side window
+  builders (7-key npz now read: `body_lin_vel_w`/`body_ang_vel_w`), projected
+  gravity, and the same gains/port plant + action mapping as flat.
+- `tools/whole_body_control/run_pmt_acceptance.py` — stamp now records
+  `policy_kind: flat|teacher`.
+- `tests/test_pmt_teacher.py` — 18 tests (windows incl. clamping, ring,
+  feed layout term-by-term, 7-key clip); suite green: 38/38 with the flat
+  tests.
+
+**Runbook (laptop)** — export, then re-stage + acceptance:
+
+    source ~/mjlab-venv/bin/activate
+    pip install tensordict GitPython          # once, if missing
+    python3 tools/whole_body_control/export_pmt_teacher_onnx.py \
+        --checkpoint ~/PMT/checkpoints/pretrained/walkdance_bigmap_teacher.pt \
+        --out ~/g1_pmt/pmt_teacher.onnx
+    # container: pull + restart + re-stage /tmp (onnx + walk1 npz), then
+    SHA=$(sed -n 's/.*G1_PMT_TEACHER_ONNX_SHA256=//p' ~/g1_pmt/export_teacher.log)
+    docker --context default exec -i \
+        -e "G1_PMT_TEACHER_ONNX_SHA256=$SHA" -e G1_PMT_GAINS_MODE=port g1-sim \
+        /glim-gpu-entrypoint.sh python3 - \
+        --onnx /tmp/pmt_teacher.onnx --clip /tmp/walk1_subject1.npz \
+        --log /tmp/pmt_teacher_walk1.json \
+        < tools/whole_body_control/run_pmt_acceptance.py
+
+**Caveats / open**: (a) no reference parity for the teacher — a wrong history
+order or window convention would show up only as poor tracking, so the first
+walk1 run is also the contract's empirical check (flip history order is the
+first suspect if it flails immediately); (b) history zero-fill before the
+first frames assumes Isaac's fresh `CircularBuffer` reads zeros (only affects
+the first 0.2 s); (c) the teacher expects the 7-key npz (PMT format) —
+`walk1_subject1.npz` and the dance clips satisfy it; (d) teacher obs assembly
+reuses the flat per-frame 286 vector term-for-term (the flat layout was
+validated by the mjlab parity work), so only g_proj + the windows are new
+quantities.

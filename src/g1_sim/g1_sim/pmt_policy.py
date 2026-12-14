@@ -70,6 +70,51 @@ import numpy as np
 
 OBS_DIM = 286
 ACT_DIM = 29
+
+# --- teacher (TransformerActorCritic) layout ------------------------------
+# Full contract + per-number sources: tools/whole_body_control/
+# export_pmt_teacher_onnx.py. Dims verified against walkdance_bigmap_teacher
+# (PMT pmt_tasks/agent_cfgs/transformer.py G1SteppingStonePPORunnerCfg +
+# env_cfgs/pmt/stepping_stone.py observation groups).
+TEACHER_HIST = 10            # history_length of PolicyCfg / ProprioHistoryCfg
+TEACHER_CMD_LEN = 21         # 2 * command half_window(10) + 1
+TEACHER_INPUT_DIMS = {
+    "policy": (1, 3440),
+    "proprio": (1, 93),
+    "proprio_history": (1, TEACHER_HIST, 93),
+    "command_window": (1, TEACHER_CMD_LEN, 38),
+    "motion_anchor_delta_window": (1, TEACHER_CMD_LEN, 3),
+    "anchor_body_pose": (1, 126),
+}
+# Per-frame flat-286 slice map (layout of build_obs) — the teacher cuts its
+# per-term history stacks out of the same per-frame vector.
+_FLAT_SLICES = {
+    "command": slice(0, 58),      # clip joint_pos + joint_vel
+    "anchor_pos": slice(58, 61),  # motion anchor pos (robot anchor frame)
+    "anchor_ori": slice(61, 67),  # 6D
+    "body_pos": slice(67, 109),   # 14 tracked bodies rel anchor
+    "body_ori": slice(109, 193),  # 6D
+    "lin": slice(193, 196),       # base_lin_vel_b
+    "ang": slice(196, 199),       # base_ang_vel_b
+    "jp": slice(199, 228),
+    "jv": slice(228, 257),
+    "act": slice(257, 286),
+}
+# PolicyCfg term order with per-term history_length (stepping_stone.py);
+# robot_motion is the SONIC future window (hist=1, 580 dims internal).
+_POLICY_TERMS = (
+    ("command", 10),
+    ("robot_motion", 1),
+    ("anchor_pos", 10),
+    ("anchor_ori", 10),
+    ("body_pos", 10),
+    ("body_ori", 10),
+    ("lin", 10),
+    ("ang", 10),
+    ("jp", 10),
+    ("jv", 10),
+    ("act", 10),
+)
 POLICY_PERIOD = 0.02  # 50 Hz — matches locomotion.VelocityPolicy
 TRACKED_BODIES = (
     "pelvis",
@@ -350,8 +395,152 @@ def load_clip(path: str) -> dict:
     norms = np.linalg.norm(bq, axis=-1)
     if not np.allclose(norms, 1.0, atol=1e-3):
         raise ValueError(f"clip {path}: body quaternions are not unit norm")
+    # Optional on the flat path, required by the teacher adapter (PMT's
+    # command windows read the clip anchor's linear/angular velocity).
+    blv = np.asarray(data["body_lin_vel_w"]) if "body_lin_vel_w" in data else None
+    bav = np.asarray(data["body_ang_vel_w"]) if "body_ang_vel_w" in data else None
+    for name, arr in (("body_lin_vel_w", blv), ("body_ang_vel_w", bav)):
+        if arr is None:
+            continue
+        if arr.shape != (steps, n_bodies, 3):
+            raise ValueError(
+                f"clip {path}: {name} must be (T,{n_bodies},3), got {arr.shape}")
+        if not np.isfinite(arr).all():
+            raise ValueError(f"clip {path}: non-finite values in {name}")
     return {"fps": fps, "joint_pos": jp, "joint_vel": jv,
-            "body_pos_w": bp, "body_quat_w": bq, "steps": steps}
+            "body_pos_w": bp, "body_quat_w": bq,
+            "body_lin_vel_w": blv, "body_ang_vel_w": bav, "steps": steps}
+
+
+def _projected_gravity(quat_wxyz: np.ndarray) -> np.ndarray:
+    """Isaac ``asset.data.projected_gravity_b`` = R_base^T @ [0,0,-1]."""
+    return mat_from_quat(quat_wxyz).T @ np.array([0.0, 0.0, -1.0])
+
+
+def _zero_teacher_record() -> dict:
+    return {
+        "flat": np.zeros(OBS_DIM, dtype=np.float64),
+        "g": np.zeros(3, dtype=np.float64),
+        "cmd": np.zeros((TEACHER_CMD_LEN, 38), dtype=np.float64),
+        "delta": np.zeros((TEACHER_CMD_LEN, 3), dtype=np.float64),
+        "sonic": np.zeros(580, dtype=np.float64),
+    }
+
+
+class _TeacherHistory:
+    """Per-policy-step history ring, Isaac CircularBuffer semantics.
+
+    Index 0 = oldest, newest last; slots before the first pushed frame are
+    zero records (Isaac zero-fills a fresh history buffer).
+    """
+
+    def __init__(self, depth: int = TEACHER_HIST):
+        self.depth = depth
+        self._recs: list[dict] = []
+
+    def push(self, rec: dict) -> None:
+        self._recs.append(rec)
+        if len(self._recs) > self.depth:
+            del self._recs[: len(self._recs) - self.depth]
+
+    def frames(self) -> list[dict]:
+        pad = [_zero_teacher_record()] * (self.depth - len(self._recs))
+        return pad + self._recs
+
+
+def _teacher_windows(clip: dict, frame: int, anchor_i: int):
+    """Clip-side teacher windows for the current frame.
+
+    Mirrors MultiMotionCommandV2.get_command_window (:1819),
+    get_motion_anchor_delta_window (:1884) and get_sonic_robot_window
+    (:1747) of pmt_tasks/mdp/commands/multi_motion_command.py: centered
+    window t-10..t+10 (stride 1) and future SONIC window t+0,t+5,..,t+45,
+    all clamped to [0, steps-1].
+
+    Returns (cmd (21,38), delta (21,3), sonic (580,)).
+    """
+    steps = clip["steps"]
+    k = np.arange(-TEACHER_HIST, TEACHER_HIST + 1)  # -10..10 (21)
+    idx = np.clip(frame + k, 0, steps - 1)
+    aq = clip["body_quat_w"][idx, anchor_i]                   # (21,4)
+    rmat = mat_from_quat(aq)                                  # (21,3,3)
+    v_w = clip["body_lin_vel_w"][idx, anchor_i]
+    w_w = clip["body_ang_vel_w"][idx, anchor_i]
+    # Express each window frame's vector in THAT frame's anchor frame:
+    # R^T v, row-vector form v @ R.
+    v_b = np.einsum("ij,ikj->ik", v_w, rmat)
+    w_b = np.einsum("ij,ikj->ik", w_w, rmat)
+    g_w = np.tile(np.array([0.0, 0.0, -1.0]), (len(idx), 1))
+    g_b = np.einsum("ij,ikj->ik", g_w, rmat)
+    cmd = np.concatenate([v_b, w_b, g_b, clip["joint_pos"][idx]], axis=-1)
+    # delta: R_center^T (p_k - p_center); center == current frame.
+    pos = clip["body_pos_w"][idx, anchor_i]
+    c = TEACHER_HIST  # index of k=0 in the 21-frame window
+    delta = (pos - pos[c]) @ rmat[c]
+    # SONIC future window (hist=1 term): 10 frames, stride 5, clamped.
+    sidx = np.clip(frame + np.arange(10) * 5, 0, steps - 1)
+    sonic = np.concatenate(
+        [clip["joint_pos"][sidx], clip["joint_vel"][sidx]], axis=-1
+    ).reshape(-1)
+    if cmd.shape != (TEACHER_CMD_LEN, 38) or delta.shape != (TEACHER_CMD_LEN, 3) \
+            or sonic.shape != (580,):
+        raise RuntimeError(
+            f"teacher window shapes wrong: {cmd.shape} {delta.shape} {sonic.shape}")
+    return cmd, delta, sonic
+
+
+def build_teacher_feed(recs: list[dict]) -> dict:
+    """Assemble the six teacher ONNX inputs from history records.
+
+    ``recs`` is oldest-first (Isaac CircularBuffer semantics: index 0 =
+    oldest, newest last; zero records pad the start of a fresh history).
+    Layout per module docstring of export_pmt_teacher_onnx.py: the
+    'policy' vector is PolicyCfg with per-term history stacks flattened
+    time-major (index 0 = oldest, Isaac
+    ObservationTermCfg.history_newest_first=False).
+    """
+    if len(recs) != TEACHER_HIST:
+        raise RuntimeError(f"teacher history must be {TEACHER_HIST} records")
+    flats = np.stack([r["flat"] for r in recs])          # (10,286)
+    cur = flats[-1]
+    cur_rec = recs[-1]
+    parts = []
+    for name, _hist_len in _POLICY_TERMS:
+        if name == "robot_motion":
+            # history_length=1: only the current frame's SONIC window.
+            parts.append(cur_rec["sonic"])
+        else:
+            parts.append(flats[:, _FLAT_SLICES[name]].reshape(-1))
+    policy = np.concatenate(parts)
+    if policy.shape != (TEACHER_INPUT_DIMS["policy"][1],):
+        raise RuntimeError(f"teacher policy obs shape {policy.shape}")
+    proprio = np.concatenate([
+        cur_rec["g"], cur[_FLAT_SLICES["ang"]], cur[_FLAT_SLICES["jp"]],
+        cur[_FLAT_SLICES["jv"]], cur[_FLAT_SLICES["act"]],
+    ])
+    proprio_history = np.stack([
+        np.concatenate([
+            r["g"], f[_FLAT_SLICES["ang"]], f[_FLAT_SLICES["jp"]],
+            f[_FLAT_SLICES["jv"]], f[_FLAT_SLICES["act"]],
+        ])
+        for r, f in zip(recs, flats)
+    ])
+    anchor_body_pose = np.concatenate([
+        cur[_FLAT_SLICES["body_pos"]], cur[_FLAT_SLICES["body_ori"]],
+    ])
+    out = {
+        "policy": policy.reshape(TEACHER_INPUT_DIMS["policy"]),
+        "proprio": proprio.reshape(TEACHER_INPUT_DIMS["proprio"]),
+        "proprio_history": proprio_history.reshape(
+            TEACHER_INPUT_DIMS["proprio_history"]),
+        "command_window": cur_rec["cmd"].reshape(
+            TEACHER_INPUT_DIMS["command_window"]),
+        "motion_anchor_delta_window": cur_rec["delta"].reshape(
+            TEACHER_INPUT_DIMS["motion_anchor_delta_window"]),
+        "anchor_body_pose": anchor_body_pose.reshape(
+            TEACHER_INPUT_DIMS["anchor_body_pose"]),
+    }
+    return {k: np.asarray(v, dtype=np.float32) for k, v in out.items()}
 
 
 def sha256_of(path: str) -> str:
@@ -501,21 +690,49 @@ class PmtTrackingPolicy:
             onnx_path, sess_options=opts, providers=["CPUExecutionProvider"])
         inputs = self._session.get_inputs()
         outputs = self._session.get_outputs()
-        if len(inputs) != 1 or len(outputs) != 1:
-            raise ValueError("policy ONNX must have one input and one output")
-        if inputs[0].name != "obs" or list(inputs[0].shape) != [1, OBS_DIM]:
-            raise ValueError(
-                f"policy ONNX input must be 'obs' [1,{OBS_DIM}], got "
-                f"{inputs[0].name} {inputs[0].shape}")
+        if len(outputs) != 1:
+            raise ValueError("policy ONNX must have exactly one output")
         if outputs[0].name != "action" or list(outputs[0].shape) != [1, ACT_DIM]:
             raise ValueError(
                 f"policy ONNX output must be 'action' [1,{ACT_DIM}], got "
                 f"{outputs[0].name} {outputs[0].shape}")
-        self._input_name = inputs[0].name
+        if len(inputs) == 1:
+            # flat MLP contract (export_pmt_onnx.py): obs [1,286]
+            if inputs[0].name != "obs" or list(inputs[0].shape) != [1, OBS_DIM]:
+                raise ValueError(
+                    f"policy ONNX input must be 'obs' [1,{OBS_DIM}], got "
+                    f"{inputs[0].name} {inputs[0].shape}")
+            self._input_name = inputs[0].name
+            self._teacher = False
+        else:
+            # teacher transformer contract (export_pmt_teacher_onnx.py):
+            # six named inputs with fixed shapes (batch dim may be dynamic).
+            got = {i.name: tuple(i.shape) for i in inputs}
+            want = TEACHER_INPUT_DIMS
+            if set(got) != set(want):
+                raise ValueError(
+                    f"teacher ONNX inputs must be {sorted(want)}, "
+                    f"got {sorted(got)}")
+            for name, wshape in want.items():
+                gshape = got[name]
+                if len(gshape) != len(wshape) or tuple(gshape[1:]) != wshape[1:]:
+                    raise ValueError(
+                        f"teacher ONNX input {name!r} must have shape "
+                        f"{wshape}, got {gshape}")
+            self._input_name = None
+            self._teacher = True
 
         self._frame = 0
         self._last_frame = 0
         self._prev_action = np.zeros(ACT_DIM, dtype=np.float64)
+        self._hist: _TeacherHistory | None = None
+        if self._teacher:
+            if self.clip.get("body_lin_vel_w") is None or \
+                    self.clip.get("body_ang_vel_w") is None:
+                raise ValueError(
+                    "teacher ONNX needs a clip with body_lin_vel_w/"
+                    "body_ang_vel_w (the 7-key PMT npz format)")
+            self._hist = _TeacherHistory()
 
         # --- reset pose: clip t=0 (design decision; see phase doc D2) -----
         self._apply_clip_pose(0)
@@ -570,11 +787,45 @@ class PmtTrackingPolicy:
 
     # -- main entry points --------------------------------------------------
 
+    def _update_teacher(self) -> None:
+        """One policy step on the 6-input TransformerActorCritic ONNX."""
+        frame = self._frame
+        anchor_i = self._clip_anchor_i
+        robot = self._robot_state()
+        flat = build_obs(
+            ref_joint_pos=self.clip["joint_pos"][frame],
+            ref_joint_vel=self.clip["joint_vel"][frame],
+            ref_anchor_pos=self.clip["body_pos_w"][frame, anchor_i],
+            ref_anchor_quat=self.clip["body_quat_w"][frame, anchor_i],
+            prev_action=self._prev_action,
+            **robot,
+        )
+        # Isaac asset.data.projected_gravity_b from the free-joint base quat.
+        g = _projected_gravity(
+            self.data.qpos[self._base_qpos + 3: self._base_qpos + 7])
+        cmd, delta, sonic = _teacher_windows(self.clip, frame, anchor_i)
+        self._hist.push({"flat": flat, "g": g, "cmd": cmd,
+                         "delta": delta, "sonic": sonic})
+        feed = build_teacher_feed(self._hist.frames())
+        action = self._session.run(
+            [self._session.get_outputs()[0].name], feed)[0].reshape(-1)
+        if action.shape != (ACT_DIM,) or not np.isfinite(action).all():
+            raise RuntimeError(f"bad policy action: shape {action.shape}")
+        target = self._default + self._scale * action
+        for i, aid in enumerate(self._act_index):
+            self.data.ctrl[int(aid)] = target[i]
+        self._prev_action = action
+        self._last_frame = frame
+        self._frame = (frame + 1) % self.clip["steps"]
+
     def update(self) -> None:
         """One policy step: obs from the current frame, action applied."""
         if not np.isfinite(self.data.qpos).all() or \
                 not np.isfinite(self.data.qvel).all():
             raise RuntimeError("non-finite qpos/qvel; aborting PMT update")
+        if self._teacher:
+            self._update_teacher()
+            return
         frame = self._frame
         anchor_i = self._clip_anchor_i
         robot = self._robot_state()

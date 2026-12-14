@@ -129,6 +129,7 @@ def main() -> int:
         "stock_gains": os.environ.get("G1_PMT_STOCK_GAINS", "0") == "1",
         "gains_mode": ("stock" if os.environ.get("G1_PMT_STOCK_GAINS", "0") == "1"
                        else os.environ.get("G1_PMT_GAINS_MODE", "port")),
+        "policy_kind": ("teacher" if getattr(pmt, "_teacher", False) else "flat"),
     }
     print("[pmt] env stamp:")
     for key, value in stamp.items():
