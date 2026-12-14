@@ -688,6 +688,12 @@ class PmtTrackingPolicy:
             # Armature is stored per DOF in mjModel (mjlab sets it on the
             # joint in the spec; hinges map 1:1 to their dof).
             model.dof_armature[dof] = armature
+            # Dry joint friction: the URDF/MJCF ships frictionloss=0.3 Nm on
+            # all 29 joints, but training (Isaac USD) and mjlab both have
+            # NONE -- stiction in a position loop creates stick-slip limit
+            # cycles (observed as growing ankle-target oscillation, D2-④
+            # 2026-12-14 contacts audit). Zero it with the rest of the plant.
+            model.dof_frictionloss[dof] = 0.0
 
         # --- action scale from the LIVE plant ----------------------------
         # mjlab's G1_ACTION_SCALE = 0.25 * effort / stiffness converts a
