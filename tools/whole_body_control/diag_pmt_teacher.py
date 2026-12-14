@@ -110,6 +110,11 @@ def main() -> int:
                          f" e={ja[idx].mean():.3f}")
         top = np.argsort(ja)[::-1][:3]
         top_str = " ".join(f"{BFS_JOINTS[j]}={ja[j]:.2f}" for j in top)
+        teacher = getattr(pmt, "_teacher", False)
+        at = np.argsort(np.abs(a))[::-1][:3]
+        a_str = " ".join(
+            f"{BFS_JOINTS[j]}={a[j]:+.2f}"
+            for j in at)
         qt = []
         teacher = getattr(pmt, "_teacher", False)
         for tag, i, _rng in detail:
@@ -123,6 +128,7 @@ def main() -> int:
         print(f"[d] n={n:4d} t={n * 0.02:5.2f}s z={z:.3f} "
               f"joint={err['joint']:.3f} anchor={err['anchor']:.3f} "
               f"body={err['body']:.3f} | " + "  ".join(parts)
+              + f" | a_top: {a_str}"
               + " | q/ref/tgt: " + "  ".join(qt))
 
     pmt.update = wrapped
