@@ -601,6 +601,21 @@ class PmtTrackingPolicy:
         self.data = data
         self.clip = load_clip(clip_path)
 
+        # Match PMT's mjlab tracking environment solver exactly
+        # (pmt_tasks/tracking/tracking_env_cfg.py: mujoco timestep=0.005,
+        # iterations=10, ls_iterations=20; mjlab SimCfg default
+        # integrator="implicitfast"). The container scene pins a 2 ms Euler
+        # solver with default iterations (100/50); the same impedance gains
+        # discretise differently there — implicitfast + 5 ms during training
+        # vs Euler + 2 ms here — and 100-iteration contacts are much firmer
+        # than the 10-iteration contacts the policy was trained against.
+        # Both flat and teacher policies are trained under mjlab's solver, so
+        # this runs before the 20 ms policy-ratio check (0.02/0.005 = 4).
+        model.opt.timestep = 0.005
+        model.opt.integrator = int(mujoco.mjtIntegrator.mjINT_IMPLICITFAST)
+        model.opt.iterations = 10
+        model.opt.ls_iterations = 20
+
         timestep = float(model.opt.timestep)
         ratio = POLICY_PERIOD / timestep
         if abs(ratio - round(ratio)) > 1e-9:
