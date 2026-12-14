@@ -824,3 +824,18 @@ is an external public dataset, but PMT's retargeting pipeline
 the walk1 acceptance (same contract, no adapter change); (3) owner asks
 PMT authors / cluster NAS for `robot_lafan1` (40 clips) - the actual
 training set - for the definitive in-distribution D2.
+
+**Full-directory sweep addenda (same date):** `assets/motions/README.md`
+- the public 99 pairs are a SUBSET of a full **500-clip**
+`walk_dance1sub2start` set (not mirrored); `raw/` = flat-retargeted
+(student reference), `optimized/` = TCRS output (teacher reference).
+`TCRS/README.md` - `walk1_subject1.npz` is the TCRS demo input, billed
+only as "sample flat-ground motion clip" (LaFAN provenance unstated;
+naming suggests it); TCRS also ships its own G1 MJCFs
+(`g1_29dof_rev_1_0*.xml` + meshes) and the MPPI stair planner.
+`motion_tracking_rl/networks/` maps every checkpoint to its network
+class (ActorCritic / TransformerActorCritic / DiffusionActorCritic /
+vision families / SONIC / perceptive token trackers). `scripts/` holds
+train/play/mjlab eval+view+smoke, `pmt_npz_to_mjlab.py`,
+`download_robot_assets.py`, `precompute_motion_prior.py`, bfm_zero +
+sonic_test + submit/train_pmt. `tests/` = 37 files incl. phase gates.
