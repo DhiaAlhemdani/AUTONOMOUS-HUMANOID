@@ -39,6 +39,10 @@ def main() -> int:
     ap.add_argument("--scene", default="/opt/humanoid/models/unitree_g1/scene.xml")
     ap.add_argument("--seconds", type=float, default=3.0)
     ap.add_argument("--every", type=int, default=5, help="print stride in policy steps")
+    ap.add_argument("--dump-obs", default=None,
+                    help="save the per-step flat-286 ONNX input to this .npz "
+                         "(plus [o] summary lines at n=1,5 for two-sided "
+                         "comparison against dump_mjlab_flat_obs.py)")
     ap.add_argument("--hold-frame", type=int, default=-1,
                     help="freeze the clip at this frame (probe)")
     args = ap.parse_args()
@@ -129,43 +133,15 @@ def main() -> int:
             pmt._frame = hold % pmt.clip["steps"]
         state["n"] += 1
         n = state["n"]
-        if n % args.every and n != 1:
-            return
         err = pmt.tracking_errors()
         ja = np.asarray(err["joint_abs"], dtype=float)
         a = np.asarray(pmt._prev_action, dtype=float)
         z = float(sim.data.qpos[base + 2])
         refz = float(_bpw[pmt._last_frame, 0, 2])
-        parts = []
-        for gname, idx in groups:
-            parts.append(f"{gname}: a_max={np.abs(a[idx]).max():5.2f}"
-                         f" e={ja[idx].mean():.3f}")
-        top = np.argsort(ja)[::-1][:3]
-        top_str = " ".join(f"{BFS_JOINTS[j]}={ja[j]:.2f}" for j in top)
-        teacher = getattr(pmt, "_teacher", False)
-        at = np.argsort(np.abs(a))[::-1][:3]
-        a_str = " ".join(
-            f"{BFS_JOINTS[j]}={a[j]:+.2f}"
-            for j in at)
-        qt = []
-        teacher = getattr(pmt, "_teacher", False)
-        for tag, i, _rng in detail:
-            q = float(sim.data.qpos[int(pmt._qpos_index[i])])
-            r = float(pmt.clip["joint_pos"][pmt._last_frame, i])
-            if teacher:
-                tgt = r + float(a[i])            # residual: q_ref + action
-            else:
-                tgt = float(pmt._default[i] + pmt._scale[i] * a[i])
-            qt.append(f"{tag} {q:+.2f}/{r:+.2f}/{tgt:+.2f}")
-        print(f"[d] n={n:4d} t={n * 0.02:5.2f}s z={z:.3f} refz={refz:.3f} "
-              f"joint={err['joint']:.3f} anchor={err['anchor']:.3f} "
-              f"body={err['body']:.3f} | " + "  ".join(parts)
-              + f" | a_top: {a_str}"
-              + f" | e_top: {top_str}"
-              + " | q/ref/tgt: " + "  ".join(qt))
         # Channel monitor: live flat-286 vs the SAME obs built with the
         # robot replaced by the reference itself (perfect tracking).
         # A slice that grows here before q-errors do = bad input channel.
+        # Built every step so --dump-obs captures the true ONNX input.
         from g1_sim.pmt_policy import BFS_BODIES
         _pelvis = list(BFS_BODIES).index("pelvis") \
             if "pelvis" in BFS_BODIES else 0
@@ -205,6 +181,43 @@ def main() -> int:
             prev_action=a,
         )
         _d = np.abs(_live - _ref)
+        if args.dump_obs is not None:
+            state.setdefault("obs", []).append(
+                np.asarray(_live, dtype=np.float32))
+            state.setdefault("frame", []).append(int(_f))
+            if n in (1, 5):
+                print("[o] n=%d frame=%d " % (n, _f) + " ".join(
+                    f"{_k}={np.abs(_live[_sl]).max():.4f}"
+                    for _k, _sl in _FLAT_SLICES.items()))
+        if n % args.every and n != 1:
+            return
+        parts = []
+        for gname, idx in groups:
+            parts.append(f"{gname}: a_max={np.abs(a[idx]).max():5.2f}"
+                         f" e={ja[idx].mean():.3f}")
+        top = np.argsort(ja)[::-1][:3]
+        top_str = " ".join(f"{BFS_JOINTS[j]}={ja[j]:.2f}" for j in top)
+        teacher = getattr(pmt, "_teacher", False)
+        at = np.argsort(np.abs(a))[::-1][:3]
+        a_str = " ".join(
+            f"{BFS_JOINTS[j]}={a[j]:+.2f}"
+            for j in at)
+        qt = []
+        teacher = getattr(pmt, "_teacher", False)
+        for tag, i, _rng in detail:
+            q = float(sim.data.qpos[int(pmt._qpos_index[i])])
+            r = float(pmt.clip["joint_pos"][pmt._last_frame, i])
+            if teacher:
+                tgt = r + float(a[i])            # residual: q_ref + action
+            else:
+                tgt = float(pmt._default[i] + pmt._scale[i] * a[i])
+            qt.append(f"{tag} {q:+.2f}/{r:+.2f}/{tgt:+.2f}")
+        print(f"[d] n={n:4d} t={n * 0.02:5.2f}s z={z:.3f} refz={refz:.3f} "
+              f"joint={err['joint']:.3f} anchor={err['anchor']:.3f} "
+              f"body={err['body']:.3f} | " + "  ".join(parts)
+              + f" | a_top: {a_str}"
+              + f" | e_top: {top_str}"
+              + " | q/ref/tgt: " + "  ".join(qt))
         print("[d] n=%4d obsdiff: " % n + " ".join(
             f"{_k}={_d[_sl].max():.3f}" for _k, _sl in _FLAT_SLICES.items()))
 
@@ -224,6 +237,11 @@ def main() -> int:
         if z < 0.30 or tilt > math.radians(60.0):
             fell_t = state["n"] * 0.02
             state["fell"] = True
+
+    if args.dump_obs is not None and state.get("obs"):
+        np.savez(args.dump_obs, obs=np.stack(state["obs"]),
+                 frames=np.asarray(state["frame"], dtype=np.int64))
+        print(f"[d] dumped {len(state['obs'])} obs rows -> {args.dump_obs}")
 
     if fell_t is not None:
         print(f"[d] FELL at t={fell_t:.2f}s")
