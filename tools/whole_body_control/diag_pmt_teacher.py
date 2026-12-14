@@ -106,7 +106,7 @@ def main() -> int:
     # Clip internal consistency: velocity fields vs numerical derivative of
     # the position fields. Inconsistent fields corrupt both the reset state
     # and the policy's command-history input.
-    _fps = float(_clip["fps"])
+    _fps = float(pmt.clip["fps"])
     _dj = np.diff(_jp, axis=0) * _fps
     _jv = np.asarray(pmt.clip["joint_vel"], dtype=float)
     print(f"[d] clip vel check: joint max|jv-d(jp)dt|="
