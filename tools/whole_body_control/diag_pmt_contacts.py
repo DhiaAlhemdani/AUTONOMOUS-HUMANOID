@@ -93,7 +93,7 @@ def main() -> int:
                 mid = int(model.geom_dataid[g])
                 va, vn = int(model.mesh_vertadr[mid]), int(model.mesh_vertnum[mid])
                 v = np.asarray(model.mesh_vert[va:va + vn], dtype=float)
-                xmat = np.asarray(model.geom_xmat[g], dtype=float).reshape(3, 3)
+                xmat = np.asarray(data.geom_xmat[g], dtype=float).reshape(3, 3)
                 wz = (v @ xmat.T + pos)[:, 2]
                 bottom = float(wz.min())
             print(f"[c] foot geom[{g}] type={gtype} size={np.round(size,4)} "
