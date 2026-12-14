@@ -69,6 +69,20 @@ def main() -> int:
 
     base = sim._base_qpos_index
     chunk = max(1, int(round(0.02 / float(sim.model.opt.timestep))))  # 1 policy period
+
+    # Detail joints: robot q / ref q / commanded target each printed step.
+    import mujoco as _mj
+    detail = []
+    for name in ("left_shoulder_roll_joint", "right_shoulder_roll_joint",
+                 "left_elbow_joint", "right_elbow_joint"):
+        i = BFS_JOINTS.index(name)
+        jid = _mj.mj_name2id(sim.model, _mj.mjtObj.mjOBJ_JOINT, name)
+        rng = tuple(float(v) for v in sim.model.jnt_range[jid])
+        tag = "".join(w[0] for w in name.split("_")[:2]).upper()
+        detail.append((tag, i, rng))
+        print(f"[d] joint {name}: qpos[{int(pmt._qpos_index[i])}] "
+              f"ctrl[{int(pmt._act_index[i])}] limits=[{rng[0]:+.2f},{rng[1]:+.2f}] "
+              f"scale={pmt._scale[i]:.3f}")
     hold = args.hold_frame
     real_update = pmt.update
     state = {"n": 0, "fell": False}
@@ -93,9 +107,16 @@ def main() -> int:
                          f" e={ja[idx].mean():.3f}")
         top = np.argsort(ja)[::-1][:3]
         top_str = " ".join(f"{BFS_JOINTS[j]}={ja[j]:.2f}" for j in top)
+        qt = []
+        for tag, i, _rng in detail:
+            q = float(sim.data.qpos[int(pmt._qpos_index[i])])
+            r = float(pmt.clip["joint_pos"][pmt._last_frame, i])
+            tgt = float(pmt._default[i] + pmt._scale[i] * a[i])
+            qt.append(f"{tag} {q:+.2f}/{r:+.2f}/{tgt:+.2f}")
         print(f"[d] n={n:4d} t={n * 0.02:5.2f}s z={z:.3f} "
               f"joint={err['joint']:.3f} anchor={err['anchor']:.3f} "
-              f"body={err['body']:.3f} | " + "  ".join(parts) + f" | {top_str}")
+              f"body={err['body']:.3f} | " + "  ".join(parts)
+              + " | q/ref/tgt: " + "  ".join(qt))
 
     pmt.update = wrapped
     mode = f"HOLD frame {hold}" if hold >= 0 else "tracking"
