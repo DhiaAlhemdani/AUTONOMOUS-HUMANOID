@@ -49,7 +49,8 @@ def main() -> int:
 
     try:
         from g1_sim.simulation import G1Simulation
-        from g1_sim.pmt_policy import BFS_JOINTS, mat_from_quat
+        from g1_sim.pmt_policy import (BFS_JOINTS, mat_from_quat,
+                                     build_obs, _FLAT_SLICES)
     except ImportError as exc:
         raise SystemExit(f"cannot import g1_sim ({exc}); run inside the sim image")
 
@@ -148,6 +149,49 @@ def main() -> int:
               + f" | a_top: {a_str}"
               + f" | e_top: {top_str}"
               + " | q/ref/tgt: " + "  ".join(qt))
+        # Channel monitor: live flat-286 vs the SAME obs built with the
+        # robot replaced by the reference itself (perfect tracking).
+        # A slice that grows here before q-errors do = bad input channel.
+        from g1_sim.pmt_policy import BFS_BODIES
+        _pelvis = list(BFS_BODIES).index("pelvis") \
+            if "pelvis" in BFS_BODIES else 0
+        _clip = pmt.clip
+        _f = pmt._last_frame
+        _cai = pmt._clip_anchor_i
+        _R = mat_from_quat(_clip["body_quat_w"][_f, _pelvis])
+        _live = build_obs(
+            ref_joint_pos=_clip["joint_pos"][_f],
+            ref_joint_vel=_clip["joint_vel"][_f],
+            ref_anchor_pos=_clip["body_pos_w"][_f, _cai],
+            ref_anchor_quat=_clip["body_quat_w"][_f, _cai],
+            robot_anchor_pos=robot["robot_anchor_pos"],
+            robot_anchor_quat=robot["robot_anchor_quat"],
+            robot_body_pos=robot["robot_body_pos"],
+            robot_body_quat=robot["robot_body_quat"],
+            base_lin_vel_b=robot["base_lin_vel_b"],
+            base_ang_vel_b=robot["base_ang_vel_b"],
+            robot_joint_pos_rel=robot["robot_joint_pos_rel"],
+            robot_joint_vel=robot["robot_joint_vel"],
+            prev_action=a,
+        )
+        _ref = build_obs(
+            ref_joint_pos=_clip["joint_pos"][_f],
+            ref_joint_vel=_clip["joint_vel"][_f],
+            ref_anchor_pos=_clip["body_pos_w"][_f, _cai],
+            ref_anchor_quat=_clip["body_quat_w"][_f, _cai],
+            robot_anchor_pos=_clip["body_pos_w"][_f, _cai],
+            robot_anchor_quat=_clip["body_quat_w"][_f, _cai],
+            robot_body_pos=_clip["body_pos_w"][_f, pmt._clip_track_i],
+            robot_body_quat=_clip["body_quat_w"][_f, pmt._clip_track_i],
+            base_lin_vel_b=_R.T @ _clip["body_lin_vel_w"][_f, _pelvis],
+            base_ang_vel_b=_R.T @ _clip["body_ang_vel_w"][_f, _pelvis],
+            robot_joint_pos_rel=_clip["joint_pos"][_f] - pmt._default,
+            robot_joint_vel=_clip["joint_vel"][_f],
+            prev_action=a,
+        )
+        _d = np.abs(_live - _ref)
+        print("[d] n=%4d obsdiff: " % n + " ".join(
+            f"{_k}={_d[_sl].max():.3f}" for _k, _sl in _FLAT_SLICES.items()))
 
     pmt.update = wrapped
     mode = f"HOLD frame {hold}" if hold >= 0 else "tracking"
