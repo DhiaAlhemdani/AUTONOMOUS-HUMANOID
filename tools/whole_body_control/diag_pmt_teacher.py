@@ -74,7 +74,9 @@ def main() -> int:
     import mujoco as _mj
     detail = []
     for name in ("left_shoulder_roll_joint", "right_shoulder_roll_joint",
-                 "left_elbow_joint", "right_elbow_joint"):
+                 "left_elbow_joint", "right_elbow_joint",
+                 "left_hip_yaw_joint", "right_hip_yaw_joint",
+                 "left_ankle_pitch_joint", "right_ankle_pitch_joint"):
         i = BFS_JOINTS.index(name)
         jid = _mj.mj_name2id(sim.model, _mj.mjtObj.mjOBJ_JOINT, name)
         rng = tuple(float(v) for v in sim.model.jnt_range[jid])
@@ -82,7 +84,8 @@ def main() -> int:
         detail.append((tag, i, rng))
         print(f"[d] joint {name}: qpos[{int(pmt._qpos_index[i])}] "
               f"ctrl[{int(pmt._act_index[i])}] limits=[{rng[0]:+.2f},{rng[1]:+.2f}] "
-              f"scale={pmt._scale[i]:.3f}")
+              + (f"map=q_ref+1.0*a" if getattr(pmt, "_teacher", False)
+                 else f"scale={pmt._scale[i]:.3f}"))
     hold = args.hold_frame
     real_update = pmt.update
     state = {"n": 0, "fell": False}
