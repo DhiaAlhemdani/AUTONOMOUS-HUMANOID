@@ -146,6 +146,7 @@ def main() -> int:
               f"joint={err['joint']:.3f} anchor={err['anchor']:.3f} "
               f"body={err['body']:.3f} | " + "  ".join(parts)
               + f" | a_top: {a_str}"
+              + f" | e_top: {top_str}"
               + " | q/ref/tgt: " + "  ".join(qt))
 
     pmt.update = wrapped
