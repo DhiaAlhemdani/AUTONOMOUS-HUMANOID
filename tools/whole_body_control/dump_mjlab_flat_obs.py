@@ -146,16 +146,23 @@ def main() -> int:
             row = o_bfs[0].cpu().numpy().astype(np.float32)
             rows.append(row)
             if i in (0, 4):
-                # frame == i: resampling_time_range=(1e9,1e9) never resamples.
-                print("[o] n=%d frame=%d " % (i + 1, i) + " ".join(
-                    f"{k}={np.abs(row[sl]).max():.4f}"
-                    for k, sl in SLICES.items()))
+                cmd = env.command_manager.get_term("motion")
+                ft = int(cmd.time_steps[0])
+                mjp = cmd.motion.joint_pos[ft].abs().max().item()
+                mjv = cmd.motion.joint_vel[ft].abs().max().item()
+                print("[o] n=%d time_steps=%d motion_jp=%.4f motion_jv=%.4f "
+                      % (i + 1, ft, mjp, mjv) + " ".join(
+                          f"{k}={np.abs(row[sl]).max():.4f}"
+                          for k, sl in SLICES.items()))
                 q_bfs = robot.data.joint_pos[0].cpu().numpy()[
                     mjcf_to_bfs.cpu().numpy()]
-                z = float(robot.data.root_pos_w[0, 2])
+                z = float(robot.data.root_link_pos_w[0, 2])
                 det = " ".join(
                     f"{n}={q_bfs[BFS.index(n)]:+.3f}" for n in DETAIL)
-                print(f"[o]   state z={z:.4f} {det}")
+                jp_row = row[SLICES["jp"]]
+                j = int(np.argmax(np.abs(jp_row)))
+                print(f"[o]   state z={z:.4f} {det} | jp_argmax "
+                      f"{BFS[j]}={jp_row[j]:+.4f}")
             act = policy(o_bfs)
             obs, _rew, _term, _trunc, _extra = env.step(act)
 
