@@ -935,14 +935,15 @@ the three normalizers (actor/history/command) are ordinary state-dict buffers.
 **Runbook (laptop)** — export, then re-stage + acceptance:
 
     source ~/mjlab-venv/bin/activate
-    pip install tensordict GitPython          # once, if missing
+    pip install tensordict GitPython onnx      # once, if missing
     python3 tools/whole_body_control/export_pmt_teacher_onnx.py \
         --checkpoint ~/PMT/checkpoints/pretrained/walkdance_bigmap_teacher.pt \
-        --out ~/g1_pmt/pmt_teacher.onnx
+        --out ~/g1_pmt/pmt_teacher.onnx \
+        2>&1 | tee ~/g1_pmt/export_teacher.log
     # container: pull + restart + re-stage /tmp (onnx + walk1 npz), then
     SHA=$(sed -n 's/.*G1_PMT_TEACHER_ONNX_SHA256=//p' ~/g1_pmt/export_teacher.log)
     docker --context default exec -i \
-        -e "G1_PMT_TEACHER_ONNX_SHA256=$SHA" -e G1_PMT_GAINS_MODE=port g1-sim \
+        -e "G1_PMT_ONNX_SHA256=$SHA" -e G1_PMT_GAINS_MODE=port g1-sim \
         /glim-gpu-entrypoint.sh python3 - \
         --onnx /tmp/pmt_teacher.onnx --clip /tmp/walk1_subject1.npz \
         --log /tmp/pmt_teacher_walk1.json \
