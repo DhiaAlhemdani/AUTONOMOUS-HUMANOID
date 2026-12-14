@@ -695,6 +695,17 @@ class PmtTrackingPolicy:
             # 2026-12-14 contacts audit). Zero it with the rest of the plant.
             model.dof_frictionloss[dof] = 0.0
 
+        if mode != "stock":
+            # Foot contact friction: mjlab's proven MuJoCo replication of
+            # this policy sets CollisionCfg friction=(0.6,) on the feet;
+            # our g1.xml foot mesh ships 1.0. The closed loop diverges
+            # exactly when ground reaction loads (D2-④ obsdiff audit:
+            # clean through free-fall, jv gap 3.1 -> 8.8 after contact).
+            for g in range(model.ngeom):
+                bname = model.body(model.geom_bodyid[g]).name or ""
+                if bname in ("left_ankle_roll_link", "right_ankle_roll_link"):
+                    model.geom_friction[g, 0] = 0.6
+
         # --- action scale from the LIVE plant ----------------------------
         # mjlab's G1_ACTION_SCALE = 0.25 * effort / stiffness converts a
         # unit action into the intended torque fraction. Evaluate it on the
