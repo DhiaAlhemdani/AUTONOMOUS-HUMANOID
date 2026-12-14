@@ -789,10 +789,18 @@ class PmtTrackingPolicy:
             qpos[int(self._qpos_index[i])] = self.clip["joint_pos"][frame, i]
         qvel[:] = 0.0
         # Free-joint velocity layout: [0:3] angular, [3:6] linear, local frame.
-        # The clip starts from (near) rest, so base velocity starts at zero;
-        # joint velocities take the clip frame's values.
+        # Joint velocities take the clip frame's values (training does the same).
         for i in range(ACT_DIM):
             qvel[int(self._dof_index[i])] = self.clip["joint_vel"][frame, i]
+        # Root velocity: training's _reset_robot_state writes the REFERENCE
+        # root velocities (body_lin_vel_w / body_ang_vel_w at the reset frame,
+        # plus noise) — not zero. MuJoCo free-joint qvel is body-local, so
+        # rotate world -> base with the just-written root quaternion.
+        blv, bav = self.clip.get("body_lin_vel_w"), self.clip.get("body_ang_vel_w")
+        if blv is not None and bav is not None:
+            R = mat_from_quat(qpos[self._base_qpos + 3:self._base_qpos + 7])
+            qvel[0:3] = R.T @ bav[frame, pelvis]
+            qvel[3:6] = R.T @ blv[frame, pelvis]
 
     # -- state extraction ---------------------------------------------------
 
