@@ -154,9 +154,10 @@ def main() -> int:
     wrap = Wrap(torch.from_numpy(mu), torch.from_numpy(sd), model)
     wrap.eval()
     dummy = torch.from_numpy(obs[:1])
+    # Static batch=1, no dynamic_axes: the g1_sim adapter validates
+    # input [1,286] / output [1,29] exactly, and we never batch.
     export_kw = dict(input_names=["obs"], output_names=["action"],
-                     opset_version=17,
-                     dynamic_axes={"obs": {0: "b"}, "action": {0: "b"}})
+                     opset_version=17)
     try:
         # legacy exporter -> single-file onnx (dynamo exporter may split
         # weights into an external .onnx.data sidecar)
