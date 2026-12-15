@@ -1,0 +1,184 @@
+"""Train the D2 blind student (flat-286 MLP) from collected teacher labels.
+
+Reads the npz from collect_teacher_labels.py (obs [N,286], label [N,29]),
+trains an MLP (flat-family 512/256/128 ELU by default) with input
+normalisation baked into the exported graph — the deployed contract is raw
+286-dim obs in, action out (same as pmt_flat_policy.onnx), so g1_sim needs
+no adapter changes.
+
+  label = (q_ref + a_teacher - default) / scale   (flat action space)
+
+Run on the laptop (mjlab-venv has torch + onnxruntime):
+
+  source ~/mjlab-venv/bin/activate
+  python tools/whole_body_control/train_blind_student.py \
+      --data /tmp/student_dataset.npz \
+      --out ~/g1_pmt/pmt_student_flat.onnx \
+      --epochs 300 --batch 256
+
+Exit codes: 0 = exported + parity OK, 2 = no data, 3 = parity failed.
+Paste the printed SHA into G1_PMT_ONNX_SHA256 for acceptance runs.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+
+import numpy as np
+
+MEAN_STD_EPS = 1e-8
+
+
+def build_mlp(obs_dim: int, act_dim: int, hidden):
+    import torch.nn as nn
+
+    layers = []
+    prev = obs_dim
+    for h in hidden:
+        layers += [nn.Linear(prev, h), nn.ELU()]
+        prev = h
+    layers += [nn.Linear(prev, act_dim)]
+    return nn.Sequential(*layers)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--data", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--hidden", default="512,256,128")
+    ap.add_argument("--epochs", type=int, default=300)
+    ap.add_argument("--batch", type=int, default=256)
+    ap.add_argument("--lr", type=float, default=1e-3)
+    ap.add_argument("--val-frac", type=float, default=0.1)
+    ap.add_argument("--patience", type=int, default=40)
+    ap.add_argument("--label-clip", type=float, default=8.0,
+                    help="clamp labels to +/- this (flat action units)")
+    ap.add_argument("--seed", type=int, default=0)
+    args = ap.parse_args()
+
+    try:
+        import torch
+    except ImportError as exc:
+        raise SystemExit(f"torch required ({exc}); run in mjlab-venv")
+
+    d = np.load(args.data, allow_pickle=True)
+    if "obs" not in d or "label" not in d:
+        print("[t] npz missing obs/label")
+        return 2
+    obs = d["obs"].astype(np.float32)
+    label = d["label"].astype(np.float32)
+    n = len(obs)
+    if n < 100:
+        print(f"[t] only {n} pairs, need >= 100")
+        return 2
+    label = np.clip(label, -args.label_clip, args.label_clip)
+    print(f"[t] data: {n} pairs  obs={obs.shape} label={label.shape} "
+          f"max|label|={np.abs(label).max():.3f} "
+          f"mean|label|={np.abs(label).mean():.3f}")
+
+    rng = np.random.default_rng(args.seed)
+    idx = rng.permutation(n)
+    n_val = max(1, int(n * args.val_frac))
+    val_idx, tr_idx = idx[:n_val], idx[n_val:]
+
+    # Normalisation from the TRAIN split, baked into the ONNX graph.
+    mu = obs[tr_idx].mean(axis=0)
+    sd = obs[tr_idx].std(axis=0) + MEAN_STD_EPS
+
+    hidden = tuple(int(x) for x in args.hidden.split(",") if x)
+    model = build_mlp(obs.shape[1], label.shape[1], hidden)
+    opt = torch.optim.Adam(model.parameters(), lr=args.lr)
+    sched = torch.optim.lr_scheduler.ReduceLROnPlateau(
+        opt, factor=0.5, patience=max(5, args.patience // 3))
+    loss_fn = torch.nn.MSELoss()
+
+    x_tr = torch.from_numpy((obs[tr_idx] - mu) / sd)
+    y_tr = torch.from_numpy(label[tr_idx])
+    x_va = torch.from_numpy((obs[val_idx] - mu) / sd)
+    y_va = torch.from_numpy(label[val_idx])
+
+    best_val = float("inf")
+    best_state = None
+    bad = 0
+    for epoch in range(1, args.epochs + 1):
+        model.train()
+        order = torch.randperm(len(x_tr))
+        tot = 0.0
+        for s in range(0, len(x_tr), args.batch):
+            b = order[s: s + args.batch]
+            opt.zero_grad()
+            loss = loss_fn(model(x_tr[b]), y_tr[b])
+            loss.backward()
+            opt.step()
+            tot += float(loss) * len(b)
+        model.eval()
+        with torch.no_grad():
+            val = float(loss_fn(model(x_va), y_va))
+        sched.step(val)
+        if val < best_val - 1e-7:
+            best_val = val
+            best_state = {k: v.clone() for k, v in model.state_dict().items()}
+            bad = 0
+        else:
+            bad += 1
+        if epoch % 10 == 0 or epoch == 1:
+            print(f"[t] epoch {epoch:4d}  train={tot / len(x_tr):.5f} "
+                  f"val={val:.5f}  best={best_val:.5f}  "
+                  f"lr={opt.param_groups[0]['lr']:.1e}")
+        if bad >= args.patience:
+            print(f"[t] early stop at epoch {epoch} (best val {best_val:.5f})")
+            break
+    assert best_state is not None
+    model.load_state_dict(best_state)
+    model.eval()
+
+    # --- export with baked normalisation (raw obs -> action) --------------
+    try:
+        import onnxruntime as ort
+    except ImportError as exc:
+        raise SystemExit(f"onnxruntime required for parity ({exc})")
+
+    class Wrap(torch.nn.Module):
+        def __init__(self, mu_t, sd_t, net):
+            super().__init__()
+            self.register_buffer("mu", mu_t)
+            self.register_buffer("sd", sd_t)
+            self.net = net
+
+        def forward(self, x):
+            return self.net((x - self.mu) / self.sd)
+
+    wrap = Wrap(torch.from_numpy(mu), torch.from_numpy(sd), model)
+    wrap.eval()
+    dummy = torch.from_numpy(obs[:1])
+    torch.onnx.export(
+        wrap, (dummy,), args.out,
+        input_names=["obs"], output_names=["action"],
+        opset_version=17, dynamic_axes={"obs": {0: "b"}, "action": {0: "b"}})
+    print(f"[t] exported {args.out}")
+
+    # --- parity ------------------------------------------------------------
+    sess = ort.InferenceSession(args.out, providers=["CPUExecutionProvider"])
+    with torch.no_grad():
+        ref = wrap(torch.from_numpy(obs[:256])).numpy()
+    got = sess.run(["action"], {"obs": obs[:256].astype(np.float32)})[0]
+    pmax = float(np.abs(ref - got).max())
+    print(f"[t] parity max|diff| = {pmax:.3e} "
+          f"({'OK' if pmax < 1e-4 else 'FAIL'})")
+
+    sha = hashlib.sha256(open(args.out, "rb").read()).hexdigest()
+    print(f"[t] G1_PMT_ONNX_SHA256={sha}")
+    print(f"[t] val_mse={best_val:.5f}  hidden={hidden}  n={n}")
+    meta = json.dumps({"data": args.data, "n": n, "hidden": list(hidden),
+                       "val_mse": best_val})
+    print(f"[t] meta={meta}")
+    if pmax >= 1e-4:
+        return 3
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
