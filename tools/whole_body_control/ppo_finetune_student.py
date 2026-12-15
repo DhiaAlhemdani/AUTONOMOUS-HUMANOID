@@ -334,8 +334,10 @@ def main() -> int:
     ap.add_argument("--lam", type=float, default=0.95)
     ap.add_argument("--clip-ratio", type=float, default=0.2)
     ap.add_argument("--epochs", type=int, default=4)
-    ap.add_argument("--entropy", type=float, default=0.003)
-    ap.add_argument("--init-log-std", type=float, default=math.log(0.3))
+    ap.add_argument("--entropy", type=float, default=0.0)
+    ap.add_argument("--init-log-std", type=float,
+                    default=math.log(0.1),  # sigma 0.30 halves survival
+                    help="initial log(sigma) per action dim")
     ap.add_argument("--every", type=int, default=10)
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
