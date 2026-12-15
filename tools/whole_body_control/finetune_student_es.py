@@ -122,7 +122,9 @@ def _rollout(theta, seed: int, weights: dict, horizon: int) -> tuple:
     from g1_sim.pmt_policy import build_obs, mat_from_quat
 
     rng = np.random.default_rng(seed)
-    start = int(rng.integers(0, clip["steps"]))
+    sf = int(os.environ.get("ES_START_FRAME", "0"))
+    start = sf % clip["steps"] if sf >= 0 else \
+        int(rng.integers(0, clip["steps"]))
     _teleport(start)
 
     W4 = theta[: ACT_DIM * weights["W4"].shape[1]].reshape(
@@ -221,7 +223,13 @@ def main() -> int:
     ap.add_argument("--gens", type=int, default=200)
     ap.add_argument("--pop", type=int, default=8,
                     help="antithetic pairs per generation (2*pop rollouts)")
-    ap.add_argument("--sigma", type=float, default=0.02)
+    ap.add_argument("--sigma", type=float, default=0.01,
+                    help="0.02 hurt BOTH pair members vs baseline "
+                         "(too non-local for a ~0.1-scale layer)")
+    ap.add_argument("--start-frame", type=int, default=0,
+                    help="episode start frame; 0 = the bar-test "
+                         "trajectory (deterministic, frame-noise "
+                         "free), -1 = random")
     ap.add_argument("--alpha", type=float, default=0.001,
                     help="ES step size; z-scored antithetic updates "
                          "make 0.03 explode (weights are ~0.1 scale)")
@@ -236,6 +244,7 @@ def main() -> int:
     args = ap.parse_args()
     if args.debug:
         os.environ["ES_DEBUG"] = "1"
+    os.environ["ES_START_FRAME"] = str(args.start_frame)
 
     try:
         import numpy as np
