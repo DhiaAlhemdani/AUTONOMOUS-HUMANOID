@@ -478,7 +478,9 @@ def main() -> int:
                         + float(val["bv2"].ravel()[0])
                     v_loss = 0.5 * float(np.mean((vpred - retb) ** 2))
                     dv = (vpred - retb) / len(mb)
-                    dWv2 = np.outer(dv, h1)                # (1,256)
+                    # (1,256): sum_n dv_n * h1_n (outer would
+                    # flatten h1 to (N, N*256))
+                    dWv2 = (h1.T @ dv).reshape(1, -1)
                     dbv2 = np.array([dv.sum()], dtype=np.float64)
                     dh1 = np.outer(dv, val["Wv2"].ravel())  # (N,256)
                     dz1 = dh1 * np.where(z1 > 0, 1.0,
