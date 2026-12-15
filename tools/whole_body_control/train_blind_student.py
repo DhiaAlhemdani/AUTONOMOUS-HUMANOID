@@ -26,8 +26,12 @@ import argparse
 import hashlib
 import json
 import sys
+from pathlib import Path
 
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "g1_sim"))
+from g1_sim.pmt_policy import ACT_DIM as P_ACT_DIM, ANCHOR_BODY, BFS_BODIES  # noqa: E402
 
 MEAN_STD_EPS = 1e-8
 
@@ -66,6 +70,13 @@ def main() -> int:
                     help="DROP rows whose label saturates the +/-clip bound "
                          "instead of clamping them (near-fall teacher "
                          "actions are noise for BC)")
+    ap.add_argument("--future", type=int, default=0,
+                    help="append F future reference frames "
+                         "(joint_pos + anchor pos per frame) to each "
+                         "sample -- closes the teacher lookahead gap")
+    ap.add_argument("--clip", default=None,
+                    help="motion npz the data was collected on "
+                         "(required with --future)")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
 
@@ -116,6 +127,37 @@ def main() -> int:
               f"input dim {obs.shape[1]} -> {stacked.shape[1]}")
         obs = stacked
 
+    fut = None
+    if args.future:
+        if not args.clip:
+            print("[t] --future needs --clip")
+            return 2
+        if "frame" not in d:
+            print("[t] --future needs the npz 'frame' array")
+            return 2
+        c = np.load(args.clip)
+        jp_c = np.asarray(c["joint_pos"], dtype=np.float32)
+        bp_c = np.asarray(c["body_pos_w"], dtype=np.float32)
+        if jp_c.ndim != 2 or jp_c.shape[1] != P_ACT_DIM or \
+                bp_c.shape[:2] != (jp_c.shape[0], len(BFS_BODIES)):
+            print(f"[t] bad clip shapes: {jp_c.shape} {bp_c.shape}")
+            return 2
+        ai = BFS_BODIES.index(ANCHOR_BODY)
+        T_clip = jp_c.shape[0]
+        fr_f = np.asarray(d["frame"])
+        fdim = args.future * (P_ACT_DIM + 3)
+        fut = np.zeros((n, fdim), dtype=np.float32)
+        for i in range(n):
+            f0 = int(fr_f[i])
+            for j in range(1, args.future + 1):
+                idx = (f0 + j) % T_clip
+                s = (j - 1) * (P_ACT_DIM + 3)
+                fut[i, s:s + P_ACT_DIM] = jp_c[idx]
+                fut[i, s + P_ACT_DIM:s + P_ACT_DIM + 3] = bp_c[idx, ai]
+        print(f"[t] future ref: F={args.future} -> {fdim} dims "
+              f"(clip T={T_clip}, anchor={ANCHOR_BODY})")
+    parts = [obs] if fut is None else [obs, fut]
+
     print(f"[t] raw max|label|={float(np.abs(label).max()):.2f} "
           f"mean={float(np.abs(label).mean()):.3f} (pre-clip)")
     # Row-wise: a sample is saturated if ANY joint sits at the bound.
@@ -126,13 +168,15 @@ def main() -> int:
     if args.drop_sat and n_sat:
         # AFTER stacking (windows stay contiguous): saturated labels are
         # near-fall teacher actions — noise for BC, drop instead of clamp.
-        obs, label = obs[~row_sat], label[~row_sat]
-        n = len(obs)
+        parts = [p[~row_sat] for p in parts]
+        label = label[~row_sat]
+        n = len(label)
         print(f"[t] dropped {n_sat} saturated rows -> {n} pairs")
         if n < 100:
             print("[t] too few rows after --drop-sat")
             return 2
     label = np.clip(label, -args.label_clip, args.label_clip)
+    obs = parts[0] if len(parts) == 1 else np.concatenate(parts, axis=1)
     print(f"[t] data: {n} pairs  obs={obs.shape} label={label.shape} "
           f"max|label|={np.abs(label).max():.3f} "
           f"mean|label|={np.abs(label).mean():.3f}")

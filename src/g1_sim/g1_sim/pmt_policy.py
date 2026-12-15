@@ -70,6 +70,8 @@ import numpy as np
 
 OBS_DIM = 286
 ACT_DIM = 29
+FUTURE_FRAMES = 10   # plan-C lookahead frames in the student input
+FUTURE_DIM = FUTURE_FRAMES * (ACT_DIM + 3)  # joint_pos + anchor pos
 
 # --- teacher (TransformerActorCritic) layout ------------------------------
 # Full contract + per-number sources: tools/whole_body_control/
@@ -773,6 +775,7 @@ class PmtTrackingPolicy:
             raise ValueError(
                 f"policy ONNX output must be 'action' [1,{ACT_DIM}], got "
                 f"{outputs[0].name} {outputs[0].shape}")
+        self._future = False
         if len(inputs) == 1:
             # flat MLP contract (export_pmt_onnx.py): obs [1,286]. The D2
             # history student (train_blind_student.py --hist K) uses
@@ -783,18 +786,29 @@ class PmtTrackingPolicy:
                     f"policy ONNX input must be named 'obs', got "
                     f"{inputs[0].name}")
             shape = list(inputs[0].shape)
-            k = 1
-            if (len(shape) == 2 and shape[0] == 1
-                    and isinstance(shape[1], int) and shape[1] % OBS_DIM == 0
-                    and 1 <= shape[1] // OBS_DIM <= 10):
-                k = shape[1] // OBS_DIM
-            if k == 1 and shape != [1, OBS_DIM]:
+            k, fut = 0, False
+            if len(shape) == 2 and shape[0] == 1 and \
+                    isinstance(shape[1], int):
+                D = shape[1]
+                if D == OBS_DIM:
+                    k = 1
+                elif (D - FUTURE_DIM) % OBS_DIM == 0:
+                    kk = (D - FUTURE_DIM) // OBS_DIM
+                    if 1 <= kk <= 10:
+                        k, fut = kk, True   # plan-C hist + lookahead
+                if k == 0 and D % OBS_DIM == 0:
+                    kk = D // OBS_DIM
+                    if 2 <= kk <= 10:
+                        k = kk             # legacy hist-only
+            if k == 0:
                 raise ValueError(
-                    f"policy ONNX input must be 'obs' [1,{OBS_DIM}] or "
-                    f"[1,{OBS_DIM}*K] with K<=10, got {shape}")
+                    f"policy ONNX input must be 'obs' [1,{OBS_DIM}], "
+                    f"[1,{OBS_DIM}*K], or [1,{OBS_DIM}*K+{FUTURE_DIM}] "
+                    f"(K<=10), got {shape}")
             self._input_name = inputs[0].name
             self._teacher = False
             self._hist_k = k
+            self._future = fut
             self._obs_ring: list[np.ndarray] = []
         else:
             # teacher transformer contract (export_pmt_teacher_onnx.py):
@@ -925,6 +939,19 @@ class PmtTrackingPolicy:
         self._last_frame = frame
         self._frame = (frame + 1) % self.clip["steps"]
 
+    def _future_ref(self, frame: int) -> np.ndarray:
+        """Next FUTURE_FRAMES reference samples, oldest first:
+        joint_pos (BFS) ++ anchor world pos per frame (plan C)."""
+        steps = self.clip["steps"]
+        out = np.empty(FUTURE_FRAMES * (ACT_DIM + 3), dtype=np.float64)
+        a = self._clip_anchor_i
+        for j in range(1, FUTURE_FRAMES + 1):
+            idx = (frame + j) % steps
+            s = (j - 1) * (ACT_DIM + 3)
+            out[s:s + ACT_DIM] = self.clip["joint_pos"][idx]
+            out[s + ACT_DIM:s + ACT_DIM + 3] = self.clip["body_pos_w"][idx, a]
+        return out
+
     def update(self) -> None:
         """One policy step: obs from the current frame, action applied."""
         if not np.isfinite(self.data.qpos).all() or \
@@ -953,6 +980,8 @@ class PmtTrackingPolicy:
             feed = stack_obs_history(self._obs_ring, self._hist_k)
         else:
             feed = obs
+        if self._future:
+            feed = np.concatenate([feed, self._future_ref(frame)])
         action = self._session.run(
             [self._session.get_outputs()[0].name],
             {self._input_name: feed.astype(np.float32).reshape(1, -1)},
