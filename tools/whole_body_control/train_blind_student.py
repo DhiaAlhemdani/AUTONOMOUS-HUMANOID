@@ -56,6 +56,10 @@ def main() -> int:
     ap.add_argument("--patience", type=int, default=40)
     ap.add_argument("--label-clip", type=float, default=8.0,
                     help="clamp labels to +/- this (flat action units)")
+    ap.add_argument("--hist", type=int, default=1,
+                    help="stack K obs frames per sample (D2 student: 10); "
+                         "requires the npz 'frame' array to find reset "
+                         "segment boundaries")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
 
@@ -74,6 +78,33 @@ def main() -> int:
     if n < 100:
         print(f"[t] only {n} pairs, need >= 100")
         return 2
+
+    # --- history stacking (D2 student, K>1) -------------------------------
+    # Segments = contiguous runs of frame+1 (resets jump the frame). Within
+    # a segment, stack the last K obs frames oldest-first; before a segment
+    # has K frames, repeat its first frame — the adapter's ring does the
+    # same after a reset (stack_obs_history).
+    if args.hist > 1:
+        if "frame" not in d:
+            print("[t] --hist > 1 needs the npz 'frame' array")
+            return 2
+        fr = d["frame"]
+        k = args.hist
+        seg_start = np.zeros(n, dtype=np.int64)
+        for i in range(1, n):
+            seg_start[i] = i if fr[i] != fr[i - 1] + 1 else seg_start[i - 1]
+        dim = obs.shape[1]
+        stacked = np.zeros((n, dim * k), dtype=np.float32)
+        for i in range(n):
+            lo = max(seg_start[i], i - k + 1)
+            window = obs[lo: i + 1]              # oldest..newest, <= k
+            pad = np.repeat(obs[seg_start[i]: seg_start[i] + 1],
+                            k - len(window), axis=0)
+            stacked[i] = np.concatenate([pad, window], axis=0).reshape(-1)
+        print(f"[t] hist stack K={k}: segments={int(seg_start[-1]) + 1} "
+              f"input dim {obs.shape[1]} -> {stacked.shape[1]}")
+        obs = stacked
+
     label = np.clip(label, -args.label_clip, args.label_clip)
     print(f"[t] data: {n} pairs  obs={obs.shape} label={label.shape} "
           f"max|label|={np.abs(label).max():.3f} "

@@ -316,6 +316,22 @@ def _six_d(mat: np.ndarray) -> np.ndarray:
     return np.asarray(mat)[..., :, :2].reshape(*mat.shape[:-2], 6)
 
 
+def stack_obs_history(frames: list, k: int) -> np.ndarray:
+    """Concatenate up to k obs frames oldest-first, repeating the earliest.
+
+    Used by the D2 history student: while the ring is filling (first k-1
+    steps after a reset) the earliest available frame is repeated, which is
+    exactly what train_blind_student.py --hist does for the first steps of
+    every reset segment. `frames` is ordered oldest -> newest.
+    """
+    if not frames:
+        raise ValueError("stack_obs_history needs at least one frame")
+    if len(frames) > k:
+        raise ValueError(f"stack_obs_history got {len(frames)} > k={k}")
+    pad = [frames[0]] * (k - len(frames))
+    return np.concatenate(pad + list(frames))
+
+
 def build_obs(
     *,
     ref_joint_pos: np.ndarray,       # (29,) BFS, clip current frame
@@ -758,13 +774,28 @@ class PmtTrackingPolicy:
                 f"policy ONNX output must be 'action' [1,{ACT_DIM}], got "
                 f"{outputs[0].name} {outputs[0].shape}")
         if len(inputs) == 1:
-            # flat MLP contract (export_pmt_onnx.py): obs [1,286]
-            if inputs[0].name != "obs" or list(inputs[0].shape) != [1, OBS_DIM]:
+            # flat MLP contract (export_pmt_onnx.py): obs [1,286]. The D2
+            # history student (train_blind_student.py --hist K) uses
+            # obs [1,286*K]: K frames, oldest first — same frames the
+            # trainer stacks, padded by repeating the earliest frame.
+            if inputs[0].name != "obs":
                 raise ValueError(
-                    f"policy ONNX input must be 'obs' [1,{OBS_DIM}], got "
-                    f"{inputs[0].name} {inputs[0].shape}")
+                    f"policy ONNX input must be named 'obs', got "
+                    f"{inputs[0].name}")
+            shape = list(inputs[0].shape)
+            k = 1
+            if (len(shape) == 2 and shape[0] == 1
+                    and isinstance(shape[1], int) and shape[1] % OBS_DIM == 0
+                    and 1 <= shape[1] // OBS_DIM <= 10):
+                k = shape[1] // OBS_DIM
+            if k == 1 and shape != [1, OBS_DIM]:
+                raise ValueError(
+                    f"policy ONNX input must be 'obs' [1,{OBS_DIM}] or "
+                    f"[1,{OBS_DIM}*K] with K<=10, got {shape}")
             self._input_name = inputs[0].name
             self._teacher = False
+            self._hist_k = k
+            self._obs_ring: list[np.ndarray] = []
         else:
             # teacher transformer contract (export_pmt_teacher_onnx.py):
             # six named inputs with fixed shapes (batch dim may be dynamic).
@@ -810,6 +841,11 @@ class PmtTrackingPolicy:
 
     def _apply_clip_pose(self, frame: int) -> None:
         """Set qpos to the clip frame (root from pelvis, joints by name)."""
+        # A reset breaks obs continuity: drop any history-student ring so
+        # the K-frame stack refills from this pose (matches the trainer's
+        # segment boundaries, which are exactly these resets).
+        if getattr(self, "_obs_ring", None):
+            self._obs_ring.clear()
         qpos = self.data.qpos
         qvel = self.data.qvel
         pelvis = BFS_BODIES.index("pelvis")
@@ -908,9 +944,18 @@ class PmtTrackingPolicy:
             prev_action=self._prev_action,
             **robot,
         )
+        if self._hist_k > 1:
+            # D2 history student: ring of the last K frames, oldest first,
+            # earliest frame repeats while the ring fills (trainer does the
+            # same for the first steps of every reset segment).
+            self._obs_ring.append(obs)
+            del self._obs_ring[:-self._hist_k]
+            feed = stack_obs_history(self._obs_ring, self._hist_k)
+        else:
+            feed = obs
         action = self._session.run(
             [self._session.get_outputs()[0].name],
-            {self._input_name: obs.astype(np.float32).reshape(1, OBS_DIM)},
+            {self._input_name: feed.astype(np.float32).reshape(1, -1)},
         )[0].reshape(-1)
         if action.shape != (ACT_DIM,) or not np.isfinite(action).all():
             raise RuntimeError(f"bad policy action: shape {action.shape}")
