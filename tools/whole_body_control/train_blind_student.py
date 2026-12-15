@@ -166,12 +166,15 @@ def main() -> int:
         torch.onnx.export(wrap, (dummy,), args.out, **export_kw)
     print(f"[t] exported {args.out}")
 
-    # --- parity ------------------------------------------------------------
+    # --- parity (static batch=1 model -> compare row by row) ---------------
     sess = ort.InferenceSession(args.out, providers=["CPUExecutionProvider"])
+    pmax = 0.0
     with torch.no_grad():
-        ref = wrap(torch.from_numpy(obs[:256])).numpy()
-    got = sess.run(["action"], {"obs": obs[:256].astype(np.float32)})[0]
-    pmax = float(np.abs(ref - got).max())
+        for i in range(64):
+            row = obs[i: i + 1].astype(np.float32)
+            ref = wrap(torch.from_numpy(row)).numpy()
+            got = sess.run(["action"], {"obs": row})[0]
+            pmax = max(pmax, float(np.abs(ref - got).max()))
     print(f"[t] parity max|diff| = {pmax:.3e} "
           f"({'OK' if pmax < 1e-4 else 'FAIL'})")
 
