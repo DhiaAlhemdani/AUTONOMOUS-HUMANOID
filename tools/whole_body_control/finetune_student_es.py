@@ -34,12 +34,17 @@ import math
 import os
 import sys
 
-# --- reward (dense motion tracking, mjlab-flavoured) -----------------------
-W_JOINT, K_JOINT = 1.5, 2.0        # exp(-K * ||q - q_ref||_2)
-W_ANCHOR, K_ANCHOR = 1.0, 10.0     # exp(-K * ||p - p_ref||_2)
-SURVIVE = 0.02                     # per-step alive bonus
-FALL_PENALTY = 3.0                 # subtracted on z<0.3 or tilt>60
-ACT_RATE = 0.01                    # ||a_t - a_{t-1}||^2 penalty
+# --- reward (dense motion tracking; calibrated from the first ES run) ------
+# The v1 objective was INVERTED: sum-squared action-rate (-1.5..-2.5/step)
+# dominated the collapsed kernels (+0.04), so dying early scored better
+# than surviving (baseline trace: t9=-17.9 vs t29=-45.7). Now: per-joint
+# RMS errors (kernels stay meaningful at je~0.6), MEAN action-rate, and a
+# survival bonus that keeps every lived step net-positive.
+W_JOINT, K_JOINT = 1.5, 3.0        # exp(-K * rms(q - q_ref))
+W_ANCHOR, K_ANCHOR = 1.0, 8.0      # exp(-K * ||p - p_ref||_2)
+SURVIVE = 0.05                     # per-step alive bonus
+FALL_PENALTY = 5.0                 # subtracted on z<0.3 or tilt>60
+ACT_RATE = 0.01                    # mean((a_t - a_{t-1})^2) penalty
 
 ACT_DIM = 29                       # mirrors pmt_policy.ACT_DIM (kept local
                                    # so this module imports without g1_sim)
@@ -150,7 +155,7 @@ def _rollout(theta, seed: int, weights: dict, horizon: int) -> tuple:
             return -1e6, _t + 1
         a = np.clip(a, -6.0, 6.0)   # flat actions live in ~+/-5
 
-        total -= ACT_RATE * float(np.sum((a - a_prev) ** 2))
+        total -= ACT_RATE * float(np.mean((a - a_prev) ** 2))
         a_prev = a
 
         target = pmt._default + pmt._scale * a
@@ -167,7 +172,8 @@ def _rollout(theta, seed: int, weights: dict, horizon: int) -> tuple:
         robot2 = pmt._robot_state()
         q_abs = robot2["robot_joint_pos_rel"] + pmt._default
         f = pmt._last_frame
-        je = float(np.linalg.norm(q_abs - clip["joint_pos"][f]))
+        je = float(np.sqrt(np.mean(
+            (q_abs - clip["joint_pos"][f]) ** 2)))   # per-joint RMS
         pe = sim.data.xpos[_G["torso"]] - clip["body_pos_w"][f,
                                                             pmt._clip_anchor_i]
         ae = float(np.linalg.norm(pe))
@@ -179,7 +185,7 @@ def _rollout(theta, seed: int, weights: dict, horizon: int) -> tuple:
                   + W_ANCHOR * math.exp(-K_ANCHOR * ae) + SURVIVE)
         total += r_step
         if _G.get("debug_left", 0) > 0:
-            pen = ACT_RATE * float(np.sum((a - a_prev) ** 2))
+            pen = ACT_RATE * float(np.mean((a - a_prev) ** 2))
             print(f"[dbg] t={_t:3d} je={je:.3f} ae={ae:.3f} "
                   f"r={r_step:.3f} pen={pen:.3f} "
                   f"a_rms={float(np.sqrt(np.mean(a ** 2))):.3f} "
