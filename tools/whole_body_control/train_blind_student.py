@@ -54,8 +54,10 @@ def main() -> int:
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--val-frac", type=float, default=0.1)
     ap.add_argument("--patience", type=int, default=40)
-    ap.add_argument("--label-clip", type=float, default=8.0,
-                    help="clamp labels to +/- this (flat action units)")
+    ap.add_argument("--label-clip", type=float, default=12.0,
+                    help="clamp/drop bound in flat action units; the dance "
+                         "pose term alone reaches ~5.5 (knee ref=+2.23), "
+                         "so 8 cut legitimate deep-pose rows")
     ap.add_argument("--hist", type=int, default=1,
                     help="stack K obs frames per sample (D2 student: 10); "
                          "requires the npz 'frame' array to find reset "
