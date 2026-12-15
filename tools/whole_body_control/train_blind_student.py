@@ -154,10 +154,15 @@ def main() -> int:
     wrap = Wrap(torch.from_numpy(mu), torch.from_numpy(sd), model)
     wrap.eval()
     dummy = torch.from_numpy(obs[:1])
-    torch.onnx.export(
-        wrap, (dummy,), args.out,
-        input_names=["obs"], output_names=["action"],
-        opset_version=17, dynamic_axes={"obs": {0: "b"}, "action": {0: "b"}})
+    export_kw = dict(input_names=["obs"], output_names=["action"],
+                     opset_version=17,
+                     dynamic_axes={"obs": {0: "b"}, "action": {0: "b"}})
+    try:
+        # legacy exporter -> single-file onnx (dynamo exporter may split
+        # weights into an external .onnx.data sidecar)
+        torch.onnx.export(wrap, (dummy,), args.out, dynamo=False, **export_kw)
+    except TypeError:
+        torch.onnx.export(wrap, (dummy,), args.out, **export_kw)
     print(f"[t] exported {args.out}")
 
     # --- parity ------------------------------------------------------------
