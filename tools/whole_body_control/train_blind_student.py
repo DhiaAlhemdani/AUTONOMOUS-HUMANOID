@@ -114,6 +114,8 @@ def main() -> int:
               f"input dim {obs.shape[1]} -> {stacked.shape[1]}")
         obs = stacked
 
+    print(f"[t] raw max|label|={float(np.abs(label).max()):.2f} "
+          f"mean={float(np.abs(label).mean()):.3f} (pre-clip)")
     # Row-wise: a sample is saturated if ANY joint sits at the bound.
     row_sat = (np.abs(label) >= args.label_clip - 1e-6).any(axis=1)
     n_sat = int(row_sat.sum())
