@@ -83,6 +83,10 @@ def _worker_init(payload) -> None:
     sim = G1Simulation(scene, motion_mode="physics", locomotion=False)
     if sim.pmt is None:
         raise SystemExit("PMT adapter did not initialise in worker")
+    # sim.step() calls controller.update() = pmt.update() every chunk
+    # (collect_teacher_labels relies on this). Shadow it: the ES loop
+    # applies its own actions and bookkeeping.
+    sim.pmt.update = lambda: None
     _G["np"] = np
     _G["sim"] = sim
     _G["pmt"] = sim.pmt
@@ -141,6 +145,9 @@ def _rollout(theta, seed: int, weights: dict, horizon: int) -> tuple:
         if pmt._future:
             feed = np.concatenate([feed, pmt._future_ref(frame)])
         a = mlp_forward(weights, feed, last=(W4, b4))
+        if not np.isfinite(a).all():
+            return -1e6, _t + 1
+        a = np.clip(a, -6.0, 6.0)   # flat actions live in ~+/-5
 
         total -= ACT_RATE * float(np.sum((a - a_prev) ** 2))
         a_prev = a
@@ -152,6 +159,8 @@ def _rollout(theta, seed: int, weights: dict, horizon: int) -> tuple:
         pmt._last_frame = frame
         pmt._frame = (frame + 1) % clip["steps"]
         sim.step(_G["chunk"])
+        if not np.isfinite(sim.data.qpos).all():
+            return -1e6, _t + 1
 
         # reward vs the frame we just tracked (tracking_errors convention)
         robot2 = pmt._robot_state()
@@ -192,7 +201,9 @@ def main() -> int:
     ap.add_argument("--pop", type=int, default=8,
                     help="antithetic pairs per generation (2*pop rollouts)")
     ap.add_argument("--sigma", type=float, default=0.02)
-    ap.add_argument("--alpha", type=float, default=0.03)
+    ap.add_argument("--alpha", type=float, default=0.001,
+                    help="ES step size; z-scored antithetic updates "
+                         "make 0.03 explode (weights are ~0.1 scale)")
     ap.add_argument("--horizon", type=int, default=250,
                     help="max episode steps (250 = 5 s)")
     ap.add_argument("--workers", type=int, default=8)
@@ -238,6 +249,7 @@ def main() -> int:
                               weights, args.horizon))
             res = pool.map(_worker_task, tasks)
             rets = np.array([r for r, _ in res], dtype=np.float64)
+            rets = np.where(np.isfinite(rets), rets, -1e6)
             steps = np.array([s for _, s in res], dtype=np.int32)
             adv = (rets - rets.mean()) / (rets.std() + 1e-8)
             grad = np.zeros_like(theta)
