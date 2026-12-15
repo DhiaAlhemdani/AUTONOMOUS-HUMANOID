@@ -98,6 +98,7 @@ def _worker_init(payload) -> None:
     _G["torso"] = sim.model.body("torso_link").id
     _G["w"] = None
     _G["horizon"] = 250
+    _G["debug_left"] = 1 if os.environ.get("ES_DEBUG") == "1" else 0
 
 
 def _teleport(frame: int) -> None:
@@ -174,10 +175,24 @@ def _rollout(theta, seed: int, weights: dict, horizon: int) -> tuple:
         z = float(qpos[_G["base"] + 2])
         cos_tilt = float(mat_from_quat(qpos[_G["base"] + 3:
                                             _G["base"] + 7])[2, 2])
-        total += (W_JOINT * math.exp(-K_JOINT * je)
+        r_step = (W_JOINT * math.exp(-K_JOINT * je)
                   + W_ANCHOR * math.exp(-K_ANCHOR * ae) + SURVIVE)
+        total += r_step
+        if _G.get("debug_left", 0) > 0:
+            pen = ACT_RATE * float(np.sum((a - a_prev) ** 2))
+            print(f"[dbg] t={_t:3d} je={je:.3f} ae={ae:.3f} "
+                  f"r={r_step:.3f} pen={pen:.3f} "
+                  f"a_rms={float(np.sqrt(np.mean(a ** 2))):.3f} "
+                  f"z={z:.3f} tot={total:.3f}")
         if z < 0.30 or cos_tilt < math.cos(math.radians(60.0)):
+            if _G.get("debug_left", 0) > 0:
+                _G["debug_left"] -= 1
+                print(f"[dbg] FALL at t={_t + 1} return="
+                      f"{total - FALL_PENALTY:.3f}")
             return total - FALL_PENALTY, _t + 1
+    if _G.get("debug_left", 0) > 0:
+        _G["debug_left"] -= 1
+        print(f"[dbg] SURVIVED horizon={horizon} return={total:.3f}")
     return total, horizon
 
 
@@ -209,7 +224,12 @@ def main() -> int:
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--every", type=int, default=10)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--debug", action="store_true",
+                    help="print per-step reward breakdown for each "
+                         "worker's first rollout")
     args = ap.parse_args()
+    if args.debug:
+        os.environ["ES_DEBUG"] = "1"
 
     try:
         import numpy as np
