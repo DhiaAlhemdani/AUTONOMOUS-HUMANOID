@@ -1069,3 +1069,51 @@ duration); (c) keep holosoma as the active controller (per the role
 direction) until (a) lands. Tooling for either path: `--dump-obs` npz
 side A (`/tmp/flat_obs_g1sim.npz`, 225 rows) + side B
 (`/tmp/mjlab_flat_neutral.npz`, 1500 rows) for trajectory-level diffs.
+
+### ladder decision (2026-12-14): D2 = distill a blind student in g1_sim; D4 = vision student
+
+Owner approved the ladder after the engine-gap isolation (⑤ above). Checkpoint
+inventory (checkpoints/pretrained/README.md): the walkdance family is
+teacher (blind, 86.6) → `distill_bigmap_walkdance.pt` (VisionStudentTeacher,
+stage 2) → `ppoft_vision_bigmap_walkdance.pt` (VisionTransformerActorCritic,
+71.9, stage 3, **"the deployable vision-conditioned checkpoint"**). Rewards
+are per-task, not cross-comparable; the teacher is PMT's top blind tracker
+and the only top-tier policy our adapter runs today.
+
+**D2 — blind student distillation (no vision, flat-286 drop-in):**
+- Student = MLP in the flat 286 contract → **zero adapter changes**
+  (ctor auto-detect 1 input = flat path; export/acceptance machinery reused).
+- Teacher (`pmt_teacher.onnx`, `40d3fd9a…`) is the labeler, executed
+  alongside the student in g1_sim: same robot state, same clip frame.
+- Action-space label transform (teacher is residual, student is absolute):
+  `a_student_label = (clip_joint_pos[frame] + a_teacher − _default) / _scale`
+  — all terms already in `pmt_policy.py`.
+- Data: phase 1 BC = resets to random clip frames (we control resets via
+  `_apply_clip_pose`), teacher rollouts short (falls ~2–4.5 s — plenty of
+  clean labelled steps per reset); phase 2 DAgger = student rollouts with
+  teacher relabeling on student-visited states.
+- Train: PyTorch on the laptop (mjlab-venv, RTX 2060), MLP dims to start
+  `[512, 256, 128]` ELU (flat-family parity; PMT's own blind distill cfg
+  `configs/network/student_teacher.yaml` uses `[1024, 512, 256, 128]` —
+  adopt if capacity limits).
+- Deliverables: `collect_teacher_labels.py` (dump `(flat_obs,
+  a_student_label)` pairs), `train_blind_student.py` (train → ONNX → parity
+  → SHA), then the standard acceptance run. Success bar: survival
+  ≫ 4.5 s (target ≥ 10 s, stretch 30 s = mjlab neutral).
+
+**D4 — vision student input contract (scope re-confirmed 2026-12-14):**
+- Policy: `ppoft_vision_bigmap_walkdance.pt` primary,
+  `distill_bigmap_walkdance.pt` fallback.
+- Exteroception = **height_scan**: Isaac `RayCasterCfg` on `torso_link`,
+  offset (0,0,20), `ray_alignment="yaw"`, `GridPatternCfg(resolution=0.1,
+  size=(1.6,1.0))` → **17 × 11 = 187 rays**, `max_distance=30`,
+  mesh `/World/terrain` (source: `pmt_tasks/env_cfgs/pmt/stepping_stone.py`;
+  `configs/sensor/height_scan.yaml` TODOs these — resolved here).
+- Obs term `height_scan_fill`: nan→fill, **clip (−3, 3) m**, noise ±0.06
+  (student group), `nan_dropout_prob=0.05`; student proprio terms carry
+  `history_length=10` and **drop the privileged anchor** (`no_anchor_fair`).
+- Our side (D4 work): build the same 187-ray yaw-aligned grid from our
+  LiDAR/height source (GLIM ground geometry), export the ckpt with the
+  grid as an additional ONNX input (7-input contract, same parity
+  discipline), extend `build_obs`. On flat ground the grid is constant, so
+  D2's blind student remains valid until D4 lands.
