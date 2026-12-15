@@ -30,7 +30,7 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "g1_sim"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src" / "g1_sim"))
 from g1_sim.pmt_policy import ACT_DIM as P_ACT_DIM, ANCHOR_BODY, BFS_BODIES  # noqa: E402
 
 MEAN_STD_EPS = 1e-8
