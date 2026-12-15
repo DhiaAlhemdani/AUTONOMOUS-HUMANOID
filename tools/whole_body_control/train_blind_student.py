@@ -114,14 +114,15 @@ def main() -> int:
               f"input dim {obs.shape[1]} -> {stacked.shape[1]}")
         obs = stacked
 
-    n_sat = int((np.abs(label) >= args.label_clip - 1e-6).sum())
+    # Row-wise: a sample is saturated if ANY joint sits at the bound.
+    row_sat = (np.abs(label) >= args.label_clip - 1e-6).any(axis=1)
+    n_sat = int(row_sat.sum())
     print(f"[t] label saturation at +/-%.1f: %d/%d rows (%.1f%%)"
           % (args.label_clip, n_sat, n, 100.0 * n_sat / n))
     if args.drop_sat and n_sat:
         # AFTER stacking (windows stay contiguous): saturated labels are
         # near-fall teacher actions — noise for BC, drop instead of clamp.
-        keep = np.abs(label) < args.label_clip - 1e-6
-        obs, label = obs[keep], label[keep]
+        obs, label = obs[~row_sat], label[~row_sat]
         n = len(obs)
         print(f"[t] dropped {n_sat} saturated rows -> {n} pairs")
         if n < 100:
