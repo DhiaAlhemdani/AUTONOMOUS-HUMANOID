@@ -60,6 +60,10 @@ def main() -> int:
                     help="stack K obs frames per sample (D2 student: 10); "
                          "requires the npz 'frame' array to find reset "
                          "segment boundaries")
+    ap.add_argument("--drop-sat", action="store_true",
+                    help="DROP rows whose label saturates the +/-clip bound "
+                         "instead of clamping them (near-fall teacher "
+                         "actions are noise for BC)")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
 
