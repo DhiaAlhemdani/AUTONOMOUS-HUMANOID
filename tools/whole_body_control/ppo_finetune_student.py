@@ -255,6 +255,7 @@ def _collect(task) -> dict:
     vs = np.zeros(n_steps, dtype=np.float64)
     rews = np.zeros(n_steps, dtype=np.float64)
     dones = np.zeros(n_steps, dtype=np.float64)
+    je_sum = 0.0
 
     if start_frame < 0:
         sf = int(rng.integers(0,
@@ -290,6 +291,7 @@ def _collect(task) -> dict:
         q_abs = robot["robot_joint_pos_rel"] + pmt._default
         f = pmt._last_frame
         je = float(np.sqrt(np.mean((q_abs - clip["joint_pos"][f]) ** 2)))
+        je_sum += je
         pe = sim.data.xpos[_G["torso"]] - clip["body_pos_w"][f,
                                                             pmt._clip_anchor_i]
         ae = float(np.linalg.norm(pe))
@@ -316,7 +318,8 @@ def _collect(task) -> dict:
 
     last_v = float(value_forward(val, _obs_feed()[None], mu, sd)[0])
     return {"x": xs, "a": acts, "logp": logps, "v": vs, "r": rews,
-            "done": dones, "last_v": last_v}
+            "done": dones, "last_v": last_v,
+            "je": je_sum / max(1, t)}
 
 
 # --------------------------------------------------------------------------
@@ -338,12 +341,15 @@ def main() -> int:
                     help="clip start frame; -1 = random per worker "
                          "per episode (default; diversity is "
                          "required for PPO)")
-    ap.add_argument("--lr", type=float, default=3e-4)
+    ap.add_argument("--lr", type=float, default=1e-5)
     ap.add_argument("--v-lr", type=float, default=1e-3)
     ap.add_argument("--gamma", type=float, default=0.99)
     ap.add_argument("--lam", type=float, default=0.95)
     ap.add_argument("--clip-ratio", type=float, default=0.2)
-    ap.add_argument("--epochs", type=int, default=2)
+    ap.add_argument("--epochs", type=int, default=1)
+    ap.add_argument("--anchor", type=float, default=1e-3,
+                    help="L2 pull to BC init on policy params "
+                         "(0 = off)")
     ap.add_argument("--entropy", type=float, default=0.0)
     ap.add_argument("--init-log-std", type=float,
                     default=math.log(0.1),  # sigma 0.30 halves survival
@@ -409,6 +415,7 @@ def main() -> int:
 
     best_ep = -float("inf")
     best_pol = {k: pol[k].copy() for k in pol}
+    anchor0 = {k: pol[k].copy() for k in POLICY_ORDER}
     payload = (args.onnx, args.clip, args.scene)
     with mp.Pool(args.workers, initializer=_worker_init,
                  initargs=(payload,)) as pool:
@@ -434,6 +441,7 @@ def main() -> int:
                              args.gamma, args.lam)
                 adv[sl] = a_
                 ret[sl] = r_
+            adv0_mean, adv0_std = float(adv.mean()), float(adv.std())
             adv = (adv - adv.mean()) / (adv.std() + 1e-8)
 
             # fixed eps from collection: eps = (a - mean)/sigma
@@ -481,6 +489,11 @@ def main() -> int:
                     grads_pol = trunk_backward(pol, cache, dh)
                     grads_pol["W4"] = dW4
                     grads_pol["b4"] = db4
+                    if args.anchor > 0.0:
+                        for k in POLICY_ORDER:
+                            grads_pol[k] = (grads_pol[k]
+                                            + 2.0 * args.anchor
+                                            * (pol[k] - anchor0[k]))
 
                     # ---- value ------------------------------------------
                     xn = (xb - mu.astype(np.float64)) / sd
@@ -512,6 +525,11 @@ def main() -> int:
                     cf_sum += float((~active).mean())
                     mb_count += 1
 
+            dmu = math.sqrt(sum(float(np.sum((pol[k] - anchor0[k]) ** 2))
+                                for k in POLICY_ORDER)) \
+                / math.sqrt(sum(float(np.sum(anchor0[k] ** 2))
+                                for k in POLICY_ORDER))
+            je_mean = float(np.mean([o["je"] for o in outs]))
             # survival stats
             ep_lens = []
             for o in outs:
@@ -529,6 +547,8 @@ def main() -> int:
                       f"v={v_sum / max(1, mb_count):.4f} "
                       f"clipfrac={cf_sum / max(1, mb_count):.3f} "
                       f"logstd={float(log_std['ls'].mean()):.3f} "
+                      f"a0={adv0_mean:.2f}/{adv0_std:.2f} je={je_mean:.3f} "
+                      f"dmu={dmu:.4f} "
                       f"ep_len mean={ep_lens.mean():.1f} "
                       f"max={ep_lens.max():.0f} "
                       f"rew/step={float(R.mean()):.3f}")
