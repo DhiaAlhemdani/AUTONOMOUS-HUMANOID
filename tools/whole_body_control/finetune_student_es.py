@@ -252,6 +252,15 @@ def main() -> int:
     payload = (args.onnx, args.clip, args.scene)
     with mp.Pool(args.workers, initializer=_worker_init,
                  initargs=(payload,)) as pool:
+        # Unperturbed reference: what theta0 itself scores (gen-0 mean of
+        # the perturbed pairs below is NOT the student's true baseline).
+        base_res = pool.map(_worker_task, [
+            (theta0, args.seed, weights, args.horizon),
+            (theta0, args.seed + 1, weights, args.horizon)])
+        base_rets = np.array([r for r, _ in base_res])
+        base_steps = np.array([s for _, s in base_res])
+        print(f"[f] baseline theta0: mean={base_rets.mean():.3f} "
+              f"steps={base_steps.mean():.1f}")
         theta = theta0.copy()
         rng = np.random.default_rng(args.seed)
         best_theta, best_mean = theta.copy(), -float("inf")

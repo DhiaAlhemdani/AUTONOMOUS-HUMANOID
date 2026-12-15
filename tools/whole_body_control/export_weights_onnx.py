@@ -94,9 +94,11 @@ def main() -> int:
                           opset_version=17)
     print(f"[e] exported {args.out}")
 
-    # parity: numpy vs onnxruntime on real-ish random rows
+    # parity: numpy vs onnxruntime on normalized-space probes
+    # (x = mu + sd*eps -> network inputs are O(1); raw N(0,1)*4 blows up
+    # near-constant features whose sd is ~1e-8 and f32/f64 diverge)
     rng = np.random.default_rng(0)
-    x = (rng.standard_normal((64, n_in)) * 4).astype(np.float32)
+    x = (w["mu"] + w["sd"] * rng.standard_normal((64, n_in))).astype(np.float32)
     ref = numpy_forward(w, x.astype(np.float64)).astype(np.float32)
     sess = ort.InferenceSession(args.out, providers=["CPUExecutionProvider"])
     pmax = 0.0
