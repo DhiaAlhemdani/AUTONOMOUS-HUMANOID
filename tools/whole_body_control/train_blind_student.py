@@ -77,6 +77,9 @@ def main() -> int:
     ap.add_argument("--clip", default=None,
                     help="motion npz the data was collected on "
                          "(required with --future)")
+    ap.add_argument("--save-weights", default=None,
+                    help="also dump the trained weights as a plain npz "
+                         "(mu/sd/W1..b4) for finetune_student_es.py")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
 
@@ -236,6 +239,19 @@ def main() -> int:
     assert best_state is not None
     model.load_state_dict(best_state)
     model.eval()
+    if args.save_weights:
+        # Plain-array dump consumed by finetune_student_es.py (numpy
+        # forward in the container) and export_weights_onnx.py.
+        np.savez(
+            args.save_weights,
+            mu=mu.astype(np.float32), sd=sd.astype(np.float32),
+            W1=best_state["0.weight"].numpy(), b1=best_state["0.bias"].numpy(),
+            W2=best_state["2.weight"].numpy(), b2=best_state["2.bias"].numpy(),
+            W3=best_state["4.weight"].numpy(), b3=best_state["4.bias"].numpy(),
+            W4=best_state["6.weight"].numpy(), b4=best_state["6.bias"].numpy(),
+            meta=json.dumps({"source": args.data, "n": n,
+                             "hidden": list(hidden), "val_mse": best_val}))
+        print(f"[t] saved weights -> {args.save_weights}")
 
     # --- export with baked normalisation (raw obs -> action) --------------
     try:
