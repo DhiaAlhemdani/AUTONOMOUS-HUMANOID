@@ -256,7 +256,11 @@ def _collect(task) -> dict:
     rews = np.zeros(n_steps, dtype=np.float64)
     dones = np.zeros(n_steps, dtype=np.float64)
 
-    sf = start_frame % clip["steps"]
+    if start_frame < 0:
+        sf = int(rng.integers(0,
+                              max(1, clip["steps"] - horizon)))
+    else:
+        sf = start_frame % clip["steps"]
     if pmt._frame != sf:
         _teleport(sf)
 
@@ -305,6 +309,9 @@ def _collect(task) -> dict:
         dones[t] = 1.0 if fell else 0.0
         t += 1
         if fell:
+            if start_frame < 0:
+                sf = int(rng.integers(
+                    0, max(1, clip["steps"] - horizon)))
             _teleport(sf)
 
     last_v = float(value_forward(val, _obs_feed()[None], mu, sd)[0])
@@ -327,13 +334,16 @@ def main() -> int:
                     help="env steps per worker per iteration")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--horizon", type=int, default=250)
-    ap.add_argument("--start-frame", type=int, default=0)
+    ap.add_argument("--start-frame", type=int, default=-1,
+                    help="clip start frame; -1 = random per worker "
+                         "per episode (default; diversity is "
+                         "required for PPO)")
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--v-lr", type=float, default=1e-3)
     ap.add_argument("--gamma", type=float, default=0.99)
     ap.add_argument("--lam", type=float, default=0.95)
     ap.add_argument("--clip-ratio", type=float, default=0.2)
-    ap.add_argument("--epochs", type=int, default=4)
+    ap.add_argument("--epochs", type=int, default=2)
     ap.add_argument("--entropy", type=float, default=0.0)
     ap.add_argument("--init-log-std", type=float,
                     default=math.log(0.1),  # sigma 0.30 halves survival
