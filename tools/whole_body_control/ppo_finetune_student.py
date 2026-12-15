@@ -92,7 +92,7 @@ def value_forward(vw: dict, x: np.ndarray, mu, sd) -> np.ndarray:
     xn = (x - mu) / sd
     z1 = xn @ vw["Wv1"].T + vw["bv1"]
     h1 = np.where(z1 > 0, z1, np.expm1(np.clip(z1, -50.0, 0.0)))
-    return h1 @ vw["Wv2"].ravel() + float(vw["bv2"])
+    return h1 @ vw["Wv2"].ravel() + float(vw["bv2"].ravel()[0])
 
 
 # --------------------------------------------------------------------------
@@ -185,7 +185,12 @@ def _obs_feed() -> np.ndarray:
         **robot,
     )
     if pmt._hist_k > 1:
-        feed = _G["stack"](pmt._obs_ring, pmt._hist_k)
+        if pmt._obs_ring:
+            feed = _G["stack"](pmt._obs_ring, pmt._hist_k)
+        else:
+            # empty right after a fall-teleport: pad with the current
+            # obs (the trainer's segment-start convention), no mutation
+            feed = np.concatenate([obs] * pmt._hist_k)
     else:
         feed = obs
     if pmt._future:
@@ -468,7 +473,8 @@ def main() -> int:
                     xn = (xb - mu.astype(np.float64)) / sd
                     z1 = xn @ val["Wv1"].T + val["bv1"]
                     h1 = np.where(z1 > 0, z1, np.expm1(np.clip(z1, -50, 0)))
-                    vpred = h1 @ val["Wv2"].ravel() + float(val["bv2"])
+                    vpred = h1 @ val["Wv2"].ravel() \
+                        + float(val["bv2"].ravel()[0])
                     v_loss = 0.5 * float(np.mean((vpred - retb) ** 2))
                     dv = (vpred - retb) / len(mb)
                     dWv2 = np.outer(dv, h1)                # (1,256)
