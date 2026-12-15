@@ -276,11 +276,15 @@ def main() -> int:
                    for _ in range(args.pop)]
             tasks = []
             for i, e in enumerate(eps):
-                seed_p = args.seed + gen * 1000 + i
-                seed_m = args.seed + gen * 1000 + 500 + i
-                tasks.append((theta + args.sigma * e, seed_p,
+                # Common random numbers: +sigma and -sigma roll out
+                # from the SAME start frame, so R+ - R- isolates the
+                # perturbation. With different frames the difficulty
+                # delta drowned the gradient (300-gen plateau below
+                # baseline).
+                seed = args.seed + gen * 1000 + i
+                tasks.append((theta + args.sigma * e, seed,
                               weights, args.horizon))
-                tasks.append((theta - args.sigma * e, seed_m,
+                tasks.append((theta - args.sigma * e, seed,
                               weights, args.horizon))
             res = pool.map(_worker_task, tasks)
             rets = np.array([r for r, _ in res], dtype=np.float64)
