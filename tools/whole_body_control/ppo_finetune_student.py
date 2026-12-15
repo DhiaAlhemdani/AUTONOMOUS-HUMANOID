@@ -456,12 +456,13 @@ def main() -> int:
                     active = ~( ((ratio > clip_hi) & (advb > 0))
                               | ((ratio < clip_lo) & (advb < 0)) )
                     pg_loss = -np.minimum(unclipped, clipped).mean()
-                    dlp = np.where(active, -ratio * advb, 0.0)
+                    # 1/N-normalised surrogates: dlp is per-sample
+                    dlp = np.where(active, -ratio * advb, 0.0) / len(mb)
                     dmean = dlp[:, None] * z / sigma64
-                    # entropy: -c * sum(log sigma) -> d/dls = -c ... we
-                    # ADD +c to the log_std grad (ascent on entropy via
-                    # descent on loss: L -= c*sum(ls) => dL/dls = -c)
-                    dls = dlp * (z ** 2 - 1.0) - args.entropy
+                    # dL/dlog_sigma_d = sum_i dlp_i*(z_id^2-1) - c
+                    # (entropy bonus -c*sum_d log_sigma_d per mean)
+                    dls = (dlp[:, None] * (z ** 2 - 1.0)).sum(axis=0) \
+                        - args.entropy
                     dW4 = dmean.T @ h
                     db4 = dmean.sum(axis=0)
                     dh = dmean @ pol["W4"]
