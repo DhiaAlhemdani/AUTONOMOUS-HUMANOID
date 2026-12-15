@@ -91,8 +91,13 @@ def main() -> int:
         fr = d["frame"]
         k = args.hist
         seg_start = np.zeros(n, dtype=np.int64)
+        bounds = 0
         for i in range(1, n):
-            seg_start[i] = i if fr[i] != fr[i - 1] + 1 else seg_start[i - 1]
+            if fr[i] != fr[i - 1] + 1:
+                seg_start[i] = i
+                bounds += 1
+            else:
+                seg_start[i] = seg_start[i - 1]
         dim = obs.shape[1]
         stacked = np.zeros((n, dim * k), dtype=np.float32)
         for i in range(n):
@@ -101,10 +106,23 @@ def main() -> int:
             pad = np.repeat(obs[seg_start[i]: seg_start[i] + 1],
                             k - len(window), axis=0)
             stacked[i] = np.concatenate([pad, window], axis=0).reshape(-1)
-        print(f"[t] hist stack K={k}: segments={int(seg_start[-1]) + 1} "
+        print(f"[t] hist stack K={k}: reset_boundaries={bounds} "
               f"input dim {obs.shape[1]} -> {stacked.shape[1]}")
         obs = stacked
 
+    n_sat = int((np.abs(label) >= args.label_clip - 1e-6).sum())
+    print(f"[t] label saturation at +/-%.1f: %d/%d rows (%.1f%%)"
+          % (args.label_clip, n_sat, n, 100.0 * n_sat / n))
+    if args.drop_sat and n_sat:
+        # AFTER stacking (windows stay contiguous): saturated labels are
+        # near-fall teacher actions — noise for BC, drop instead of clamp.
+        keep = np.abs(label) < args.label_clip - 1e-6
+        obs, label = obs[keep], label[keep]
+        n = len(obs)
+        print(f"[t] dropped {n_sat} saturated rows -> {n} pairs")
+        if n < 100:
+            print("[t] too few rows after --drop-sat")
+            return 2
     label = np.clip(label, -args.label_clip, args.label_clip)
     print(f"[t] data: {n} pairs  obs={obs.shape} label={label.shape} "
           f"max|label|={np.abs(label).max():.3f} "
