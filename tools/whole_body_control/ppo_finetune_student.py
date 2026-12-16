@@ -249,7 +249,7 @@ def _collect(task) -> dict:
     rng = np.random.default_rng(seed)
     sigma = np.exp(log_std.astype(np.float64))
 
-    xs = np.zeros((n_steps, mu.size), dtype=np.float32)
+    xs = np.zeros((n_steps, mu.size), dtype=np.float64)
     acts = np.zeros((n_steps, ACT_DIM), dtype=np.float32)
     logps = np.zeros(n_steps, dtype=np.float64)
     vs = np.zeros(n_steps, dtype=np.float64)
@@ -269,7 +269,7 @@ def _collect(task) -> dict:
     while t < n_steps:
         frame = pmt._frame
         feed = _push_obs()
-        xs[t] = feed.astype(np.float32)
+        xs[t] = feed
 
         mean = policy_mean_batch(pol, mu, sd, feed[None])[0]
         eps = rng.standard_normal(ACT_DIM)
