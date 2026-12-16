@@ -1257,3 +1257,18 @@ record as a side measurement; M4 trains and is judged on walk1:
   (reconvert from `~/PMT/TCRS/assets/motions/walk1_subject1.npz` if the
   E5-era file is gone).
 - Acceptance: joint < 0.3, body < 0.3, ≥ 10 s, no fall — on **walk1**.
+
+
+### M3 walk1 baseline + M4a launch fix (2026-12-16)
+
+- **Walk1 baseline row (fills E5):** `multimotionv2_flat` x walk1,
+  1500 steps x16: **joint 0.6869 rad ❌, anchor 0.4155 m, body 0.0376 m
+  ✓, 30 s survival** (E5 joint 0.6851 ✓ reproduced). D2 gap on the
+  human-walk clip: joint 0.687 → < 0.3, body held < 0.3.
+- **M4a crash #1 — rsl_rl wandb writer vs installed wandb:**
+  `wandb.Settings(start_method="thread")` → pydantic
+  `ValidationError: Extra inputs are not permitted` at
+  `runner.learn()` (WANDB_MODE=offline does NOT help — the Settings
+  object is rejected at construction). Fix: **`--agent.logger
+  tensorboard`** (+ `pip install tensorboard` in mjlab-venv); the
+  wandb writer is then never constructed.
