@@ -1297,3 +1297,35 @@ Metrics are reset-dominated (anchor tiny = re-placed on motion, joint
 --agent.load-run 2026-12-16_17-47-12_stock512 --agent.load-checkpoint
 model_999.pt`), then re-eval; watch tensorboard `motion_body_pos` and
 the termination rate falling (rising effective episode length).
+
+### M4a run-2 + M4c joint-reward lever (2026-12-16)
+
+Run-2 (`--agent.resume True` — tyro bools need an explicit value —
+`--agent.max-iterations 8000` counts ADDITIONAL iters: 999+8000 →
+model_8998, ~2 h): **joint 0.849 (0.855/0.888 across evals, ~0.02
+noise), body 0.047–0.050 ✓, dones 6–12 ✓**. Death loop gone (2936→~10);
+body passes with huge margin; joint fails. Diagnostics:
+
+- **Per-joint breakdown FLAT:** top-8 all 0.15–0.20 rad (right_wrist_roll
+  0.204, right_elbow 0.195, shoulders/wrists worst, hips/knee ~0.16),
+  mean ~0.16 over all 29. Body 0.05 m is the same phenomenon (9° × limb
+  length) — the whole pose is uniformly ~9° off, not a few drifted joints.
+- **Phase-lag scan FLAT:** joint L2 = 0.888 at every robot offset
+  k=−3…+3 (best k=+1: 0.8879) — lag REFUTED, no frame mispairing.
+- **mjlab's tracking reward has NO joint-angle term** (9 terms: root/body
+  pos/ori/lin_vel/ang_vel, action_rate_l2, joint_limit, self_collisions).
+  PPO optimizes body tracking only — joint precision is unweighted.
+- **Stock PMT baseline scores joint 0.687** on walk1 with no mjlab
+  training — the fine-tune (0.85–0.89) is WORSE on the acceptance joint
+  metric than the un-fine-tuned checkpoint. PMT pre-trained joint
+  precision; mjlab's reward does not preserve it.
+
+**Lever (M4c):** `tools/whole_body_control/mjlab_train_joint.py` —
+drop-in `train` replacement (same two-stage tyro parse, same
+`launch_training`) injecting `motion_joint_pos =
+exp(−‖q−q_ref‖²/std²)`, **weight 1.0, std 0.5** (same weight as
+motion_body_pos; std keeps the kernel gradient alive at L2≈0.9 and
+responsive at the 0.3 target). Resume from model_8998 with
+`--agent.run-name jointrw`. **Gate:** joint < 0.89 (lever works) →
+< 0.687 (beats baseline) → < 0.3 (acceptance), body stays < 0.3,
+terminations ~0.
