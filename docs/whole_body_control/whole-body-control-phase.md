@@ -1117,3 +1117,79 @@ and the only top-tier policy our adapter runs today.
   grid as an additional ONNX input (7-input contract, same parity
   discipline), extend `build_obs`. On flat ground the grid is constant, so
   D2's blind student remains valid until D4 lands.
+
+
+## D2 pivot → mjlab GPU fine-tune (2026-12-16, user decision)
+
+### Container PPO verdict (runs 1–5, tool kept at `ppo_finetune_student.py`)
+
+- ES ×3 exhausted earlier (noise-limited at the sharp BC peak).
+- PPO runs 1–4 all carried a driver-side ±6 action clamp (fixed
+  `1642255`): the collector stored the POST-clip action while `LP` was
+  logged on the pre-clip sample → clipfrac 0.5 at an unmoved policy →
+  structurally corrupted ratios → every gradient noise-ranked → the
+  declines (24→19, 29.5→12.8, 20.2→14). The clamp also did not exist
+  in the real adapter (deployment has no action clip).
+- Run 5 = first honest run: clipfrac 0.5→0.25–0.4 (residual = float32
+  obs quantisation × trunk Jacobian, fixed `1356006` float64 replay),
+  but lr 1e-5 + anchor 1e-3 moved the policy only 0.6% (`dmu` 0.006) →
+  flat at 115k steps (`je` ~0.78, `ep_len` ~15.5, best_ep 20.2 =
+  θ0 anyway).
+- Honest gradient × standard PPO × adequate data (10⁶+) never ran
+  in-container. `ask_user d2_path` → **user selected the mjlab GPU
+  fine-tune (playbook path)** over container scale-up / DAgger / park.
+
+### mjlab recon (wheel 1.6.1 + mujocolab/mjlab + PMT docs)
+
+- **Train entry** (`mjlab/scripts/train.py`): `train <task>
+  --env.commands.motion.motion-file X.npz --agent.resume
+  --agent.load_run --agent.load_checkpoint` → rsl_rl
+  `MjlabOnPolicyRunner.load()` (full state: model/optimizer/
+  normalizer/iter); `num-envs 4096` GPU is the house scale; local
+  motion files supported (no wandb needed).
+- **PMT mjlab backend**: `build_env_cfg(task, backend="mjlab")` wires
+  7 flat stems (incl. `multimotionv2_flat`); PMT ships
+  `scripts/{pmt_npz_to_mjlab,mjlab_smoke_phase_a,mjlab_eval_pmt_ckpt,
+  mjlab_view_pmt_ckpt}.py`. Flat ckpt = **partial zero-shot** in mjlab
+  ("upright 5 s, +reward, body tracked"); PMT's own words: "exact
+  tracking needs a short fine-tune / retrain pass in mjlab".
+- **PMT MJLAB_BACKEND_PLAN E+** ("mjlab fine-tune for deployment
+  tracking") = ⏳ NOT implemented upstream — this milestone is the
+  charting of it. Full-port estimate on their side: 1–3+ months.
+- **PMT `scripts/train.py` is Isaac-Lab only** (imports
+  `isaaclab_tasks`) but already has `--resume <explicit .pt>` — the
+  warm-start knob we mirror on the mjlab side.
+- **Stock fallback**: mjlab's own
+  `train Mjlab-Tracking-Flat-Unitree-G1 --env.commands.motion.motion-file
+  <clip>` (from-scratch; used for Phase-C smoke upstream).
+- **Clip format**: PMT clips are Isaac BFS order; mjlab indexes MJCF
+  order → convert once with `pmt_npz_to_mjlab.py` (FK-verified,
+  max body-pos err 0.000 m). Eval expects `*_mjlab.npz`.
+- **Metric precedent**: E5 = walk1 × `multimotionv2_flat` → 30.00 s
+  survival, joint 0.6851 ❌ (acceptance needs joint < 0.3).
+
+### Milestones
+
+| # | Step | Status |
+|---|------|--------|
+| M1 | Recon: mjlab train API, PMT backend, ckpt resume, converter | ✅ 2026-12-16 |
+| M2 | Convert dance clip → `*_mjlab.npz` + Phase-A smoke | ⏳ user (cmd below) |
+| M3 | Baseline eval: dance × `multimotionv2_flat` → joint/body/survival row | ⏳ user (cmd below) |
+| M4 | Fine-tune: warm-start PMT flat ckpt on PMT mjlab env + our clip (new wrapper; fallback = stock mjlab from-scratch) | ⏳ build next |
+| M5 | Acceptance in mjlab: joint < 0.3, body < 0.3, ≥ 10 s (stretch 30 s) → D2 closed; acceptance env = mjlab per user choice (engine caveat: g1_sim numbers no longer apply) | ⏳ |
+
+### M2/M3 commands (laptop, `~/PMT` + `~/mjlab-venv`)
+
+```bash
+# M2: convert + smoke (dance clip = the D2 bar reference)
+~/mjlab-venv/bin/python ~/PMT/scripts/pmt_npz_to_mjlab.py \
+  ~/PMT/assets/motions/terrain_mocaphouse/walk_dance1sub2start/optimized/walk_with_dance1_subject2_arms_f30_round_0000_dx+16.437_dy+14.202_dyaw-2.7502_optimized.npz \
+  ~/g1_pmt/dance_mjlab.npz
+~/mjlab-venv/bin/python ~/PMT/scripts/mjlab_smoke_phase_a.py \
+  --motion ~/g1_pmt/dance_mjlab.npz
+
+# M3: baseline eval (E5-style, 1500 steps = 30 s @ 50 Hz)
+cd ~/PMT && ~/mjlab-venv/bin/python scripts/mjlab_eval_pmt_ckpt.py \
+  --ckpt checkpoints/pretrained/multimotionv2_flat.pt \
+  --motion ~/g1_pmt/dance_mjlab.npz --steps 1500 --num-envs 16
+```
