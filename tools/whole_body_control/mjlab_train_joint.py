@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Train an mjlab tracking task with an EXTRA joint-position reward term.
+
+mjlab's stock tracking reward has NO joint-angle term (body/root pos, ori and
+velocities only). On walk1 that leaves every joint uniformly ~0.15-0.20 rad
+off (joint L2 ~0.89) while body tracking is already 0.05 m - and the stock
+PMT checkpoint (joint 0.687, trained with joint precision in PMT) actually
+OUTSCORES the fine-tuned policy on the acceptance joint metric. This wrapper
+is a drop-in replacement for `train` that injects:
+
+    motion_joint_pos: exp(-sum((q - q_ref)^2) / std^2), weight=1.0, std=0.5
+
+(std=0.5 keeps the kernel gradient alive at the current L2 ~0.9 and still
+responsive at the 0.3 target; weight matches the body_pos term.) Everything
+else - CLI, resume, logging - is mjlab's own code path (launch_training).
+
+Run it exactly like `train`:
+
+    cd ~/PMT && WANDB_MODE=offline ~/mjlab-venv/bin/python \
+      ~/AUTONOMOUS-HUMANOID/tools/whole_body_control/mjlab_train_joint.py \
+      Mjlab-Tracking-Flat-Unitree-G1 \
+      --env.commands.motion.motion-file ~/g1_pmt/walk1_mjlab.npz \
+      --env.scene.num-envs 512 --agent.logger tensorboard \
+      --agent.resume True --agent.load-run <run> \
+      --agent.load-checkpoint model_XXXX.pt \
+      --agent.max-iterations 4000 \
+      --agent.experiment-name d2_walk --agent.run-name jointrw
+"""
+
+from __future__ import annotations
+
+import sys
+
+import torch
+import tyro
+
+import mjlab
+import mjlab.tasks  # noqa: F401  - populates the task registry
+from mjlab.managers.reward_manager import RewardTermCfg
+from mjlab.scripts.train import TrainConfig, launch_training
+from mjlab.tasks.registry import list_tasks
+
+
+def motion_joint_position_error_exp(
+    env, command_name: str, std: float
+) -> torch.Tensor:
+    """Joint-tracking reward: exp(-||q - q_ref||^2 / std^2).
+
+    Mirrors mjlab's motion_* exp-kernel terms (sum of squares over the
+    tracked dimension, exp(-error / std^2)).
+    """
+    command = env.command_manager.get_term(command_name)
+    error = torch.sum(
+        torch.square(command.joint_pos - command.robot_joint_pos), dim=-1
+    )
+    return torch.exp(-error / std**2)
+
+
+def main() -> None:
+    # Same two-stage tyro parse as mjlab.scripts.train.main().
+    all_tasks = list_tasks()
+    chosen_task, remaining_args = tyro.cli(
+        tyro.extras.literal_type_from_choices(all_tasks),
+        add_help=False,
+        return_unknown_args=True,
+        config=mjlab.TYRO_FLAGS,
+    )
+
+    args = tyro.cli(
+        TrainConfig,
+        args=remaining_args,
+        default=TrainConfig.from_task(chosen_task),
+        prog=sys.argv[0] + f" {chosen_task}",
+        config=mjlab.TYRO_FLAGS,
+    )
+    del remaining_args
+
+    # Inject the joint-position tracking reward (not shipped by mjlab).
+    args.env.rewards["motion_joint_pos"] = RewardTermCfg(
+        func=motion_joint_position_error_exp,
+        weight=1.0,
+        params={"command_name": "motion", "std": 0.5},
+    )
+    print(
+        "[INFO] Injected reward term motion_joint_pos "
+        "(weight=1.0, std=0.5) - mjlab ships no joint-angle term."
+    )
+
+    launch_training(task_id=chosen_task, args=args)
+
+
+if __name__ == "__main__":
+    main()
