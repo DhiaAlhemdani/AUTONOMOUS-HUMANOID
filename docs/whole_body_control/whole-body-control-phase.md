@@ -1193,3 +1193,51 @@ cd ~/PMT && ~/mjlab-venv/bin/python scripts/mjlab_eval_pmt_ckpt.py \
   --ckpt checkpoints/pretrained/multimotionv2_flat.pt \
   --motion ~/g1_pmt/dance_mjlab.npz --steps 1500 --num-envs 16
 ```
+
+
+### M2/M3 results (2026-12-16, laptop RTX 2060 6 GiB)
+
+- **M2 ✅**: `pmt_npz_to_mjlab.py` remapped dance clip (FK-verified);
+  `mjlab_smoke_phase_a.py` PASS (64 steps, anchor max 0.027 m, body max
+  0.289 m, finite). Stock env facts: actor obs 160 / critic 286,
+  control 50 Hz, DR startup events (base_com, encoder_bias,
+  foot_friction), terminations time_out/anchor_pos/ori/ee_body_pos,
+  reward = motion_* (0.5/0.5/1/1/1/1) + action_rate −0.1 +
+  joint_limit/self_collisions −10 (**identical weights to PMT's**).
+- **M3 baseline row** (`multimotionv2_flat` x dance, 1500 steps x16):
+  **30 s survival, joint 1.0253 rad ❌, anchor 0.5178 m, body 0.0598 m
+  ✓** → `PHASE D: DOES NOT TRACK` — survives but joints are OOD (the
+  ckpt never saw this dance clip). D2 gap = joint 1.03 → < 0.3 with
+  body/survival held.
+- Metric definitions (locked for comparability): per-step L2 over
+  joints/bodies per env → mean over envs → mean over steps; verdict
+  joint < 0.3 AND body < 0.3.
+
+### M4: fine-tune (turnkey first, warm-start as fallback)
+
+**M4a — stock mjlab motion-imitation from scratch (zero build risk):**
+
+```bash
+cd ~/PMT && WANDB_MODE=offline ~/mjlab-venv/bin/train \
+  Mjlab-Tracking-Flat-Unitree-G1 \
+  --env.commands.motion.motion-file ~/g1_pmt/dance_mjlab.npz \
+  --env.scene.num-envs 512 \
+  --agent.max-iterations 1000 \
+  --agent.experiment-name d2_dance \
+  --agent.run-name stock512
+```
+
+- RTX 2060 6 GiB: 512 envs expected OK; on OOM drop to 256.
+  `save_interval=50` → stop (Ctrl+C) any time and evaluate the latest
+  `model_*.pt`. Curves via `WANDB_MODE=offline` runs (or
+  `--agent.logger tensorboard` if tensorboard is installed).
+- Acceptance eval (same metrics as M3; tool committed):
+  `tools/whole_body_control/mjlab_eval_local.py` (rsl_rl local ckpt,
+  MJCF order, no BFS bridge).
+
+**M4b — warm-start fallback (if M4a under-converges):** PMT-layout
+env (286 obs, PMT reward) + rsl_rl load of `multimotionv2_flat.pt`
+actor+normalizer + mjlab runner (PMT ckpt is rsl_rl format —
+`model_state_dict` with `actor.{0,2,4,6}` + `actor_obs_normalizer`;
+stock task obs 160 ≠ 286 so the ckpt CANNOT warm-start the stock task
+— a PMT-layout training wrapper is required; build only if needed).
