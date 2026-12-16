@@ -1241,3 +1241,19 @@ actor+normalizer + mjlab runner (PMT ckpt is rsl_rl format —
 `model_state_dict` with `actor.{0,2,4,6}` + `actor_obs_normalizer`;
 stock task obs 160 ≠ 286 so the ckpt CANNOT warm-start the stock task
 — a PMT-layout training wrapper is required; build only if needed).
+
+
+### Acceptance clip correction (2026-12-16, user)
+
+> "you'd have clarified that before, our focus is on human walk style"
+
+**D2 acceptance reference = `walk1_subject1.npz` (human walk), not the
+walk-dance clip.** The M3 dance row (joint 1.025 / body 0.060) stays on
+record as a side measurement; M4 trains and is judged on walk1:
+
+- Walk1 baseline in mjlab (E5): 30.00 s survival, **joint 0.6851 ❌**
+  (body not recorded → re-run M3-style eval to fill the row).
+- M4a `--env.commands.motion.motion-file` = `~/g1_pmt/walk1_mjlab.npz`
+  (reconvert from `~/PMT/TCRS/assets/motions/walk1_subject1.npz` if the
+  E5-era file is gone).
+- Acceptance: joint < 0.3, body < 0.3, ≥ 10 s, no fall — on **walk1**.
