@@ -60,13 +60,23 @@ def main() -> int:
     policy = runner.get_inference_policy(device=device)
 
     cmd = env.unwrapped.command_manager.get_term("motion")
-    robot = env.unwrapped.scene["robot"]
     obs = env.get_observations()
     try:
-        joint_names = list(robot.data.joint_names)
+        import mujoco
+        from mjlab.asset_zoo.robots.unitree_g1.g1_constants import get_spec
+
+        m = get_spec().compile()
+        joint_names = [
+            mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, i)
+            for i in range(1, m.njnt)
+        ]
+        if len(joint_names) != 29:
+            raise ValueError(f"expected 29 joints, got {len(joint_names)}")
     except Exception:
         joint_names = [f"j{i}" for i in range(29)]
     jq_acc = torch.zeros(len(joint_names), dtype=torch.float64)
+    ref_j_hist: list[torch.Tensor] = []
+    rob_j_hist: list[torch.Tensor] = []
 
     # Same off-by-one convention as the PMT eval (reference read after step):
     # applied identically to baseline and fine-tune rows, so they compare.
@@ -99,6 +109,8 @@ def main() -> int:
             jq_acc += (
                 cmd.joint_pos - cmd.robot_joint_pos
             ).abs().mean(dim=0).double().cpu()
+            ref_j_hist.append(cmd.joint_pos.detach().float().cpu())
+            rob_j_hist.append(cmd.robot_joint_pos.detach().float().cpu())
 
     env.close()
 
@@ -111,6 +123,18 @@ def main() -> int:
     print("[joints] worst mean |dq|:")
     for i in order[:8]:
         print(f"    {joint_names[i]:28s} {float(jq_mean[i]):.3f} rad")
+    # phase-lag scan: joint L2 pairing ref[t] with robot[t+k]
+    R = torch.stack(ref_j_hist)   # (T, N, 29)
+    O = torch.stack(rob_j_hist)
+    T = R.shape[0]
+    print("[lag] joint L2 vs robot frame offset k (k<0 = robot ahead, k>0 = robot behind):")
+    for k in (-3, -2, -1, 0, 1, 2, 3):
+        if k >= 0:
+            r_s, o_s = R[: T - k], O[k:]
+        else:
+            r_s, o_s = R[-k:], O[: T + k]
+        v = torch.norm(r_s - o_s, dim=-1).mean().item()
+        print(f"    k={k:+d}  {v:.4f}")
     print(
         f"[rollout] steps={args.steps} envs={args.num_envs} "
         f"dones={total_dones} timeouts={timeouts} "
