@@ -60,7 +60,13 @@ def main() -> int:
     policy = runner.get_inference_policy(device=device)
 
     cmd = env.unwrapped.command_manager.get_term("motion")
+    robot = env.unwrapped.scene["robot"]
     obs = env.get_observations()
+    try:
+        joint_names = list(robot.data.joint_names)
+    except Exception:
+        joint_names = [f"j{i}" for i in range(29)]
+    jq_acc = torch.zeros(len(joint_names), dtype=torch.float64)
 
     # Same off-by-one convention as the PMT eval (reference read after step):
     # applied identically to baseline and fine-tune rows, so they compare.
@@ -90,6 +96,9 @@ def main() -> int:
                     cmd.body_pos_relative_w - cmd.robot_body_pos_w, dim=-1
                 ).mean().item()
             )
+            jq_acc += (
+                cmd.joint_pos - cmd.robot_joint_pos
+            ).abs().mean(dim=0).double().cpu()
 
     env.close()
 
@@ -97,6 +106,11 @@ def main() -> int:
     print(f"[track] joint_pos err  mean={je_a.mean():.4f} rad  final={je_a[-1]:.4f}")
     print(f"[track] anchor_pos err mean={ae_a.mean():.4f} m   final={ae_a[-1]:.4f}")
     print(f"[track] body_pos  err  mean={be_a.mean():.4f} m   final={be_a[-1]:.4f}")
+    jq_mean = jq_acc / max(1, args.steps)
+    order = torch.argsort(jq_mean, descending=True)
+    print("[joints] worst mean |dq|:")
+    for i in order[:8]:
+        print(f"    {joint_names[i]:28s} {float(jq_mean[i]):.3f} rad")
     print(
         f"[rollout] steps={args.steps} envs={args.num_envs} "
         f"dones={total_dones} timeouts={timeouts} "
