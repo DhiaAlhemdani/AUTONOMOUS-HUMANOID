@@ -278,7 +278,10 @@ def _collect(task) -> dict:
                          - 0.5 * LOG_PI_CONST)
         vs[t] = float(value_forward(val, feed[None], mu, sd)[0])
 
-        a = np.clip(a, -6.0, 6.0)
+        # NO action clamp: deployment (adapter) has none, and clipping
+        # here made stored a != sampled a -> LP (pre-clip) vs lp
+        # (post-clip) mismatched -> ratio structurally != 1 (clipfrac
+        # 0.5 at iter 1) -> every surrogate gradient was garbage.
         target = pmt._default + pmt._scale * a
         for i, aid in enumerate(pmt._act_index):
             sim.data.ctrl[int(aid)] = target[i]
