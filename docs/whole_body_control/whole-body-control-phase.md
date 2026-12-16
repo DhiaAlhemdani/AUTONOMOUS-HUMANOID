@@ -1272,3 +1272,28 @@ record as a side measurement; M4 trains and is judged on walk1:
   object is rejected at construction). Fix: **`--agent.logger
   tensorboard`** (+ `pip install tensorboard` in mjlab-venv); the
   wandb writer is then never constructed.
+
+
+### M4a run-1 verdict: undertrained (2026-12-16)
+
+Eval `model_999.pt`: joint 1.122 ❌, anchor 0.023, body 0.060,
+**dones=2936 / timeouts=0 → a termination every ~8 steps (0.16 s)**.
+Metrics are reset-dominated (anchor tiny = re-placed on motion, joint
+1.122 = default pose vs walking ref). Diagnosis:
+
+- **Budget:** task `rl_cfg.py` ships `max_iterations=30_000`;
+  run-1 used 1000 → **12.3M samples (512 envs × 24 steps)**, far
+  under the tens of millions humanoid tracking needs. Their hyperparams
+  (lr 1e-3 adaptive KL, 5 epochs, 4 minibatches, entropy 0.005,
+  gamma 0.99 / lam 0.95) were used as-is — only iters/envs were set.
+- **Kill terms:** `ee_body_pos` = **ankles + wrists** within 0.25 m of
+  ref (G1 cfg), `anchor_pos` = z within 0.25 m; `episode_length_s=1e9`
+  in play → every done = real failure → an unpolished policy death-
+  loops and the metrics measure fresh resets instead of tracking.
+- Wall clock: 1000 iters ≈ 14 min on the RTX 2060 → 8000 iters ≈ 1.5–2 h.
+- Note: G1 tracking `save_interval=500` (not 50).
+
+**Run-2 = resume from model_999 to 8000 iters** (`--agent.resume
+--agent.load-run 2026-12-16_17-47-12_stock512 --agent.load-checkpoint
+model_999.pt`), then re-eval; watch tensorboard `motion_body_pos` and
+the termination rate falling (rising effective episode length).
