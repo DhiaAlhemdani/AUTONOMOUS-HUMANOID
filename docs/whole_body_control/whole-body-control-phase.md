@@ -1347,3 +1347,15 @@ dones 0 throughout, baseline 0.687 beaten since jointrw. Entropy 0.005 →
 so jointrw5 raises the joint-reward **weight 1.0 → 2.0** (body has a 10x
 margin to its 0.3 gate; revert if dones rise or body > ~0.1). Gates:
 mean joint < 0.3 = acceptance.
+
+### M4c jointrw5: weight 2.0 trial — precision ✓, stability ✗ (2026-12-17)
+
+model_34993 (w=2.0, 35k iters): joint mean 0.463 (worse), **final
+window 0.2365 (< 0.3!)**, body 0.035 ✓, but **dones 30** (was 0) and
+anchor 0.61 (was 0.36). Mechanism: the w=2.0 joint term outcompeted the
+0.5-weight anchor term → anchor drift → z/ee terminations → each reset
+injects a high-error acquisition segment that pollutes the mean (gap
+mean−final ballooned 0.077 → 0.227). Verdict: the policy is precise
+enough in steady state; it needs the w=1.0 balance back. Wrapper
+reverted to weight 1.0; jointrw6 resumes model_34993 at w=1.0 — target:
+dones → 0 while final stays < 0.3, then mean ≈ final < 0.3 = acceptance.
