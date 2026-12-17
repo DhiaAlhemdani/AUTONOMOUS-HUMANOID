@@ -8,10 +8,11 @@ PMT checkpoint (joint 0.687, trained with joint precision in PMT) actually
 OUTSCORES the fine-tuned policy on the acceptance joint metric. This wrapper
 is a drop-in replacement for `train` that injects:
 
-    motion_joint_pos: exp(-sum((q - q_ref)^2) / std^2), weight=1.0, std=0.5
+    motion_joint_pos: exp(-sum((q - q_ref)^2) / std^2), weight=2.0, std=0.5
 
 (std=0.5 keeps the kernel gradient alive at the current L2 ~0.9 and still
-responsive at the 0.3 target; weight matches the body_pos term.) Everything
+responsive at the 0.3 target; weight 2.0 doubles pressure on the binding
+metric while body_pos keeps a 10x margin.) Everything
 else - CLI, resume, logging - is mjlab's own code path (launch_training).
 
 Run it exactly like `train`:
@@ -76,14 +77,18 @@ def main() -> None:
     del remaining_args
 
     # Inject the joint-position tracking reward (not shipped by mjlab).
+    # weight 2.0 (was 1.0): at 29k iters the joint mean (0.39) converges
+    # too slowly against body_pos (0.029, 10x margin below its 0.3 gate)
+    # - double the pressure on the binding metric. Revert to 1.0 if
+    # dones rise or body drifts past ~0.1.
     args.env.rewards["motion_joint_pos"] = RewardTermCfg(
         func=motion_joint_position_error_exp,
-        weight=1.0,
+        weight=2.0,
         params={"command_name": "motion", "std": 0.5},
     )
     print(
         "[INFO] Injected reward term motion_joint_pos "
-        "(weight=1.0, std=0.5) - mjlab ships no joint-angle term."
+        "(weight=2.0, std=0.5) - mjlab ships no joint-angle term."
     )
 
     launch_training(task_id=chosen_task, args=args)

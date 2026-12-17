@@ -1329,3 +1329,21 @@ responsive at the 0.3 target). Resume from model_8998 with
 `--agent.run-name jointrw`. **Gate:** joint < 0.89 (lever works) →
 < 0.687 (beats baseline) → < 0.3 (acceptance), body stays < 0.3,
 terminations ~0.
+
+### M4c results: joint-reward runs jointrw → jointrw4 (2026-12-17)
+
+| ckpt | iters | joint mean | joint final | body | dones |
+|---|---|---|---|---|---|
+| 8998 (no joint term) | 9k | 0.888 | 0.789 | 0.050 | 12 |
+| 12997 jointrw | 13k | 0.602 | 0.449 | 0.039 | 0 |
+| 16996 jointrw2 | 17k | 0.501 | 0.342 | 0.035 | 0 |
+| 22995 jointrw3 | 23k | 0.425 | 0.294 | 0.033 | 0 |
+| 28994 jointrw4 (entropy 0.001) | 29k | 0.391 | 0.315 | 0.029 | 0 |
+
+Lever verified: joint 0.888 → 0.391 with body improving (0.050 → 0.029),
+dones 0 throughout, baseline 0.687 beaten since jointrw. Entropy 0.005 →
+0.001 (`--agent.algorithm.entropy-coef`, tyro nests it under
+`agent.algorithm`). Mean improvement is decaying (0.076 → 0.034 per 6k),
+so jointrw5 raises the joint-reward **weight 1.0 → 2.0** (body has a 10x
+margin to its 0.3 gate; revert if dones rise or body > ~0.1). Gates:
+mean joint < 0.3 = acceptance.
