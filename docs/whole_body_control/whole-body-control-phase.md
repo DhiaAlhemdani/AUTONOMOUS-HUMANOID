@@ -1359,3 +1359,12 @@ mean−final ballooned 0.077 → 0.227). Verdict: the policy is precise
 enough in steady state; it needs the w=1.0 balance back. Wrapper
 reverted to weight 1.0; jointrw6 resumes model_34993 at w=1.0 — target:
 dones → 0 while final stays < 0.3, then mean ≈ final < 0.3 = acceptance.
+
+### M4c jointrw6: stability restored, weight nudged to 1.5 (2026-12-17)
+
+model_40992 (w=1.0, 41k iters): **dones 0** ✓, anchor 0.286 (best),
+body 0.028 ✓, joint mean **0.356** / final **0.280** (<0.3 steady
+state). w=1.0 holds balance but drops mean only ~0.035/6k (~2 rounds to
+gate); jointrw7 uses **weight 1.5** (3:1 joint:anchor, between stable
+2:1 and broken 4:1) — gate: dones stay 0 while mean falls faster than
+0.035/6k; revert to 1.0 if terminations return.

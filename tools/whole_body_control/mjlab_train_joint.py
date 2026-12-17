@@ -8,7 +8,7 @@ PMT checkpoint (joint 0.687, trained with joint precision in PMT) actually
 OUTSCORES the fine-tuned policy on the acceptance joint metric. This wrapper
 is a drop-in replacement for `train` that injects:
 
-    motion_joint_pos: exp(-sum((q - q_ref)^2) / std^2), weight=1.0, std=0.5
+    motion_joint_pos: exp(-sum((q - q_ref)^2) / std^2), weight=1.5, std=0.5
 
 (std=0.5 keeps the kernel gradient alive at the current L2 ~0.9 and still
 responsive at the 0.3 target; weight 2.0 doubles pressure on the binding
@@ -77,19 +77,19 @@ def main() -> None:
     del remaining_args
 
     # Inject the joint-position tracking reward (not shipped by mjlab).
-    # weight 1.0: a 2.0 trial (jointrw5) reached steady-state joint 0.2365
-    # (< 0.3!) but outcompeted the 0.5-weight anchor term -> anchor 0.61,
-    # 30 z/ee terminations, mean polluted by reset acquisition (0.463).
-    # At 1.0 the balance holds (jointrw4: dones 0) and the precision is
-    # already in model_34993 - retraining at 1.0 restores stability.
+    # weight 1.5: w=2.0 broke stability (30 dones, anchor 0.61 - joint
+    # term outcompeted the 0.5-weight anchor term) though it reached
+    # steady-state joint 0.2365; w=1.0 is stable (dones 0, anchor 0.286)
+    # but slow (-0.035 mean/6k). 1.5 = 3:1 joint:anchor pressure, between
+    # the proven-stable 2:1 and the broken 4:1. Revert to 1.0 if dones > 0.
     args.env.rewards["motion_joint_pos"] = RewardTermCfg(
         func=motion_joint_position_error_exp,
-        weight=1.0,
+        weight=1.5,
         params={"command_name": "motion", "std": 0.5},
     )
     print(
         "[INFO] Injected reward term motion_joint_pos "
-        "(weight=1.0, std=0.5) - mjlab ships no joint-angle term."
+        "(weight=1.5, std=0.5) - mjlab ships no joint-angle term."
     )
 
     launch_training(task_id=chosen_task, args=args)
