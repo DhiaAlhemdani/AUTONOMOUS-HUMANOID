@@ -332,8 +332,8 @@ def make_low_terrain() -> TerrainEntityCfg:
     return TerrainEntityCfg(
         terrain_type="generator",
         terrain_generator=TerrainGeneratorCfg(
-            size=(16.0, 8.0),
-            border_width=20.0,
+            size=(16.0, 16.0),  # box_random_grid requires square patches
+            border_width=2.0,
             num_rows=3,
             num_cols=2,
             curriculum=False,
