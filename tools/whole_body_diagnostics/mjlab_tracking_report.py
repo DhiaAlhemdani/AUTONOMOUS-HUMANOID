@@ -65,9 +65,12 @@ def _mjcf_gains(env) -> dict[str, dict[str, float]]:
         if jid <= 0:  # free joint / not joint-driven
             continue
         name = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, jid) or f"j{jid}"
+        # mjlab's create_position_actuator (BuiltinPositionActuatorCfg):
+        # gainprm[0] = stiffness (kp), biasprm[2] = -damping (-kd).
+        # MuJoCo has no actuator_dampingprm field at all.
         gains[name] = {
-            "kp_gainprm0": float(m.actuator_gainprm[a, 0]),
-            "kd_dampingprm0": float(m.actuator_dampingprm[a, 0]),
+            "kp": float(m.actuator_gainprm[a, 0]),
+            "kd": float(-m.actuator_biasprm[a, 2]),
         }
     if not gains:
         raise RuntimeError(
@@ -224,6 +227,9 @@ def main() -> int:
         "rollout, startup DR active (base_com, encoder_bias, foot_friction), "
         "reference read after env.step (PMT eval off-by-one convention)",
         "gains": _mjcf_gains(env),
+        "gains_source": "compiled <position> actuators of the live env "
+        "model: kp = gainprm[0], kd = -biasprm[2] "
+        "(mjlab BuiltinPositionActuatorCfg stiffness/damping)",
         "stance_rule": "kinematic proxy: foot horizontal speed < "
         "0.25 m/s (not contact forces)",
         "caveats": [
