@@ -35,7 +35,6 @@ standalone because rsl_rl resolves it via the dotted path
 
 from __future__ import annotations
 
-import copy
 import math
 import os
 import sys
@@ -147,6 +146,7 @@ class PmtVisionActor(nn.Module):
         super().__init__()
         del obs_groups, obs_set, kwargs  # PMT groups/cfg are authoritative.
         self.inner = _build_inner(obs, num_actions)
+        self._export_args = (obs, num_actions)
         self._params: tuple[torch.Tensor, torch.Tensor] | None = None
         # Registered for PmtVisionCritic (construct_algorithm builds actor first).
         global _ACTIVE_ACTOR_INNER
@@ -245,7 +245,7 @@ class PmtVisionActor(nn.Module):
     def as_onnx(self, verbose: bool = False) -> nn.Module:
         # mjlab's MotionTrackingOnPolicyRunner wraps this in _OnnxMotionModel:
         # flat obs (obs_set concat order) -> deterministic mean action.
-        return _PmtVisionOnnxModel(self.inner, verbose)
+        return _PmtVisionOnnxModel(self.inner, *self._export_args, verbose)
 
 
 class _PmtVisionOnnxModel(nn.Module):
@@ -260,10 +260,19 @@ class _PmtVisionOnnxModel(nn.Module):
     is_recurrent: bool = False
     _SPLIT = (2060, 93, 930, 798, 63, 374)
 
-    def __init__(self, inner: VisionTransformerActorCritic, verbose: bool) -> None:
+    def __init__(
+        self,
+        inner: VisionTransformerActorCritic,
+        obs,
+        num_actions: int,
+        verbose: bool,
+    ) -> None:
         super().__init__()
         self.verbose = verbose
-        self.inner = copy.deepcopy(inner)
+        # Fresh module + state_dict copy: deepcopy() fails on the vision
+        # stack's non-leaf tensors (weight-norm style params) on torch>=2.6.
+        self.inner = _build_inner(obs, num_actions)
+        self.inner.load_state_dict(inner.state_dict())
         self.input_size = sum(self._SPLIT)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
