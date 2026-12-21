@@ -162,7 +162,8 @@ class PmtVisionActor(nn.Module):
         del masks, hidden_state  # non-recurrent
         self.inner.infer_student_outputs(obs)  # updates inner.distribution
         dist = self.inner.distribution
-        self._params = (dist.mean, dist.std)
+        # torch.distributions.Normal stores the std in `.scale`.
+        self._params = (dist.mean, dist.scale)
         if stochastic_output:
             return dist.sample()
         return dist.mean
