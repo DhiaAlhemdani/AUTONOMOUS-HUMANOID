@@ -118,6 +118,17 @@ def main() -> int:
     print(f"[track] joint_pos err  mean={je_a.mean():.4f} rad  final={je_a[-1]:.4f}")
     print(f"[track] anchor_pos err mean={ae_a.mean():.4f} m   final={ae_a[-1]:.4f}")
     print(f"[track] body_pos  err  mean={be_a.mean():.4f} m   final={be_a[-1]:.4f}")
+    # time-segment profile: locate the mean-vs-final gap (acquisition vs spread)
+    n = len(je_a)
+    blocks = 10
+    seg = max(1, n // blocks)
+    print(f"[seg] joint L2 by {blocks} time blocks (gap diagnosis):")
+    for i in range(blocks):
+        lo = i * seg
+        hi = (i + 1) * seg if i < blocks - 1 else n
+        if lo >= n:
+            break
+        print(f"    steps {lo:4d}-{hi:4d}  {je_a[lo:hi].mean():.4f}")
     jq_mean = jq_acc / max(1, args.steps)
     order = torch.argsort(jq_mean, descending=True)
     print("[joints] worst mean |dq|:")
