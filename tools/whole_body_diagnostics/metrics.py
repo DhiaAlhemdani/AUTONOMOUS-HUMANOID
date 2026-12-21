@@ -176,6 +176,12 @@ def build_report(parameters: dict[str, Any], metrics: dict[str, Any]) -> dict[st
         raise ValueError(f"report parameters missing required keys: {missing}")
     if not parameters["caveats"]:
         raise ValueError("report parameters must carry at least one caveat")
+    gains = parameters.get("gains")
+    if not isinstance(gains, dict) or not gains or "unavailable" in gains:
+        raise ValueError(
+            "report parameters must carry real per-joint gains "
+            "(kp/kd from the MJCF) - fix extraction instead of reporting"
+        )
     return {
         "tool": "whole_body_diagnostics.mjlab_tracking_report",
         "schema_version": 1,

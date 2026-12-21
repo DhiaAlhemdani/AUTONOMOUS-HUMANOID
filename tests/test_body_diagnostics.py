@@ -94,6 +94,9 @@ def test_contact_timing_recovers_lag():
 def test_build_report_enforces_honesty_params():
     good_params = {k: "x" for k in M.REQUIRED_PARAMETERS}
     good_params["caveats"] = ["single run - re-measure before reusing"]
+    good_params["gains"] = {
+        "left_hip_pitch_joint": {"kp_gainprm0": 10.0, "kd_dampingprm0": 1.0}
+    }
     report = M.build_report(good_params, {"joint": 1})
     assert report["schema_version"] == 1
     assert report["tool"].endswith("mjlab_tracking_report")
@@ -108,6 +111,11 @@ def test_build_report_enforces_honesty_params():
     no_caveat["caveats"] = []
     with pytest.raises(ValueError, match="caveat"):
         M.build_report(no_caveat, {})
+
+    bad_gains = dict(good_params)
+    bad_gains["gains"] = {"unavailable": {"error": "nope"}}
+    with pytest.raises(ValueError, match="gains"):
+        M.build_report(bad_gains, {})
 
 
 def test_foot_speed_xy():

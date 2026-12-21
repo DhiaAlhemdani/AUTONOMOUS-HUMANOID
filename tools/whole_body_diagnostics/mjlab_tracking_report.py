@@ -53,15 +53,19 @@ def _mjcf_gains() -> dict[str, dict[str, float]]:
 
         m = get_spec().compile()
         gains: dict[str, dict[str, float]] = {}
-        for i in range(1, m.njnt):  # skip free joint 0
-            name = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, i) or f"j{i}"
-            adr = int(m.jnt_actadr[i])
-            if adr < 0:
+        # mujoco 3.x: joint -> actuator via actuator_trnid[:, 0] (no
+        # jnt_actadr field); gainprm[0]/dampingprm[0] = kp/kd coefficients.
+        for a in range(m.nu):
+            jid = int(m.actuator_trnid[a, 0])
+            if jid <= 0:  # not attached to a joint (free joint / none)
                 continue
+            name = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, jid) or f"j{jid}"
             gains[name] = {
-                "kp_gainprm0": float(m.actuator_gainprm[adr, 0]),
-                "kd_dampingprm0": float(m.actuator_dampingprm[adr, 0]),
+                "kp_gainprm0": float(m.actuator_gainprm[a, 0]),
+                "kd_dampingprm0": float(m.actuator_dampingprm[a, 0]),
             }
+        if not gains:
+            raise RuntimeError("no joint actuators found in MJCF")
         return gains
     except Exception as exc:  # pragma: no cover - reported honestly instead
         return {"unavailable": {"error": str(exc)}}
