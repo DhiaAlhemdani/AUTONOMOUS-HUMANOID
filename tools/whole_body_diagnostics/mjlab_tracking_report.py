@@ -45,30 +45,35 @@ from metrics import (
 )
 
 
-def _mjcf_gains() -> dict[str, dict[str, float]]:
-    """Per-joint kp/kd from the G1 MJCF (gainprm[0]/dampingprm[0])."""
-    try:
-        import mujoco
-        from mjlab.asset_zoo.robots.unitree_g1.g1_constants import get_spec
+def _mjcf_gains(env) -> dict[str, dict[str, float]]:
+    """Per-joint kp/kd from the LIVE compiled model (gainprm/dampingprm).
 
-        m = get_spec().compile()
-        gains: dict[str, dict[str, float]] = {}
-        # mujoco 3.x: joint -> actuator via actuator_trnid[:, 0] (no
-        # jnt_actadr field); gainprm[0]/dampingprm[0] = kp/kd coefficients.
-        for a in range(m.nu):
-            jid = int(m.actuator_trnid[a, 0])
-            if jid <= 0:  # not attached to a joint (free joint / none)
-                continue
-            name = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, jid) or f"j{jid}"
-            gains[name] = {
-                "kp_gainprm0": float(m.actuator_gainprm[a, 0]),
-                "kd_dampingprm0": float(m.actuator_dampingprm[a, 0]),
-            }
-        if not gains:
-            raise RuntimeError("no joint actuators found in MJCF")
-        return gains
-    except Exception as exc:  # pragma: no cover - reported honestly instead
-        return {"unavailable": {"error": str(exc)}}
+    The raw g1.xml ships with nu=0 (mjlab attaches actuators while
+    building the scene), so read ``env.unwrapped.sim.mj_model`` - the
+    compiled template the env actually runs. Errors propagate: the
+    report must not be emitted without real gains.
+    """
+    import mujoco
+
+    m = env.unwrapped.sim.mj_model
+    gains: dict[str, dict[str, float]] = {}
+    joint_transmission = int(mujoco.mjtTrn.mjTRN_JOINT)
+    for a in range(m.nu):
+        if int(m.actuator_trntype[a]) != joint_transmission:
+            continue
+        jid = int(m.actuator_trnid[a, 0])
+        if jid <= 0:  # free joint / not joint-driven
+            continue
+        name = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, jid) or f"j{jid}"
+        gains[name] = {
+            "kp_gainprm0": float(m.actuator_gainprm[a, 0]),
+            "kd_dampingprm0": float(m.actuator_dampingprm[a, 0]),
+        }
+    if not gains:
+        raise RuntimeError(
+            f"no joint actuators in compiled model (nu={m.nu})"
+        )
+    return gains
 
 
 def main() -> int:
@@ -218,7 +223,7 @@ def main() -> int:
         "sampling": "frame-0 start (time_steps=zeros), no reset within the "
         "rollout, startup DR active (base_com, encoder_bias, foot_friction), "
         "reference read after env.step (PMT eval off-by-one convention)",
-        "gains": _mjcf_gains(),
+        "gains": _mjcf_gains(env),
         "stance_rule": "kinematic proxy: foot horizontal speed < "
         "0.25 m/s (not contact forces)",
         "caveats": [
