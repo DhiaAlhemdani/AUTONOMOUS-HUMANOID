@@ -1605,3 +1605,66 @@ train in mjlab - a new milestone). D4 tooling (export, adapter, y-major
 scan, terrain scene, blind mode, sensitivity probe) is complete and reuses
 directly once a live model exists; the demo's 4-input deploy signature is
 recorded above for a drop-in adapter branch.
+
+### D4b self-rescue training plan (approved 2026-12-21: "send ask + D4b training")
+
+Owner ask sent in parallel (open-gate ckpt / no_identity_gate release +
+robot_lafan1). Meanwhile we train a live perceptive policy ourselves in
+mjlab, following the paper's OWN recipe: *"gate vectors alpha initialized
+to zero, while the residual MLPs retain standard initialization"* - the
+released ckpts violate this by zeroing the last layers too, which causes
+the deadlock their code comment warns about. Rescue = reinit the four zero
+tensors (standard init), keep alpha=0 (identity start preserved: output is
+still exactly 0 at init, but alpha gradient is now nonzero), warm-start
+everything else from ppoft, fine-tune on terrain with the scan input.
+
+Recon (mjlab 1.6.1 wheel + rsl-rl-lib 5.4.2, all verified in source):
+
+- **Sensor:** `RayCastSensorCfg(frame=torso, pattern=GridPatternCfg
+  size=(1.6,1.0) res=0.1, ray_alignment="yaw", max_distance=30,
+  include_geom_groups=(terrain,))`; `TerrainHeightSensor` computes
+  `frame_z - hit_z` = PMT formula; miss -> -1.
+- **Obs:** mjlab `height_scan` term exists (`frame_z - hit_z`, miss ->
+  max_distance); per-term AND per-group `history_length` +
+  `flatten_history_dim` with CircularBuffer (Isaac semantics). Stock terms
+  for everything proprio (`base_ang_vel`, `projected_gravity`,
+  `joint_pos_rel`, `joint_vel_rel`, `last_action`, `generated_commands`).
+  **Custom terms needed (3):** `command_window` (21x38),
+  `motion_anchor_delta_window` (21x3), `robot_motion` sonic window (580) -
+  computable from the motion command's clip (same math as g1_sim
+  `_teacher_windows`); plus a vision term (heights clip +-3 + validity
+  mask = 374).
+- **Terrain:** `TerrainEntityCfg(terrain_type="generator", ...)` with
+  primitive/heightfield sub-terrains (BoxRandomGrid, HfWave, stepping
+  stones...); tracking env currently `terrain_type="plane"`.
+- **Network plug:** mjlab runner passes a TensorDict of obs groups to
+  rsl_rl; `resolve_callable("module.path:Class")` accepts dotted paths for
+  `class_name`; PPO's model surface = (get_hidden_state, reset,
+  update_normalization, output_distribution_params, get_output_log_prob,
+  output_entropy, get_kl_divergence, is_recurrent, forward). PMT's
+  `VisionTransformerActorCritic` was built against this family - use
+  directly if the surface matches, else thin wrapper.
+- **Warm start:** mjlab's `runner.load` migrates legacy `actor.*` keys and
+  would mangle PMT keys -> bypass: construct models, load ppoft
+  `model_state_dict` (strip nothing; it is already unprefixed), reinit
+  `residual_policy.4.*` + `intent_modulator.4.*` with standard init
+  (kaiming/orthogonal matching sibling layers), alpha stays 0.
+- **Action contract:** residual `q_ref + a` (action_scale 1.0) - verify
+  mjlab JointPositionAction scale/offset wiring matches during M1.
+
+Milestones (build order, no re-asking):
+
+- **M1 env:** extend `mjlab_train_joint.py` - PMT obs groups
+  (policy 2060 / proprio 93 / proprio_history 10x93 / command_window
+  21x38 / delta 21x3 / vision 374), raycast sensor + 3 custom terms +
+  vision term, generator terrain (LOW amplitude first), D2 reward set
+  (motion_joint_pos w1.5, sampling start, episode 30 s).
+- **M2 network:** model class_name dotted-path to PMT class (or wrapper);
+  critic likewise; warm-start loader + zero-head reinit; smoke 100 iters.
+- **M3 gate check:** after smoke, alpha gradients nonzero / alpha moves;
+  sensitivity probe (daction != 0) on the trained-in model.
+- **M4 train:** D2-proven recipe on terrain (entropy 0.001, tensorboard,
+  512 envs, resume rounds as needed).
+- **M5 verify:** alpha > 0, sensitivity > 0, eval flat + terrain.
+- **M6 D4 measurement:** perceptive vs `G1_PMT_VISION_BLIND` zeroed scan
+  on terrain - joint/body/falls, engine-stamped - the blocked D4 number.
