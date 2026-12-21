@@ -1430,3 +1430,60 @@ joint).
 **First measurement:** pending — run on the laptop against the accepted
 checkpoint (jointrw9 / model_58989, walk1, 1500 steps, 16 envs) and
 paste the JSON; it gets recorded verbatim here with all parameters.
+
+### D3 first recorded measurement (2026-12-21, laptop RTX 2060)
+
+Tool: `tools/whole_body_diagnostics/mjlab_tracking_report.py` (tests
+8/8). Artifact: `~/g1_pmt/d3_walk1_jointrw9.json`. Summary line:
+**joint mean=0.2218 rad, body mean=0.0205 m, terminations=0 → TRACKS**;
+heading 0.0356 rad, foot slide 0.0601 m/s (stance fraction 0.716),
+contact mismatch 0.0683 @ lag 0 steps (corr 0.821).
+
+```json
+{
+  "tool": "whole_body_diagnostics.mjlab_tracking_report",
+  "schema_version": 1,
+  "parameters": {
+    "engine": "mjlab 1.6.1 (mujoco_warp via warp 1.20.1), torch 2.15.0+cu132, device NVIDIA GeForce RTX 2060",
+    "task": "Mjlab-Tracking-Flat-Unitree-G1 (play cfg: corruption off, pose_range={}, episode_length 1e9)",
+    "checkpoint": "/home/alhemdani/PMT/logs/rsl_rl/d2_walk/2026-12-21_14-22-34_jointrw9/model_58989.pt",
+    "motion_clip": "/home/alhemdani/g1_pmt/walk1_mjlab.npz",
+    "control_rate_hz": 50, "sim_dt_s": 0.005, "decimation": 4,
+    "num_envs": 16, "steps": 1500, "duration_s": 30.0,
+    "sampling": "frame-0 start (time_steps=zeros), no reset within the rollout, startup DR active (base_com, encoder_bias, foot_friction), reference read after env.step (PMT eval off-by-one convention)",
+    "gains_source": "compiled <position> actuators of the live env model: kp = gainprm[0], kd = -biasprm[2] (mjlab BuiltinPositionActuatorCfg stiffness/damping)",
+    "gains": {
+      "arms (shoulders x6, elbows x2, wrist_roll x2)": {"kp": 14.2506, "kd": 0.9072},
+      "hips (pitch/yaw x4), waist_yaw": {"kp": 40.1792, "kd": 2.5579},
+      "hip_roll x2, knees x2": {"kp": 99.0984, "kd": 6.3088},
+      "waist_roll/pitch, ankles x4": {"kp": 28.5012, "kd": 1.8144},
+      "wrist_pitch/yaw x4": {"kp": 16.7783, "kd": 1.0681}
+    },
+    "stance_rule": "kinematic proxy: foot horizontal speed < 0.25 m/s (not contact forces)",
+    "caveats": [
+      "All metrics are vs the command reference, not ground truth.",
+      "Cross-engine sim2sim divergence is documented in whole-body-control-phase.md section 5; numbers are engine-stamped and not comparable across engines.",
+      "No comparison to paper numbers (different physics, assets, and clips).",
+      "Single run - re-measure before reusing.",
+      "Foot contact is a kinematic stance proxy, not measured contact forces."
+    ]
+  },
+  "metrics": {
+    "joint_pos_err_rad": {"mean": 0.2218, "max_step_mean": 0.4335, "final_step_mean": 0.2258},
+    "anchor_pos_err_m": {"mean": 0.1218, "max_step_mean": 0.1795, "final_step_mean": 0.0668, "z_mean": 0.0094, "z_max": 0.0333},
+    "anchor_heading_err_rad": {"mean": 0.0356, "max_step_mean": 0.1445, "final_step_mean": 0.0379},
+    "anchor_lin_vel_err_mps": {"mean": 0.1548, "max_step_mean": 0.3969, "final_step_mean": 0.1230},
+    "body_shape_err_m": {"mean": 0.0205, "max_step_mean": 0.0380, "final_step_mean": 0.0224},
+    "foot_slide_mps_during_ref_stance": {"per_foot_mps": [0.0503, 0.0699], "mean_mps": 0.0601, "stance_fraction": 0.716},
+    "contact_timing": {"stance_mismatch_rate": 0.0683, "best_lag_steps": 0, "lag_corr": 0.8212},
+    "falls": {"dones": 0, "timeouts": 0, "terminations": 0}
+  }
+}
+```
+
+(Full-precision JSON with all 29 per-joint gain entries:
+`~/g1_pmt/d3_walk1_jointrw9.json` on the laptop; gains grouped above by
+motor class - each class shares one stiffness/damping pair.)
+
+**D3 CLOSED:** tool + tests + JSON sample + first measurement recorded
+with all parameters stated (engine/asset/clip/rate/gains/caveats).
