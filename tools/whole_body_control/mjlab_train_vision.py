@@ -317,7 +317,7 @@ def regroup_terrain_geoms(spec) -> None:
 def make_scan_sensor() -> TerrainHeightSensorCfg:
     return TerrainHeightSensorCfg(
         name=SCAN_NAME,
-        frame=ObjRef(type="body", name="torso_link"),
+        frame=ObjRef(type="body", name="torso_link", entity="robot"),
         pattern=GridPatternCfg(size=(1.6, 1.0), resolution=0.1),
         ray_alignment="yaw",
         max_distance=30.0,
