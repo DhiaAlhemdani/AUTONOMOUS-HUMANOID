@@ -1532,3 +1532,38 @@ Vision scan (adapter MUST reproduce):
 Adapter build (next): extend `src/g1_sim/g1_sim/pmt_policy.py` — switch on
 ONNX input names; group assembly per table above; env guard
 `G1_PMT_VISION_ONNX_SHA256`.
+
+### D4 measurement: BLOCKED - all released perceptive ckpts structurally blind
+
+**Built and validated (2026-12-21, reusable the moment a live ckpt exists):**
+
+- Export `export_pmt_vision_onnx.py` -> `~/g1_pmt/pmt_vision.onnx`,
+  parity max|torch-ort| = 2.146e-06, SHA
+  `2269cd26a49707d0e2baf5dc549b146339127b73bda33e085186a1f708fb1589`.
+- Adapter: `pmt_policy.py` vision branch (6-input dispatch, `_POLICY_TERMS_VISION`
+  = 2060 sum-verified, y-major `vision_scan` with geom-group terrain split,
+  `G1_PMT_VISION_BLIND` zeroed-grid mode) - offline raycast tests (flat/box/
+  yaw/miss) + feed-shape tests pass; container runs execute end-to-end.
+- Terrain probe scene `scene_terrain.xml` (features <= 0.12 m, absolute include).
+- `run_pmt_acceptance.py` reports `policy_kind: vision`.
+
+**Evidence that no released ckpt has a height-scan -> action path:**
+
+| checkpoint | path status | proof |
+|---|---|---|
+| `distill_bigmap_walkdance.pt` | dead | `intent_gate.alpha`/`residual_gate.alpha` all 0 (128/29); `residual_policy.4` + `intent_modulator.4` exactly 0 (zero_init_last_linear) -> ReZero deadlock warned at `vtac.py:252`; `map_transformer` trained only via critic |
+| `ppoft_vision_bigmap_walkdance.pt` ("deployable vision-conditioned" per README, 71.9) | dead | same zero gates/last-layers; **measured `max\|daction\| = 0.0`** for zeroed vs perturbed vision feeds |
+| `perceptive_motion_token_tracker.pt` (80.9) | dead | saved `adapter_mode="no_adapter"`, `adapter_delta_scale=0` -> PMA forward returns zeros (`token_tracker.py` no_adapter branch); scan is "PMA inputs only" per its own `deployed_actor_contract` |
+| `pcrbt_100style.pt` (62.4) | dead | `adapter_mode=no_adapter`, `delta_scale=0`, `gate_bias=-4` |
+
+Empirical consistency: perceptive and `G1_PMT_VISION_BLIND=1` runs are
+**identical to 4 decimals** (walk1 flat: joint 0.2861@0.05s -> FELL 0.60 s;
+walk_dance_raw flat: FELL 1.25 s) - the scan cannot be influencing actions.
+All numbers engine-stamped g1_sim; walk1/walk_dance raw survival there also
+carries the known cross-engine divergence (section 5).
+
+**Consequence:** the D4 perceptive-vs-blind measurement awaits a checkpoint
+whose scan reaches the action (open gates / non-zero-init last layers, or a
+tracker saved with a live adapter). Owner ask to PMT (combines with the
+standing `robot_lafan1` ask): a deployable perceptive checkpoint, or release
+of the `no_identity_gate`/live-adapter ablation saves.
