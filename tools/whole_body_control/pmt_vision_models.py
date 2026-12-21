@@ -173,6 +173,24 @@ class PmtVisionActor(nn.Module):
         assert self._params is not None, "forward() must run before reading params"
         return self._params
 
+    @property
+    def output_mean(self) -> torch.Tensor:
+        assert self._params is not None, "forward() must run before reading params"
+        return self._params[0]
+
+    @property
+    def output_std(self) -> torch.Tensor:
+        # Runner logging may read this before the first forward; derive the
+        # scalar std exactly like VisionTransformerActorCritic._update_distribution.
+        if self._params is not None:
+            return self._params[1]
+        inner = self.inner
+        std = torch.nn.functional.softplus(inner.raw_std_param) + inner.min_std
+        return torch.clamp(std, inner.min_std, getattr(inner, "_max_std", float("inf")))
+
+    def detach_hidden_state(self, dones: torch.Tensor | None = None) -> None:
+        del dones  # non-recurrent
+
     def get_output_log_prob(self, actions: torch.Tensor) -> torch.Tensor:
         mean, std = self.output_distribution_params
         return torch.distributions.Normal(mean, std).log_prob(actions).sum(dim=-1)
