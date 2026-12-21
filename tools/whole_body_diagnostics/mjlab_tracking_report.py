@@ -141,9 +141,11 @@ def main() -> int:
             anchor_vel_err[t] = torch.norm(
                 cmd.anchor_lin_vel_w - cmd.robot_anchor_lin_vel_w, dim=-1
             ).cpu().numpy()
+            # (N, B, 3) -> per-body L2 (N, B) -> mean over bodies (N,):
+            # same scalar as mjlab's error_body_pos / the acceptance mean.
             body_shape_err[t] = torch.norm(
                 cmd.body_pos_relative_w - cmd.robot_body_pos_w, dim=-1
-            ).cpu().numpy()
+            ).mean(dim=-1).cpu().numpy()
             ref_anchor_quat[t] = cmd.anchor_quat_w.cpu().numpy()
             rob_anchor_quat[t] = cmd.robot_anchor_quat_w.cpu().numpy()
             # feet in cfg.body_names order (shared by motion + robot arrays)
