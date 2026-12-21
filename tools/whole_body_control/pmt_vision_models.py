@@ -35,6 +35,7 @@ standalone because rsl_rl resolves it via the dotted path
 
 from __future__ import annotations
 
+import copy
 import math
 import os
 import sys
@@ -240,6 +241,57 @@ class PmtVisionActor(nn.Module):
         # VisionTransformerActorCritic.load_state_dict returns bool (strips
         # 'student.' prefixes) - never unpack (missing, unexpected).
         return self.inner.load_state_dict(state_dict, strict=strict)
+
+    def as_onnx(self, verbose: bool = False) -> nn.Module:
+        # mjlab's MotionTrackingOnPolicyRunner wraps this in _OnnxMotionModel:
+        # flat obs (obs_set concat order) -> deterministic mean action.
+        return _PmtVisionOnnxModel(self.inner, verbose)
+
+
+class _PmtVisionOnnxModel(nn.Module):
+    """Deterministic ONNX-exportable actor: flat obs -> mean action.
+
+    Flat layout = obs_set ('policy', 'proprio', 'proprio_history',
+    'command_window', 'motion_anchor_delta_window', 'vision') concatenated:
+    2060 + 93 + 930 + 798 + 63 + 374 = 4318. History/window groups are
+    reshaped back to their structured forms before the forward.
+    """
+
+    is_recurrent: bool = False
+    _SPLIT = (2060, 93, 930, 798, 63, 374)
+
+    def __init__(self, inner: VisionTransformerActorCritic, verbose: bool) -> None:
+        super().__init__()
+        self.verbose = verbose
+        self.inner = copy.deepcopy(inner)
+        self.input_size = sum(self._SPLIT)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        policy, proprio, proprio_hist, cmd_win, delta_win, vision = torch.split(
+            x, list(self._SPLIT), dim=-1
+        )
+        obs = {
+            "policy": policy,
+            "proprio": proprio,
+            "proprio_history": proprio_hist.reshape(-1, 10, 93),
+            "command_window": cmd_win.reshape(-1, 21, 38),
+            "motion_anchor_delta_window": delta_win.reshape(-1, 21, 3),
+            "vision": vision,
+        }
+        # infer + read the mean: no rsample noise in the exported graph.
+        self.inner.infer_student_outputs(obs)
+        return self.inner.distribution.mean
+
+    def get_dummy_inputs(self) -> tuple[torch.Tensor]:
+        return (torch.zeros(1, self.input_size),)
+
+    @property
+    def input_names(self) -> list[str]:
+        return ["obs"]
+
+    @property
+    def output_names(self) -> list[str]:
+        return ["actions"]
 
 
 class PmtVisionCritic(nn.Module):
