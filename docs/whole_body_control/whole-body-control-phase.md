@@ -1567,3 +1567,41 @@ whose scan reaches the action (open gates / non-zero-init last layers, or a
 tracker saved with a live adapter). Owner ask to PMT (combines with the
 standing `robot_lafan1` ask): a deployable perceptive checkpoint, or release
 of the `no_identity_gate`/live-adapter ablation saves.
+
+#### D4 deep-dive (2026-12-21): public surface exhausted - 5th artifact also dead
+
+Swept per owner direction ("keep digging for a live ckpt path"):
+
+- **Repo surface:** single branch, no tags/releases; all 14 git-hosted ckpts
+  are the complete set; issues #1-#4 unrelated (assets/LFS/demo bug/version
+  question); no adapter-stage task in `configs/task/`; ablation configs exist
+  (`vision_transformer_no_identity_gate` = PlainResidual, vision always on)
+  but ship no checkpoint.
+- **Paper (arXiv 2606.08059):** their INTERNAL eval model is vision-live -
+  zeroing the grid costs **24.8 pp** (Full PMT 55.1% vs No vision 26.5% in
+  the ablation table); gates + final residual layers are zero-init at
+  insertion and opened by fine-tuning. The live artifact exists only in
+  PMT's internal training storage.
+- **Demo (acodedog.github.io/perceptive-bfm, MuJoCo WASM + ONNX):** mirrored
+  at `ImChong/Robot_Learning_Sim2Sim_Online public/perceptive-bfm/`.
+  `transformer_policy.onnx` (11.5 MB, from internal run
+  `g1_rgmt_vision_teacher_student_latent_anchor_ppo_finetune/model_999999.pt`)
+  has the deploy contract `policy_obs 2153 | history_tokens 10x93 |
+  cmd_tokens 21x41 | vision 374 -> actions 29`, `is_vision_policy: true`,
+  `action_scale: 1.0`, exact mjlab gains - **and is ALSO vision-dead**:
+  measured max|daction| = 0.0 for vision perturbations (vs ~2.0 for the
+  other three inputs); graph contains the same four all-zero tensors
+  (`intent_modulator.4.weight/bias`, `residual_policy.4.weight/bias`)
+  terminating the vision path at depth 31/32.
+- **Also recovered for later use:** repo `assets/` ships 99 raw/optimized
+  terrain clip pairs + `g1_29dof_big_map.stl`; the demo ships
+  `g1_29dof_big_map.xml` + robot meshes + 16 demo motions.
+
+**Conclusion:** every publicly available artifact (4 repo ckpts + the demo
+ONNX) has a structurally dead height-scan -> action path. The perceptive
+measurement needs PMT's internal open-gate checkpoint (owner ask, combines
+with `robot_lafan1`) or a self-rescue fine-tune (open gates + reinit heads,
+train in mjlab - a new milestone). D4 tooling (export, adapter, y-major
+scan, terrain scene, blind mode, sensitivity probe) is complete and reuses
+directly once a live model exists; the demo's 4-input deploy signature is
+recorded above for a drop-in adapter branch.
