@@ -1668,3 +1668,20 @@ Milestones (build order, no re-asking):
 - **M5 verify:** alpha > 0, sensitivity > 0, eval flat + terrain.
 - **M6 D4 measurement:** perceptive vs `G1_PMT_VISION_BLIND` zeroed scan
   on terrain - joint/body/falls, engine-stamped - the blocked D4 number.
+
+**D4b asset check — qingxin-bfm on HuggingFace (2026-12-21):** org
+`qingxin-bfm` (university, github HHT0003) has **models: 0** and exactly one
+dataset: `qingxin-bfm/all-experts-motion-perceptive-BFM-new` - **gated**
+(accept conditions in browser; sandbox cannot access), 22.9 GB, README
+empty, last updated Aug 31. Contents are **motion clips, no checkpoints**:
+`lafan1_g1_npz/` = **40 LAFAN1 clips retargeted to G1 at 50 Hz npz**
+(dance1/2 multi-subject, fallAndGetUp1-3, fight1, fightAndSports1, jumps1,
+walk3 x5 subjects, walk4, ...) - this is the `robot_lafan1` asset named in
+the owner ask; plus `g1_mimic_npz_50hz_prefix1of3` (BONES-SEED shards),
+`kick`, `box_omnicontact_contact_augmented`, `stage_1_pickup_box` /
+`stage_2_walkwithbox` / `stage_3_placebox`. Consequences: (1) no open-gate
+ckpt here - D4b self-rescue and the owner ask both stand; (2) robot_lafan1
+motions = this folder (user accepts gate, then `hf download ... --repo-type
+dataset --include 'lafan1_g1_npz/*'`); (3) extra training motions available
+but walk1 stays the D4b reference clip unless the user says otherwise
+(clip-focus rule).
