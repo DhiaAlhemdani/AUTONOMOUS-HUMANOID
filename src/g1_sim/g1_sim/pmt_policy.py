@@ -117,6 +117,32 @@ _POLICY_TERMS = (
     ("jv", 10),
     ("act", 10),
 )
+# Vision-transformer policy terms (D4; TransformerDistillSteppingStone
+# ObservationsCfg.PolicyCfg): command, robot_motion, base_ang_vel,
+# joint_pos, joint_vel, actions - hist 10 except robot_motion (hist 1).
+# Sums to 2060 = ckpt policy_metadata.obs_schema policy shape.
+_POLICY_TERMS_VISION = (
+    ("command", 10),
+    ("robot_motion", 1),
+    ("ang", 10),
+    ("jp", 10),
+    ("jv", 10),
+    ("act", 10),
+)
+# Six-input VisionTransformerActorCritic ONNX contract
+# (export_pmt_vision_onnx.py; dims pinned by ckpt introspection).
+VISION_INPUT_DIMS = {
+    "policy": (1, 2060),
+    "proprio": (1, 93),
+    "proprio_history": (1, 10, 93),
+    "command_window": (1, 21, 38),
+    "motion_anchor_delta_window": (1, 21, 3),
+    "vision": (1, 374),
+}
+VISION_MAP_H = 17
+VISION_MAP_W = 11
+VISION_RAYS = VISION_MAP_H * VISION_MAP_W  # 187 heights + 187 mask
+
 POLICY_PERIOD = 0.02  # 50 Hz — matches locomotion.VelocityPolicy
 TRACKED_BODIES = (
     "pelvis",
@@ -571,6 +597,110 @@ def build_teacher_feed(recs: list[dict]) -> dict:
     return {k: np.asarray(v, dtype=np.float32) for k, v in out.items()}
 
 
+def vision_scan(model: mujoco.MjModel, data: mujoco.MjData, torso_id: int,
+                blind: bool = False) -> np.ndarray:
+    """PMT ``height_scan_for_vision`` replica -> flat float32 [374].
+
+    D4 contract (phase doc): GridPatternCfg(resolution 0.1, size (1.6, 1.0))
+    yaw-aligned on torso_link; flat order y-major (IsaacLab ordering="xy":
+    outer loop y over 11 samples, inner loop x over 17). Per cell:
+    ray from (torso_xy + R_yaw.(x, y), torso_z + 20) straight down against
+    terrain geoms only (geom groups are split at construction: robot = 0,
+    terrain = 1); rel_h = torso_z - hit_z = dist - 20, clip +-3; validity =
+    hit within max_distance 30 (no hit -> fill hit_z=30, mask 0).
+    ``blind=True`` = ``zero_height_scan_for_vision`` (heights 0, mask 1).
+    """
+    n = VISION_RAYS
+    if blind:
+        return np.concatenate(
+            [np.zeros(n, dtype=np.float64), np.ones(n, dtype=np.float64)]
+        ).astype(np.float32)
+    xs = (np.arange(VISION_MAP_H, dtype=np.float64)
+          - (VISION_MAP_H - 1) / 2.0) * 0.1
+    ys = (np.arange(VISION_MAP_W, dtype=np.float64)
+          - (VISION_MAP_W - 1) / 2.0) * 0.1
+    pos = np.asarray(data.xpos[torso_id], dtype=np.float64)
+    rmat = mat_from_quat(np.asarray(data.xquat[torso_id], dtype=np.float64))
+    yaw = float(np.arctan2(rmat[1, 0], rmat[0, 0]))
+    c, s = np.cos(yaw), np.sin(yaw)
+    origin_z = float(pos[2]) + 20.0
+    geomgroup = np.zeros(6, dtype=np.uint8)
+    geomgroup[1] = 1  # terrain group (robot geoms are group 0)
+    heights = np.empty(n, dtype=np.float64)
+    mask = np.ones(n, dtype=np.float64)
+    pnt = np.zeros(3, dtype=np.float64)
+    vec = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+    geomid = np.zeros(1, dtype=np.int32)
+    k = 0
+    for j in range(VISION_MAP_W):        # y-major: outer loop y
+        y = float(ys[j])
+        for i in range(VISION_MAP_H):    # inner loop x
+            x = float(xs[i])
+            pnt[0] = pos[0] + c * x - s * y
+            pnt[1] = pos[1] + s * x + c * y
+            pnt[2] = origin_z
+            # flg_static=1: INCLUDE static geoms (terrain is static; 0
+            # tests dynamic geoms only and misses the floor entirely).
+            dist = float(mujoco.mj_ray(model, data, pnt, vec, geomgroup,
+                                       1, -1, geomid))
+            if dist < 0.0 or dist > 30.0:
+                heights[k] = float(pos[2]) - 30.0  # invalid fill hit_z=30
+                mask[k] = 0.0
+            else:
+                heights[k] = dist - 20.0  # rel = torso_z - hit_z
+            k += 1
+    np.clip(heights, -3.0, 3.0, out=heights)
+    return np.concatenate([heights, mask]).astype(np.float32)
+
+
+def build_vision_feed(recs: list[dict], scan: np.ndarray) -> dict:
+    """Assemble the six vision ONNX inputs from history records + scan.
+
+    Same history/window semantics as build_teacher_feed (oldest-first
+    records, time-major per-term stacks) with the D4 policy term subset
+    (no anchor/body/lin terms; ``base_ang_vel`` instead) and no
+    anchor_body_pose - the scan replaces the privileged pose input.
+    """
+    if len(recs) != TEACHER_HIST:
+        raise RuntimeError(f"vision history must be {TEACHER_HIST} records")
+    flats = np.stack([r["flat"] for r in recs])          # (10,286)
+    cur = flats[-1]
+    cur_rec = recs[-1]
+    parts = []
+    for name, _hist_len in _POLICY_TERMS_VISION:
+        if name == "robot_motion":
+            parts.append(cur_rec["sonic"])
+        else:
+            parts.append(flats[:, _FLAT_SLICES[name]].reshape(-1))
+    policy = np.concatenate(parts)
+    if policy.shape != (VISION_INPUT_DIMS["policy"][1],):
+        raise RuntimeError(f"vision policy obs shape {policy.shape}")
+    proprio = np.concatenate([
+        cur_rec["g"], cur[_FLAT_SLICES["ang"]], cur[_FLAT_SLICES["jp"]],
+        cur[_FLAT_SLICES["jv"]], cur[_FLAT_SLICES["act"]],
+    ])
+    proprio_history = np.stack([
+        np.concatenate([
+            r["g"], f[_FLAT_SLICES["ang"]], f[_FLAT_SLICES["jp"]],
+            f[_FLAT_SLICES["jv"]], f[_FLAT_SLICES["act"]],
+        ])
+        for r, f in zip(recs, flats)
+    ])
+    out = {
+        "policy": policy.reshape(VISION_INPUT_DIMS["policy"]),
+        "proprio": proprio.reshape(VISION_INPUT_DIMS["proprio"]),
+        "proprio_history": proprio_history.reshape(
+            VISION_INPUT_DIMS["proprio_history"]),
+        "command_window": cur_rec["cmd"].reshape(
+            VISION_INPUT_DIMS["command_window"]),
+        "motion_anchor_delta_window": cur_rec["delta"].reshape(
+            VISION_INPUT_DIMS["motion_anchor_delta_window"]),
+        "vision": np.asarray(scan, dtype=np.float32).reshape(
+            VISION_INPUT_DIMS["vision"]),
+    }
+    return {k: np.asarray(v, dtype=np.float32) for k, v in out.items()}
+
+
 def teacher_action_target(ref_joint_pos: np.ndarray, action: np.ndarray) -> np.ndarray:
     """Residual action target for the transformer teacher.
 
@@ -776,6 +906,8 @@ class PmtTrackingPolicy:
                 f"policy ONNX output must be 'action' [1,{ACT_DIM}], got "
                 f"{outputs[0].name} {outputs[0].shape}")
         self._future = False
+        self._vision = False
+        self._vision_blind = os.environ.get("G1_PMT_VISION_BLIND", "0") == "1"
         if len(inputs) == 1:
             # flat MLP contract (export_pmt_onnx.py): obs [1,286]. The D2
             # history student (train_blind_student.py --hist K) uses
@@ -811,32 +943,47 @@ class PmtTrackingPolicy:
             self._future = fut
             self._obs_ring: list[np.ndarray] = []
         else:
-            # teacher transformer contract (export_pmt_teacher_onnx.py):
-            # six named inputs with fixed shapes (batch dim may be dynamic).
+            # transformer contracts: teacher (export_pmt_teacher_onnx.py)
+            # or vision (export_pmt_vision_onnx.py) - six named inputs each,
+            # fixed shapes (batch dim may be dynamic).
             got = {i.name: tuple(i.shape) for i in inputs}
-            want = TEACHER_INPUT_DIMS
-            if set(got) != set(want):
+            if set(got) == set(TEACHER_INPUT_DIMS):
+                want, kind = TEACHER_INPUT_DIMS, "teacher"
+            elif set(got) == set(VISION_INPUT_DIMS):
+                want, kind = VISION_INPUT_DIMS, "vision"
+            else:
                 raise ValueError(
-                    f"teacher ONNX inputs must be {sorted(want)}, "
-                    f"got {sorted(got)}")
+                    f"transformer ONNX inputs must be teacher "
+                    f"{sorted(TEACHER_INPUT_DIMS)} or vision "
+                    f"{sorted(VISION_INPUT_DIMS)}, got {sorted(got)}")
             for name, wshape in want.items():
                 gshape = got[name]
                 if len(gshape) != len(wshape) or tuple(gshape[1:]) != wshape[1:]:
                     raise ValueError(
-                        f"teacher ONNX input {name!r} must have shape "
+                        f"{kind} ONNX input {name!r} must have shape "
                         f"{wshape}, got {gshape}")
             self._input_name = None
-            self._teacher = True
+            self._teacher = kind == "teacher"
+            self._vision = kind == "vision"
+            if self._vision:
+                # Terrain-only raycasts: split geom groups like IsaacLab
+                # mesh_prim_paths=["/World/terrain"] - robot bodies group 0,
+                # everything else (floor/terrain) group 1. Render/collision
+                # unaffected (contype/conaffinity untouched).
+                robot_bodies = set(BFS_BODIES)
+                for g in range(model.ngeom):
+                    bname = model.body(model.geom_bodyid[g]).name or ""
+                    model.geom_group[g] = 0 if bname in robot_bodies else 1
 
         self._frame = 0
         self._last_frame = 0
         self._prev_action = np.zeros(ACT_DIM, dtype=np.float64)
         self._hist: _TeacherHistory | None = None
-        if self._teacher:
+        if self._teacher or self._vision:
             if self.clip.get("body_lin_vel_w") is None or \
                     self.clip.get("body_ang_vel_w") is None:
                 raise ValueError(
-                    "teacher ONNX needs a clip with body_lin_vel_w/"
+                    "teacher/vision ONNX needs a clip with body_lin_vel_w/"
                     "body_ang_vel_w (the 7-key PMT npz format)")
             self._hist = _TeacherHistory()
 
@@ -939,6 +1086,39 @@ class PmtTrackingPolicy:
         self._last_frame = frame
         self._frame = (frame + 1) % self.clip["steps"]
 
+    def _update_vision(self) -> None:
+        """One policy step on the 6-input VisionTransformerActorCritic ONNX."""
+        frame = self._frame
+        anchor_i = self._clip_anchor_i
+        robot = self._robot_state()
+        flat = build_obs(
+            ref_joint_pos=self.clip["joint_pos"][frame],
+            ref_joint_vel=self.clip["joint_vel"][frame],
+            ref_anchor_pos=self.clip["body_pos_w"][frame, anchor_i],
+            ref_anchor_quat=self.clip["body_quat_w"][frame, anchor_i],
+            prev_action=self._prev_action,
+            **robot,
+        )
+        g = _projected_gravity(
+            self.data.qpos[self._base_qpos + 3: self._base_qpos + 7])
+        cmd, delta, sonic = _teacher_windows(self.clip, frame, anchor_i)
+        scan = vision_scan(self.model, self.data, self._anchor_id,
+                           blind=self._vision_blind)
+        self._hist.push({"flat": flat, "g": g, "cmd": cmd,
+                         "delta": delta, "sonic": sonic})
+        feed = build_vision_feed(self._hist.frames(), scan)
+        action = self._session.run(
+            [self._session.get_outputs()[0].name], feed)[0].reshape(-1)
+        if action.shape != (ACT_DIM,) or not np.isfinite(action).all():
+            raise RuntimeError(f"bad policy action: shape {action.shape}")
+        # RESIDUAL (finetune stage keeps scale 1.0): q_ref + action.
+        target = teacher_action_target(self.clip["joint_pos"][frame], action)
+        for i, aid in enumerate(self._act_index):
+            self.data.ctrl[int(aid)] = target[i]
+        self._prev_action = action
+        self._last_frame = frame
+        self._frame = (frame + 1) % self.clip["steps"]
+
     def _future_ref(self, frame: int) -> np.ndarray:
         """Next FUTURE_FRAMES reference samples, oldest first:
         joint_pos (BFS) ++ anchor world pos per frame (plan C)."""
@@ -959,6 +1139,9 @@ class PmtTrackingPolicy:
             raise RuntimeError("non-finite qpos/qvel; aborting PMT update")
         if self._teacher:
             self._update_teacher()
+            return
+        if self._vision:
+            self._update_vision()
             return
         frame = self._frame
         anchor_i = self._clip_anchor_i
