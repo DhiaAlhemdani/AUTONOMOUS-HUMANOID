@@ -1368,3 +1368,32 @@ state). w=1.0 holds balance but drops mean only ~0.035/6k (~2 rounds to
 gate); jointrw7 uses **weight 1.5** (3:1 joint:anchor, between stable
 2:1 and broken 4:1) — gate: dones stay 0 while mean falls faster than
 0.035/6k; revert to 1.0 if terminations return.
+
+### ✅ M4/M5: PHASE D ACCEPTANCE — jointrw9 (2026-12-21)
+
+`2026-12-21_14-22-34_jointrw9/model_58989.pt` (59k iters total,
+w=1.5 joint reward, entropy 0.001, eval-matched sampling):
+
+| gate | target | result | |
+|---|---|---|---|
+| joint L2 mean | < 0.3 rad | **0.2207** | ✅ |
+| body pos mean | < 0.3 m | **0.0206** | ✅ |
+| falls (dones) | ≈ 0 | **0** / 1500 steps (30 s) | ✅ |
+| clip / env | walk1 / mjlab | walk1_subject1 / mjlab warp | ✅ |
+
+`[seg]` block 0 collapsed 0.765 → **0.209** (cold-start starvation fixed
+by start-sampling + 30 s episodes); all blocks 0.17–0.27; worst joint
+right_knee 0.046 rad; anchor 0.123 m (campaign best). Baseline stock PMT
+ckpt was joint 0.687 ❌ → trained policy 0.221 ✅, body 0.038 → 0.021.
+
+**Campaign path (D2, mjlab GPU fine-tune):** run-1 undertrained (1.122,
+death loop) → resume 9k (0.888, no joint term) → joint-reward injection
+jointrw1-4 (→0.391) → w2.0 trial (precision 0.2365 but 30 dones) →
+revert w1.0 (stable) → w1.5 (0.322) → [seg] cold-start diagnosis →
+eval-matched sampling → **0.221 ✅**. Levers that mattered: joint reward
+term (mjlab ships none), weight balance vs anchor (1.5 = 3:1), entropy
+0.001, train/eval sampling match.
+
+M4 (fine-tune) and M5 (acceptance) CLOSED. D2 tracks walk1 in mjlab.
+Next per plan: D3 (measurement tool + first recorded measurement), then
+D4 perceptive input build; D5 stays parked.
