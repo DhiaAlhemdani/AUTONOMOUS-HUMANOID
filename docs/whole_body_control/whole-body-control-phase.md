@@ -1487,3 +1487,48 @@ motor class - each class shares one stiffness/damping pair.)
 
 **D3 CLOSED:** tool + tests + JSON sample + first measurement recorded
 with all parameters stated (engine/asset/clip/rate/gains/caveats).
+
+### D4 vision contract (pinned 2026-12-21, dual-sourced)
+
+Export: `tools/whole_body_control/export_pmt_vision_onnx.py` →
+`~/g1_pmt/pmt_vision.onnx` **GREEN** — parity max|torch-ort| = 2.146e-06,
+3.6M params, `G1_PMT_VISION_ONNX_SHA256=2269cd26a49707d0e2baf5dc549b146339127b73bda33e085186a1f708fb1589`
+(fallback ckpt `distill_bigmap_walkdance.pt` shares the class; its
+`student.`-prefixed state dict is handled by the overridden load).
+
+Six ONNX inputs (dims = ckpt `policy_metadata.obs_schema` + normalizer
+shapes; term orders = PMT source):
+
+| input | shape | order / source |
+|---|---|---|
+| `policy` | (1, 2060) | cmd 580, robot_motion 580, base_ang_vel 30, jp 290, jv 290, act 290 (hist 10; `TransformerDistillSteppingStoneObservationsCfg.PolicyCfg`, `student_motion` = raw clip) |
+| `proprio` | (1, 93) | gravity 3, ang_vel 3, jp_rel 29, jv_rel 29, last_action 29 |
+| `proprio_history` | (1, 10, 93) | oldest-first |
+| `command_window` | (1, 21, 38) | v3, w3, g3, q29 per frame t−10..t+10 |
+| `motion_anchor_delta_window` | (1, 21, 3) | R_anchor^T (p(t+k) − p(t)) |
+| `vision` | (1, 374) | 187 heights + 187 validity mask |
+
+Vision scan (adapter MUST reproduce):
+
+- Grid: `GridPatternCfg(resolution=0.1, size=(1.6, 1.0))` yaw-aligned on
+  `torso_link` → xs = (arange(17)−8)·0.1 ∈ [−0.8, 0.8],
+  ys = (arange(11)−5)·0.1 ∈ [−0.5, 0.5].
+- **Flat order = y-major** (IsaacLab `ordering="xy"` default, PMT sets no
+  override): `k = j·17 + i` — outer loop y, inner loop x. The network
+  reshapes `flat → (17, 11)` and pairs cells with its own coord buffers;
+  that fixed sensor-order pairing is what trained, so the adapter feeds
+  sensor order, not the "geometrically obvious" x-major.
+- Ray: origin = (torso_xy + R_yaw·(x_i, y_j), torso_z + 20 m), direction
+  world −z (ray_alignment yaw affects pattern placement only);
+  `rel_h = torso_z − hit_z` (`sensor_height` = prim z — the nan-fill
+  default 0.78 confirms it; +20 is ray-origin only), clip ±3, validity =
+  isfinite before fill (no-hit → fill 30 → clipped, mask 0).
+- Eval determinism: `VisionCfg.enable_corruption=False`; adapter runs
+  dropout 0 / noise 0 (training baked ±0.06 noise + 0.1 dropout into the
+  normalizer stats; deterministic input documented as the deploy mode).
+- Blind probe (paper's zeroed-grid ablation) =
+  `zero_height_scan_for_vision`: heights 0, mask 1 (schema-preserving).
+
+Adapter build (next): extend `src/g1_sim/g1_sim/pmt_policy.py` — switch on
+ONNX input names; group assembly per table above; env guard
+`G1_PMT_VISION_ONNX_SHA256`.
