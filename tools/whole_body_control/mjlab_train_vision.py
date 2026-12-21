@@ -1,0 +1,453 @@
+#!/usr/bin/env python3
+"""D4b self-rescue: train PMT's perceptive policy in mjlab with OPEN gates.
+
+Why this exists (phase doc, D4/D4b): every public perceptive checkpoint is
+structurally blind - distill/ppoft ship alpha=0 AND all-zero residual heads
+(the ReZero deadlock vtac.py:252-254 warns about). The paper's own recipe is
+"gates alpha=0 while the residual MLPs retain standard initialization".
+This wrapper reproduces that recipe in mjlab:
+
+  * obs  = PMT's six-input contract (policy 2060 / proprio 93 /
+           proprio_history 10x93 / command_window 21x38 /
+           motion_anchor_delta_window 21x3 / vision 374) plus the privileged
+           critic group 866 (stock tracking critic + SONIC window 580);
+  * sensor = TerrainHeightSensor, torso frame, GridPattern 1.6x1.0 @0.1,
+           yaw-aligned, y-major (k = j*17 + i), max_distance 30, terrain
+           geoms only (spec_fn regroups terrain -> geom group 1);
+           vision term = clip(frame_z - hit_z, +-3) + validity mask,
+           miss fill = frame_z - 30 (identical to the g1_sim adapter);
+  * network = pmt_vision_models wrappers around VisionTransformerActorCritic
+           (exact POLICY_CFG, strict-load gate on the warm start);
+  * warm start = ppoft_vision_bigmap_walkdance.pt with the four zero head
+           tensors reinitialized to standard Linear init; alpha stays 0.
+
+Runbook (laptop, from ~/PMT):
+
+  # M2/M3 smoke on flat ground first (wiring + gate-movement check, ~2 min):
+  G1_PMT_WARM_START=~/PMT/checkpoints/pretrained/ppoft_vision_bigmap_walkdance.pt \
+  G1_PMT_VISION_TERRAIN=0 \
+  WANDB_MODE=offline ~/mjlab-venv/bin/python \
+    ~/AUTONOMOUS-HUMANOID/tools/whole_body_control/mjlab_train_vision.py \
+    Mjlab-Tracking-Flat-Unitree-G1 \
+    --env.commands.motion.motion-file ~/g1_pmt/walk1_mjlab.npz \
+    --env.scene.num-envs 512 --agent.logger tensorboard \
+    --agent.experiment-name d4b_vision --agent.run-name smoke \
+    --agent.max-iterations 100 --agent.algorithm.entropy-coef 0.001
+
+  # M4 terrain fine-tune (drop G1_PMT_VISION_TERRAIN=0; resume rounds via
+  # --agent.resume True --agent.load-run <run> --agent.load-checkpoint ...):
+
+Environment variables:
+  G1_PMT_WARM_START   path to the PMT .pt to warm-start (fresh runs only;
+                      skipped when agent.resume=True)
+  G1_PMT_VISION_TERRAIN  1 (default) = low generator terrain
+                      (flat 50% + 8 cm random grid 50%, 16x8 m patches,
+                      20 m flat border); 0 = stock plane
+  G1_PMT_ROOT         PMT checkout (default ~/PMT)
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+
+import torch
+import tyro
+
+import mjlab
+import mjlab.tasks  # noqa: F401  - populates the task registry
+import mjlab.scripts.train as train_mod
+from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
+from mjlab.managers.reward_manager import RewardTermCfg
+from mjlab.scripts.train import TrainConfig, launch_training
+from mjlab.sensor.builtin_sensor import ObjRef
+from mjlab.sensor.raycast_sensor import GridPatternCfg
+from mjlab.sensor.terrain_height_sensor import TerrainHeightSensorCfg
+from mjlab.tasks.registry import list_tasks
+from mjlab.tasks.tracking import mdp
+from mjlab.tasks.tracking.rl import MotionTrackingOnPolicyRunner
+from mjlab.terrains import TerrainEntityCfg
+from mjlab.terrains.config import box_random_grid, flat
+from mjlab.terrains.terrain_generator import TerrainGeneratorCfg
+
+from pmt_vision_models import PmtVisionActor, PmtVisionCritic, warm_start_pmt
+
+SCAN_NAME = "terrain_scan"
+
+
+# ---------------------------------------------------------------------------
+# Custom observation terms (D4 contract; math mirrors g1_sim/pmt_policy.py)
+# ---------------------------------------------------------------------------
+
+
+def _motion(env, command_name: str):
+    return env.command_manager.get_term(command_name)
+
+
+def pmt_sonic_robot_motion(env, command_name: str = "motion") -> torch.Tensor:
+    """SONIC future window -> (B, 580): ref joint_pos/vel at t+0,+5,..,+45,
+    clamped to the clip (pmt_policy._teacher_windows, sidx stride 5)."""
+    cmd = _motion(env, command_name)
+    motion = cmd.motion
+    ts = cmd.time_steps
+    steps = motion.time_step_total
+    sidx = ts[:, None] + torch.arange(10, device=ts.device, dtype=ts.dtype)[None, :] * 5
+    sidx = sidx.clamp(0, steps - 1)  # (B, 10)
+    jp = motion.joint_pos[sidx]  # (B, 10, 29)
+    jv = motion.joint_vel[sidx]
+    return torch.cat([jp, jv], dim=-1).reshape(ts.shape[0], 580)
+
+
+def _mat_from_quat(q: torch.Tensor) -> torch.Tensor:
+    """Rotation matrix from wxyz quaternions; (...,4) -> (...,3,3).
+    Verbatim expansion of pmt_policy.mat_from_quat."""
+    q = q / q.norm(dim=-1, keepdim=True).clamp_min(1e-12)
+    w, x, y, z = q.unbind(-1)
+    m = torch.empty(q.shape[:-1] + (3, 3), dtype=q.dtype, device=q.device)
+    m[..., 0, 0] = 1 - 2 * (y * y + z * z)
+    m[..., 0, 1] = 2 * (x * y - w * z)
+    m[..., 0, 2] = 2 * (x * z + w * y)
+    m[..., 1, 0] = 2 * (x * y + w * z)
+    m[..., 1, 1] = 1 - 2 * (x * x + z * z)
+    m[..., 1, 2] = 2 * (y * z - w * x)
+    m[..., 2, 0] = 2 * (x * z - w * y)
+    m[..., 2, 1] = 2 * (y * z + w * x)
+    m[..., 2, 2] = 1 - 2 * (x * x + y * y)
+    return m
+
+
+def _clip_window(cmd, half_window: int, stride: int):
+    """Centered clip window indices (B, L), clamped; plus anchor-frame
+    quantities for the current anchor body. L = 2*half_window+1."""
+    motion = cmd.motion
+    ts = cmd.time_steps
+    steps = motion.time_step_total
+    k = torch.arange(
+        -half_window, half_window + 1, device=ts.device, dtype=ts.dtype
+    ) * stride
+    idx = (ts[:, None] + k[None, :]).clamp(0, steps - 1)  # (B, L)
+    a = cmd.motion_anchor_body_index
+    return (
+        idx,
+        motion.body_quat_w[:, a],   # (T, 4)
+        motion.body_lin_vel_w[:, a],  # (T, 3)
+        motion.body_ang_vel_w[:, a],
+        motion.body_pos_w[:, a],    # (T, 3)
+        motion.joint_pos,           # (T, 29)
+    )
+
+
+def pmt_command_window(
+    env, command_name: str = "motion", half_window: int = 10, stride: int = 1
+) -> torch.Tensor:
+    """Reference command window -> (B, 21, 38) = [v_ref3, w_ref3, g_ref3,
+    q_ref29], each frame expressed in THAT frame's anchor frame
+    (pmt_policy._teacher_windows cmd branch, verbatim)."""
+    cmd = _motion(env, command_name)
+    idx, aq, vw, ww, _pw, jp_all = _clip_window(cmd, half_window, stride)
+    rmat = _mat_from_quat(aq[idx])  # (B, L, 3, 3)
+    v_w = vw[idx]
+    w_w = ww[idx]
+    # Row-vector form: out[b,i,k] = sum_j v[b,i,j] * R[b,i,k,j]  (v @ R).
+    v_b = torch.einsum("bij,bikj->bik", v_w, rmat)
+    w_b = torch.einsum("bij,bikj->bik", w_w, rmat)
+    g_w = torch.zeros_like(v_w)
+    g_w[..., 2] = -1.0
+    g_b = torch.einsum("bij,bikj->bik", g_w, rmat)
+    out = torch.cat([v_b, w_b, g_b, jp_all[idx]], dim=-1)
+    expected = 2 * half_window + 1
+    assert out.shape[1] == expected and out.shape[2] == 38, out.shape
+    return out
+
+
+def pmt_anchor_delta_window(
+    env, command_name: str = "motion", half_window: int = 10, stride: int = 1
+) -> torch.Tensor:
+    """Anchor delta window -> (B, 21, 3): R_center^T (p_k - p_center),
+    center = current frame (pmt_policy._teacher_windows delta branch)."""
+    cmd = _motion(env, command_name)
+    idx, aq, _vw, _ww, pw, _jp = _clip_window(cmd, half_window, stride)
+    pos = pw[idx]  # (B, L, 3)
+    rmat = _mat_from_quat(aq[idx])  # (B, L, 3, 3)
+    c = half_window
+    delta = torch.matmul(pos - pos[:, c : c + 1, :], rmat[:, c])
+    assert delta.shape[1] == 2 * half_window + 1 and delta.shape[2] == 3, delta.shape
+    return delta
+
+
+def pmt_proprio(env) -> torch.Tensor:
+    """Current proprio -> (B, 93) = [projected_gravity3, base_ang_vel3,
+    joint_pos_rel29, joint_vel_rel29, last_action29] (export contract)."""
+    return torch.cat(
+        [
+            mdp.projected_gravity(env),
+            mdp.base_ang_vel(env),
+            mdp.joint_pos_rel(env),
+            mdp.joint_vel_rel(env),
+            mdp.last_action(env),
+        ],
+        dim=-1,
+    )
+
+
+def pmt_vision(env, sensor_name: str = SCAN_NAME) -> torch.Tensor:
+    """Height-map vision -> (B, 374) = [rel_heights187, validity_mask187].
+
+    rel = clip(frame_z - hit_z, -3, 3) on hit, fill frame_z - max_distance
+    (= torso_z - 30) on miss, mask = hit within max_distance. Grid order is
+    the sensor's y-major flatten (k = j*17 + i) - the D4 feed contract.
+    """
+    sensor = env.scene[sensor_name]
+    data = sensor.data
+    h = data.heights.squeeze(1)  # (B, 1, 187) -> (B, 187), reduction="none"
+    dist = data.distances  # (B, 187), -1 on miss
+    frame_z = data.frame_pos_w[:, 0, 2]  # (B,)
+    mask = (dist >= 0).to(h.dtype)
+    fill = (frame_z - sensor.cfg.max_distance).unsqueeze(-1)
+    rel = torch.where(mask > 0, h, fill).clamp(-3.0, 3.0)
+    out = torch.cat([rel, mask], dim=-1)
+    assert out.shape[1] == 374, out.shape
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Observation groups (PMT six-input contract + privileged critic 866)
+# ---------------------------------------------------------------------------
+
+
+def _term(func, params: dict | None = None, history_length: int = 0):
+    return ObservationTermCfg(
+        func=func, params=params or {}, history_length=history_length
+    )
+
+
+def make_pmt_observations() -> dict:
+    # Policy 2060 = cmd580 + sonic580 + ang30 + jp290 + jv290 + act290;
+    # per-term history, term-major concat = build_vision_feed part order.
+    policy_terms = {
+        "command": _term(
+            mdp.generated_commands, {"command_name": "motion"}, history_length=10
+        ),
+        "robot_motion": _term(pmt_sonic_robot_motion, {"command_name": "motion"}),
+        "base_ang_vel": _term(mdp.base_ang_vel, history_length=10),
+        "joint_pos": _term(mdp.joint_pos_rel, history_length=10),
+        "joint_vel": _term(mdp.joint_vel_rel, history_length=10),
+        "actions": _term(mdp.last_action, history_length=10),
+    }
+    # Critic 866 = PMT CriticCfg order (stepping_stone.py): the stock
+    # tracking critic (286) + SONIC window (580).
+    critic_terms = {
+        "command": _term(mdp.generated_commands, {"command_name": "motion"}),
+        "robot_motion": _term(pmt_sonic_robot_motion, {"command_name": "motion"}),
+        "motion_anchor_pos_b": _term(
+            mdp.motion_anchor_pos_b, {"command_name": "motion"}
+        ),
+        "motion_anchor_ori_b": _term(
+            mdp.motion_anchor_ori_b, {"command_name": "motion"}
+        ),
+        "body_pos": _term(mdp.robot_body_pos_b, {"command_name": "motion"}),
+        "body_ori": _term(mdp.robot_body_ori_b, {"command_name": "motion"}),
+        "base_lin_vel": _term(mdp.base_lin_vel),
+        "base_ang_vel": _term(mdp.base_ang_vel),
+        "joint_pos": _term(mdp.joint_pos_rel),
+        "joint_vel": _term(mdp.joint_vel_rel),
+        "actions": _term(mdp.last_action),
+    }
+    return {
+        "policy": ObservationGroupCfg(
+            terms=policy_terms, concatenate_terms=True, enable_corruption=False
+        ),
+        "proprio": ObservationGroupCfg(
+            terms={"proprio": _term(pmt_proprio)},
+            concatenate_terms=True,
+            enable_corruption=False,
+        ),
+        # Group-level history -> (B, 10, 93) oldest-first; even if flattened,
+        # _get_concat_seq reshapes (B, 930) -> (B, 10, 93) time-major, which
+        # is exactly the contract order.
+        "proprio_history": ObservationGroupCfg(
+            terms={"proprio": _term(pmt_proprio)},
+            concatenate_terms=True,
+            enable_corruption=False,
+            history_length=10,
+            flatten_history_dim=False,
+        ),
+        "command_window": ObservationGroupCfg(
+            terms={"command_window": _term(pmt_command_window)},
+            concatenate_terms=True,
+            enable_corruption=False,
+        ),
+        "motion_anchor_delta_window": ObservationGroupCfg(
+            terms={"motion_anchor_delta_window": _term(pmt_anchor_delta_window)},
+            concatenate_terms=True,
+            enable_corruption=False,
+        ),
+        "vision": ObservationGroupCfg(
+            terms={"vision": _term(pmt_vision)},
+            concatenate_terms=True,
+            enable_corruption=False,
+        ),
+        "critic": ObservationGroupCfg(
+            terms=critic_terms, concatenate_terms=True, enable_corruption=False
+        ),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Scene: terrain-only geom groups + scan sensor + optional generator terrain
+# ---------------------------------------------------------------------------
+
+
+def regroup_terrain_geoms(spec) -> None:
+    """Put every geom under body 'terrain' (plane or generator) into geom
+    group 1; robot geoms keep their groups. The scan sensor includes only
+    group 1, which reproduces the adapter's robot=0 / terrain=1 split."""
+
+    def walk(body, under_terrain: bool) -> None:
+        under = under_terrain or body.name == "terrain"
+        if under:
+            for geom in body.geoms:
+                geom.group = 1
+        for child in body.bodies:
+            walk(child, under)
+
+    walk(spec.worldbody, False)
+
+
+def make_scan_sensor() -> TerrainHeightSensorCfg:
+    return TerrainHeightSensorCfg(
+        name=SCAN_NAME,
+        frame=ObjRef(type="body", name="torso_link"),
+        pattern=GridPatternCfg(size=(1.6, 1.0), resolution=0.1),
+        ray_alignment="yaw",
+        max_distance=30.0,
+        exclude_parent_body=True,
+        include_geom_groups=(1,),
+        reduction="none",
+    )
+
+
+def make_low_terrain() -> TerrainEntityCfg:
+    """Low generator terrain: flat 50% + 8 cm random grid 50%."""
+    return TerrainEntityCfg(
+        terrain_type="generator",
+        terrain_generator=TerrainGeneratorCfg(
+            size=(16.0, 8.0),
+            border_width=20.0,
+            num_rows=3,
+            num_cols=2,
+            curriculum=False,
+            add_lights=True,
+            sub_terrains={
+                "flat": flat(proportion=0.5),
+                "grid": box_random_grid(
+                    proportion=0.5, grid_height_range=(0.0, 0.08)
+                ),
+            },
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# D2 reward + eval-matched sampling (proven; unchanged semantics)
+# ---------------------------------------------------------------------------
+
+
+def motion_joint_position_error_exp(
+    env, command_name: str, std: float
+) -> torch.Tensor:
+    command = env.command_manager.get_term(command_name)
+    error = torch.sum(
+        torch.square(command.joint_pos - command.robot_joint_pos), dim=-1
+    )
+    return torch.exp(-error / std**2)
+
+
+# ---------------------------------------------------------------------------
+# Runner: warm start on fresh runs (mjlab's stock load handles our saves)
+# ---------------------------------------------------------------------------
+
+
+class PmtVisionRunner(MotionTrackingOnPolicyRunner):
+    def __init__(self, env, train_cfg, log_dir=None, device="cpu", registry_name=None):
+        super().__init__(env, train_cfg, log_dir, device, registry_name=registry_name)
+        warm = os.environ.get("G1_PMT_WARM_START", "").strip()
+        if warm and not train_cfg.get("resume", False):
+            warm_start_pmt(self.alg.get_policy(), warm)
+        elif warm:
+            print("[pmt-warm-start] resume=True - skipping warm start")
+
+
+def main() -> None:
+    all_tasks = list_tasks()
+    chosen_task, remaining_args = tyro.cli(
+        tyro.extras.literal_type_from_choices(all_tasks),
+        add_help=False,
+        return_unknown_args=True,
+        config=mjlab.TYRO_FLAGS,
+    )
+
+    args = tyro.cli(
+        TrainConfig,
+        args=remaining_args,
+        default=TrainConfig.from_task(chosen_task),
+        prog=sys.argv[0] + f" {chosen_task}",
+        config=mjlab.TYRO_FLAGS,
+    )
+    del remaining_args
+
+    # 1) PMT observation groups (replaces stock actor/critic groups).
+    args.env.observations = make_pmt_observations()
+
+    # 2) Terrain-only geom groups (spec callback) + torso height scan.
+    args.env.scene.spec_fn = regroup_terrain_geoms
+    args.env.scene.sensors = tuple(args.env.scene.sensors) + (make_scan_sensor(),)
+
+    # 3) Terrain: low generator (default) or stock plane.
+    if os.environ.get("G1_PMT_VISION_TERRAIN", "1") != "0":
+        args.env.scene.terrain = make_low_terrain()
+        print("[d4b] terrain: generator (flat 50% + grid<=8cm 50%)")
+    else:
+        print("[d4b] terrain: plane (G1_PMT_VISION_TERRAIN=0)")
+
+    # 4) D2 joint reward (mjlab ships no joint-angle term).
+    args.env.rewards["motion_joint_pos"] = RewardTermCfg(
+        func=motion_joint_position_error_exp,
+        weight=1.5,
+        params={"command_name": "motion", "std": 0.5},
+    )
+
+    # 5) Eval-matched sampling (D2-proven).
+    args.env.commands["motion"].sampling_mode = "start"
+    args.env.episode_length_s = 30.0
+
+    # 6) obs sets for rsl_rl + PMT model classes (dotted paths resolve via
+    #    rsl_rl resolve_callable; __main__'s dir is sys.path[0] so the
+    #    sibling module pmt_vision_models is importable).
+    args.agent.obs_groups = {
+        "actor": (
+            "policy",
+            "proprio",
+            "proprio_history",
+            "command_window",
+            "motion_anchor_delta_window",
+            "vision",
+        ),
+        "critic": ("critic",),
+    }
+    args.agent.actor.class_name = "pmt_vision_models:PmtVisionActor"
+    args.agent.critic.class_name = "pmt_vision_models:PmtVisionCritic"
+
+    # 7) Runner: warm start hook (fresh runs only).
+    train_mod.load_runner_cls = lambda task_id: PmtVisionRunner
+
+    print(
+        "[d4b] obs groups: policy 2060 / proprio 93 / proprio_history 10x93 / "
+        "command_window 21x38 / delta 21x3 / vision 374 / critic 866; "
+        "model = VisionTransformerActorCritic (gates alpha=0, dead heads revived)"
+    )
+    launch_training(task_id=chosen_task, args=args)
+
+
+if __name__ == "__main__":
+    main()

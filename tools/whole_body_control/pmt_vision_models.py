@@ -1,0 +1,337 @@
+"""rsl_rl 5.x model wrappers around PMT's VisionTransformerActorCritic (D4b).
+
+mjlab/rsl-rl-lib 5.4.2 constructs models as::
+
+    actor_class(obs, obs_groups, "actor", num_actions, **actor_cfg)
+    critic_class(obs, obs_groups, "critic", 1, **critic_cfg)
+
+while PMT's class is ``(obs, obs_groups, num_actions, **POLICY_CFG)`` and only
+implements part of the rsl_rl PPO surface. These wrappers bridge both gaps:
+
+* ctor signature + kwargs filtering (mjlab's hidden_dims/distribution_cfg are
+  ignored; the network is built from the exact POLICY_CFG that strict-loaded
+  ``ppoft_vision_bigmap_walkdance.pt`` in export_pmt_vision_onnx.py);
+* distribution surface: ``output_distribution_params`` / ``get_output_log_prob``
+  / ``output_entropy`` / ``get_kl_divergence`` with rsl_rl's Gaussian
+  reductions (log_prob/entropy/KL all ``sum(-1)``, rsl_rl modules/distribution);
+* one SHARED inner module: mjlab constructs actor then critic separately, so
+  the critic wrapper reuses the actor's instance (value loss backprops through
+  the shared history/map encoder exactly like PMT's single-module training);
+* parameter/state splits: ``chain(actor.parameters(), critic.parameters())``
+  must cover every inner parameter exactly once (critic.* + critic_obs_normalizer
+  go to the critic; everything else to the actor), while ``state_dict`` round
+  trips stay in PMT's flat key format so mjlab's stock checkpoint load works.
+
+Warm start (``warm_start_pmt``): loads the flat PMT state dict, then reinitializes
+the four all-zero head tensors (``residual_policy.4.*``, ``intent_modulator.4.*``)
+with standard Linear init - the paper's own recipe ("gates alpha=0 while the
+residual MLPs retain standard initialization"). alpha stays 0 so the start is
+still identity, but the ReZero gradient deadlock is broken.
+
+Run ``mjlab_train_vision.py`` for training; this module must stay importable
+standalone because rsl_rl resolves it via the dotted path
+``pmt_vision_models:PmtVisionActor``.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import sys
+
+import torch
+from torch import nn
+
+# PMT checkout (VisionTransformerActorCritic lives there).
+_PMT_ROOT = os.environ.get("G1_PMT_ROOT", os.path.expanduser("~/PMT"))
+if os.path.isdir(os.path.join(_PMT_ROOT, "motion_tracking_rl")):
+    if _PMT_ROOT not in sys.path:
+        sys.path.insert(0, _PMT_ROOT)
+
+from motion_tracking_rl.networks.vision_transformer_actor_critic import (  # noqa: E402
+    VisionTransformerActorCritic,
+)
+
+# Group -> obs-key mapping consumed by the class (export_pmt_vision_onnx.py,
+# verbatim minus vel_gt/anchor_gt: those exist only to supervise PMT's
+# estimator heads under losses rsl_rl PPO does not run, and the forward pass
+# never reads them; dropping them keeps update_normalization() from requiring
+# obs keys the mjlab env does not produce).
+PMT_OBS_GROUPS: dict[str, list[str]] = {
+    "policy": ["policy", "proprio"],
+    "policy_history": ["proprio_history"],
+    "command_window": ["command_window", "motion_anchor_delta_window"],
+    "critic": ["critic"],
+    "vision": ["vision"],
+}
+
+# Verified values of G1SteppingStoneVisionTeacherFinetuneRunnerCfg.policy
+# (pmt_tasks/agent_cfgs/finetune.py; strict-load proven by the D4 export).
+POLICY_CFG: dict = dict(
+    actor_obs_normalization=True,
+    critic_obs_normalization=True,
+    history_obs_normalization=True,
+    command_obs_normalization=True,
+    actor_hidden_dims=[512, 256, 128],
+    critic_hidden_dims=[512, 256, 128],
+    activation="elu",
+    n_embd=128,
+    n_heads=4,
+    history_len=10,
+    cmd_len=21,
+    mlp_ratio=4,
+    state_dependent_std=False,
+    noise_std_type="scalar",
+    log_std_bounds=(-5.0, 2.0),
+    min_std=1e-6,
+    validate_args=True,
+    use_vel_estimator=True,
+    vel_estimator_detach=False,
+    vel_estimator_hidden_dims=(256, 128),
+    vel_estimator_output_dim=3,
+    vel_gt_normalization=True,
+    use_anchor_estimator=True,
+    anchor_estimator_detach=True,
+    anchor_estimator_hidden_dims=(256, 128),
+    anchor_estimator_output_dim=3,
+    anchor_gt_normalization=True,
+    anchor_estimator_latent_inputs=("h_last", "u_t"),
+    use_foot_traj_head=True,
+    foot_traj_output_dim=30,
+    foot_traj_target_obs_key=None,
+    foot_traj_hidden_dims=(256, 128),
+    foot_traj_use_vision=True,
+    map_height=17,
+    map_width=11,
+    map_resolution=0.1,
+    dim_map_embed=64,
+    num_attn_heads=4,
+    z_clip=3.0,
+    normalize_height=True,
+    critic_use_vision=True,
+    use_action_residual=True,
+    use_identity_gates=True,
+    init_noise_std=1.0,
+    training_stage="finetune_all",
+    base_policy_ckpt=None,
+    allow_partial_base_policy_transfer=True,
+)
+
+_CRITIC_KEY_PREFIXES = ("critic.", "critic_obs_normalizer.")
+
+
+def _is_critic_key(key: str) -> bool:
+    return key.startswith(_CRITIC_KEY_PREFIXES)
+
+
+def _build_inner(obs, num_actions: int) -> VisionTransformerActorCritic:
+    return VisionTransformerActorCritic(
+        obs=obs, obs_groups=PMT_OBS_GROUPS, num_actions=num_actions, **POLICY_CFG
+    )
+
+
+class PmtVisionActor(nn.Module):
+    """Actor-side wrapper: full inner module, critic params filtered out."""
+
+    is_recurrent = False
+
+    def __init__(
+        self,
+        obs,
+        obs_groups: dict[str, list[str]],
+        obs_set: str,
+        num_actions: int,
+        **kwargs,
+    ) -> None:
+        super().__init__()
+        del obs_groups, obs_set, kwargs  # PMT groups/cfg are authoritative.
+        self.inner = _build_inner(obs, num_actions)
+        self._params: tuple[torch.Tensor, torch.Tensor] | None = None
+        # Registered for PmtVisionCritic (construct_algorithm builds actor first).
+        global _ACTIVE_ACTOR_INNER
+        _ACTIVE_ACTOR_INNER = self.inner
+
+    # --- rsl_rl PPO surface --------------------------------------------
+    def forward(
+        self,
+        obs,
+        masks: torch.Tensor | None = None,
+        hidden_state=None,
+        stochastic_output: bool = False,
+    ) -> torch.Tensor:
+        del masks, hidden_state  # non-recurrent
+        self.inner.infer_student_outputs(obs)  # updates inner.distribution
+        dist = self.inner.distribution
+        self._params = (dist.mean, dist.std)
+        if stochastic_output:
+            return dist.sample()
+        return dist.mean
+
+    @property
+    def output_distribution_params(self) -> tuple[torch.Tensor, torch.Tensor]:
+        assert self._params is not None, "forward() must run before reading params"
+        return self._params
+
+    def get_output_log_prob(self, actions: torch.Tensor) -> torch.Tensor:
+        mean, std = self.output_distribution_params
+        return torch.distributions.Normal(mean, std).log_prob(actions).sum(dim=-1)
+
+    @property
+    def output_entropy(self) -> torch.Tensor:
+        mean, std = self.output_distribution_params
+        return torch.distributions.Normal(mean, std).entropy().sum(dim=-1)
+
+    def get_kl_divergence(
+        self,
+        old_params: tuple[torch.Tensor, ...],
+        new_params: tuple[torch.Tensor, ...],
+    ) -> torch.Tensor:
+        old_mean, old_std = old_params[0], old_params[1]
+        new_mean, new_std = new_params[0], new_params[1]
+        return torch.distributions.kl_divergence(
+            torch.distributions.Normal(old_mean, old_std),
+            torch.distributions.Normal(new_mean, new_std),
+        ).sum(dim=-1)
+
+    def get_hidden_state(self):
+        return None
+
+    def reset(self, dones: torch.Tensor | None = None, hidden_state=None) -> None:
+        del hidden_state
+        if hasattr(self.inner, "reset"):
+            self.inner.reset(dones)
+
+    def update_normalization(self, obs) -> None:
+        # Actor owns the shared running stats; the critic wrapper no-ops so
+        # PPO's double call (actor+critic) does not count each batch twice.
+        self.inner.update_normalization(obs)
+
+    # --- parameter / state_dict splits ----------------------------------
+    def parameters(self, recurse: bool = True):
+        return (
+            p
+            for n, p in self.inner.named_parameters(recurse=recurse)
+            if not _is_critic_key(n)
+        )
+
+    def state_dict(self, *args, **kwargs):
+        return self.inner.state_dict(*args, **kwargs)
+
+    def load_state_dict(self, state_dict, strict: bool = True):
+        # VisionTransformerActorCritic.load_state_dict returns bool (strips
+        # 'student.' prefixes) - never unpack (missing, unexpected).
+        return self.inner.load_state_dict(state_dict, strict=strict)
+
+
+class PmtVisionCritic(nn.Module):
+    """Critic-side wrapper: shares the actor's inner module, exposes only
+    critic parameters/state so PPO's optimizer split stays disjoint."""
+
+    is_recurrent = False
+
+    def __init__(
+        self,
+        obs,
+        obs_groups: dict[str, list[str]],
+        obs_set: str,
+        num_actions: int,
+        **kwargs,
+    ) -> None:
+        super().__init__()
+        del obs_groups, obs_set, num_actions, kwargs
+        # construct_algorithm builds the actor first; reuse its module.
+        if _ACTIVE_ACTOR_INNER is None:
+            raise RuntimeError(
+                "PmtVisionCritic constructed before PmtVisionActor - shared "
+                "inner module not available"
+            )
+        self.inner = _ACTIVE_ACTOR_INNER
+
+    def forward(
+        self,
+        obs,
+        masks: torch.Tensor | None = None,
+        hidden_state=None,
+        stochastic_output: bool = False,
+    ) -> torch.Tensor:
+        del masks, hidden_state, stochastic_output
+        return self.inner.evaluate(obs)
+
+    def get_hidden_state(self):
+        return None
+
+    def reset(self, dones: torch.Tensor | None = None, hidden_state=None) -> None:
+        del dones, hidden_state
+
+    def update_normalization(self, obs) -> None:
+        del obs  # no-op: the actor wrapper updates the shared normalizers.
+
+    def parameters(self, recurse: bool = True):
+        return (
+            p
+            for n, p in self.inner.named_parameters(recurse=recurse)
+            if _is_critic_key(n)
+        )
+
+    def state_dict(self, *args, **kwargs):
+        full = self.inner.state_dict(*args, **kwargs)
+        return {k: v for k, v in full.items() if _is_critic_key(k)}
+
+    def load_state_dict(self, state_dict, strict: bool = True):
+        del strict  # subset load into the shared module; actor loads the rest.
+        subset = {k: v for k, v in state_dict.items() if _is_critic_key(k)}
+        if not subset:
+            raise RuntimeError("critic checkpoint contains no critic.* tensors")
+        return self.inner.load_state_dict(subset, strict=False)
+
+
+# Set by PmtVisionActor.__init__ for PmtVisionCritic to pick up
+# (rsl_rl constructs the actor first).
+_ACTIVE_ACTOR_INNER: VisionTransformerActorCritic | None = None
+
+# The four tensors whose all-zero init caused the ReZero deadlock (D4
+# evidence: demo ONNX vision daction = 0.0). Standard Linear init =
+# kaiming_uniform_(a=sqrt(5)) + zeros bias, i.e. nn.Linear.reset_parameters.
+_DEAD_HEAD_KEYS = (
+    "residual_policy.4.weight",
+    "residual_policy.4.bias",
+    "intent_modulator.4.weight",
+    "intent_modulator.4.bias",
+)
+
+
+def warm_start_pmt(actor: PmtVisionActor, path: str) -> None:
+    """Load a flat PMT checkpoint into the shared module and revive zero heads.
+
+    alpha (gate logits) stay 0 - identity start preserved per the paper; only
+    the dead branch weights are reinitialized so alpha's gradient becomes
+    nonzero. Tensors that are already nonzero (a previously trained run) are
+    left untouched, so this is also safe as a no-op check.
+    """
+    ck = torch.load(path, map_location="cpu", weights_only=False)
+    if isinstance(ck, dict) and "model_state_dict" in ck:
+        sd = ck["model_state_dict"]
+    elif isinstance(ck, dict) and "state_dict" in ck:
+        sd = ck["state_dict"]
+    else:
+        sd = ck
+    actor.load_state_dict(sd, strict=True)  # bool return - do not unpack
+
+    named = dict(actor.inner.named_parameters())
+    revived: list[str] = []
+    for key in _DEAD_HEAD_KEYS:
+        p = named.get(key)
+        if p is None:
+            continue
+        if torch.count_nonzero(p.detach()) == 0:
+            if key.endswith(".weight"):
+                nn.init.kaiming_uniform_(p, a=math.sqrt(5))
+            else:
+                nn.init.zeros_(p)
+            revived.append(key)
+    print(
+        f"[pmt-warm-start] loaded {path} (strict); revived "
+        f"{len(revived)}/{len(_DEAD_HEAD_KEYS)} zero head tensors: "
+        f"{', '.join(revived) if revived else 'none (already trained)'}; "
+        "gates alpha remain 0 (identity start)"
+    )
