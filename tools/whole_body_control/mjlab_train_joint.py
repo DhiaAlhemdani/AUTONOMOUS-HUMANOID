@@ -92,6 +92,22 @@ def main() -> None:
         "(weight=1.5, std=0.5) - mjlab ships no joint-angle term."
     )
 
+    # Train under the eval protocol. Eval envs start at clip frame 0
+    # (time_steps=zeros, play mode never resets) and run all 1500 steps;
+    # training used adaptive random starts with 10 s (500-step)
+    # episodes, so frames 0-150 were only reached by ~1/1500 of resets.
+    # [seg] showed joint L2 0.765 in steps 0-150 vs 0.26 elsewhere - that
+    # cold-start block alone holds the mean at 0.311 (> 0.3 gate).
+    # sampling_mode="start" + episode_length 30 s = every episode is a
+    # full-clip replay from the start (init_at_random_ep_len desyncs
+    # envs, keeping frame coverage uniform overall).
+    args.env.commands["motion"].sampling_mode = "start"
+    args.env.episode_length_s = 30.0
+    print(
+        "[INFO] Eval-matched sampling: motion sampling_mode=start, "
+        "episode_length_s=30.0 (full-clip replays from frame 0)."
+    )
+
     launch_training(task_id=chosen_task, args=args)
 
 
