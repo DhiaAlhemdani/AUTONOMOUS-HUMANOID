@@ -233,15 +233,14 @@ def main() -> int:
         sd = ck["state_dict"]
     else:
         sd = ck
-    # strict=False + explicit missing/unexpected check: a wrong flag or dim
-    # anywhere fails here before any file is written.
-    missing, unexpected = policy.load_state_dict(sd, strict=False)
-    if missing or unexpected:
-        print(
-            f"error: state_dict mismatch: missing={sorted(missing)[:8]} "
-            f"unexpected={sorted(unexpected)[:8]}",
-            file=sys.stderr,
-        )
+    # VisionTransformerActorCritic OVERRIDES load_state_dict (returns bool,
+    # strips 'student.' prefixes for distill ckpts) - do not unpack keys.
+    # strict=True makes the inner nn.Module load raise on any missing or
+    # unexpected tensor: that is the flag/dim gate before any file is written.
+    try:
+        policy.load_state_dict(sd, strict=True)
+    except RuntimeError as err:
+        print(f"error: state_dict mismatch: {err}", file=sys.stderr)
         return 1
     n_params = sum(p.numel() for p in policy.parameters())
     print(f"[vision] loaded {os.path.basename(args.checkpoint)} "
