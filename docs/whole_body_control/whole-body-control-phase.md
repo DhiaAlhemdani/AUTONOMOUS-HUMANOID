@@ -1397,3 +1397,36 @@ term (mjlab ships none), weight balance vs anchor (1.5 = 3:1), entropy
 M4 (fine-tune) and M5 (acceptance) CLOSED. D2 tracks walk1 in mjlab.
 Next per plan: D3 (measurement tool + first recorded measurement), then
 D4 perceptive input build; D5 stays parked.
+
+### D3 — measurement tool (2026-12-21, sandbox)
+
+`tools/whole_body_diagnostics/` extends the `glim_diagnostics` /
+`evaluate_*` JSON lineage to whole-body control:
+
+- **`mjlab_tracking_report.py`** — runner that mirrors
+  `mjlab_eval_local.py`'s construction EXACTLY (play cfg, corruption
+  off, reference read after `env.step` = PMT off-by-one convention), so
+  numbers stay comparable with the D2 acceptance row, then emits one
+  JSON report (stdout + `--out`).
+- **`metrics.py`** — pure-numpy kernels: joint err (mean/max-step/
+  final), anchor XY+Z position, wrapped yaw heading, anchor lin-vel,
+  body skeleton shape (mjlab relative-frame convention), foot slide
+  (robot foot speed during reference stance), contact timing (mismatch
+  rate + best lag ±10 steps). **Stance = kinematic proxy (foot |v_xy| <
+  0.25 m/s), not contact forces** — stated in every report.
+- **`tests/test_body_diagnostics.py`** — 8 tests (yaw wrap, stats,
+  slide, lag recovery, honesty-parameter enforcement); suite subset
+  14/14 green (full-suite collection needs scipy/open3d — pre-existing
+  sandbox gap, CI covers).
+
+Honesty rules enforced in code: `build_report` refuses to emit without
+the full parameter set (engine/task/ckpt/clip/rate/dt/decimation/
+envs/steps/duration/sampling/gains/caveats) and at least one caveat;
+caveats carry vs-reference-not-GT, cross-engine non-comparability, no
+paper-number comparison, single-run re-measure, stance-proxy disclosure.
+Gains read from the MJCF at runtime (`gainprm[0]`/`dampingprm[0]` per
+joint).
+
+**First measurement:** pending — run on the laptop against the accepted
+checkpoint (jointrw9 / model_58989, walk1, 1500 steps, 16 envs) and
+paste the JSON; it gets recorded verbatim here with all parameters.
