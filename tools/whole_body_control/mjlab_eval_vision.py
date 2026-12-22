@@ -122,11 +122,25 @@ def main() -> int:
     be: list[float] = []
     total_dones = 0
     timeouts = 0
+    term_counts: dict[str, int] = {}
+    act_absmax = 0.0
+    act_absmean = 0.0
+    first_death = np.full(args.num_envs, -1, dtype=np.int64)
+    tm = env.unwrapped.termination_manager
     with torch.no_grad():
-        for _ in range(args.steps):
+        for step_i in range(args.steps):
             actions = policy(obs)
+            act_absmax = max(act_absmax, float(actions.abs().max()))
+            act_absmean += float(actions.abs().mean())
             obs, _, dones, extras = env.step(actions)
             total_dones += int(dones.sum())
+            for name in tm.active_terms:
+                term_counts[name] = term_counts.get(name, 0) + int(
+                    tm.get_term(name).sum()
+                )
+            d = dones.detach().cpu().numpy().astype(bool)
+            newly = (first_death < 0) & d
+            first_death[newly] = step_i
             t = extras.get("time_outs")
             if t is not None:
                 timeouts += int(t.sum())
@@ -186,6 +200,20 @@ def main() -> int:
         f"dones={total_dones} timeouts={timeouts} "
         f"terminations={total_dones - timeouts}"
     )
+    print(f"[diag] terminations by type: {term_counts}")
+    print(
+        f"[diag] actions: absmax={act_absmax:.3f} "
+        f"mean|a|={act_absmean / max(1, args.steps):.3f}"
+    )
+    fd = first_death[first_death >= 0]
+    if fd.size:
+        print(
+            f"[diag] first-death step per env: median={int(np.median(fd))} "
+            f"min={int(fd.min())} max={int(fd.max())} "
+            f"(of {args.steps}; -1 = never died)"
+        )
+    else:
+        print("[diag] no deaths")
     verdict = (
         "TRACKS \u2705" if je_a.mean() < 0.3 and be_a.mean() < 0.3
         else "DOES NOT TRACK \u274c"
