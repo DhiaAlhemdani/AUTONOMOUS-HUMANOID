@@ -1685,3 +1685,53 @@ motions = this folder (user accepts gate, then `hf download ... --repo-type
 dataset --include 'lafan1_g1_npz/*'`); (3) extra training motions available
 but walk1 stays the D4b reference clip unless the user says otherwise
 (clip-focus rule).
+
+### D4b M1-M3 build + smoke (2026-12-21/22, laptop RTX 2060)
+
+- **M1+M2 built** `8de563a`: `mjlab_train_vision.py` + `pmt_vision_models.py`
+  (rsl_rl 5.4.2 wrappers around `VisionTransformerActorCritic`, shared inner,
+  actor/critic param-state split, warm start) + `verify_d4b_term_math.py`
+  (window math bit-exact 0.000e+00 vs `_teacher_windows`; dims policy 2060 /
+  critic 866 / proprio 93 exact).
+- First-execution fixes: scan frame `entity="robot"` (`robot/torso_link`,
+  `f768309`); torch `Normal` uses `.scale` not `.std` (`91018e1`); runner
+  logging surface `output_std`/`output_mean`/`detach_hidden_state`
+  (`c7d13d9`); `as_onnx` export model - flat 4318-dim obs -> group unflatten
+  -> deterministic mean (`3caa9c8`); square terrain patches 16x16
+  (`cdb987f`); ONNX `deepcopy` -> fresh-module rebuild, non-leaf vision
+  tensors (`39dc5e9`).
+- **M2 smoke PASS** (flat, 100 iters): 7 obs groups exact; architecture
+  matches ckpt (trunk 2287 / critic 930 / residual 2217 / Conv2d(2,..)); warm
+  start strict-load + **revived 4/4 zero heads**; full PPO cycle ran.
+- **M3 gate PASS:** `intent_gate.alpha` 3.16e-03, `residual_gate.alpha`
+  3.42e-03 - off zero, ReZero deadlock broken.
+
+### D4b M4 terrain blocks + M5 eval gate (2026-12-22)
+
+- **terrain_a** (+2000, epochs 3, ~4.6 s/iter): reward -0.39 -> 0.58,
+  episodes 3.8 -> 12.1 s, alpha -> 8.5e-03 / 1.80e-02. OOM at minibatch 6144
+  on 6 GiB (reverted to 4x3072; epochs 5->3 for speed).
+- **terrain_b** (+3000): reward 0.58 -> **1.81**, episodes 12 -> 37.5 s,
+  vel errors x4-18 better, ee kills 42 -> 13 - but pose tracking regressed.
+- **M5 eval (`mjlab_eval_vision.py`, D2-comparable protocol) - GATE FAIL:**
+
+  | ckpt | flat joint | flat body | dones | terrain joint |
+  |---|---|---|---|---|
+  | model_2098 | 1.574 | 0.084 | 1896 | 1.579 |
+  | model_5097 | **2.153** | 0.110 | 494 | 2.142 |
+
+  alpha at 5097: intent 1.01e-02 / residual 3.18e-02 (gates open slowly;
+  flat ~ terrain = vision still effectively dark).
+- **Diagnosis (source-verified):** mjlab reward stds == PMT `RewardsCfg`
+  (body_pos 0.3 / anchor 0.3 / vel 1.0 / 3.14) and **neither ships a joint
+  term** (ours added D2-style w1.5/std0.5). At current errors the tight exp
+  kernels are dead (joint e^-9, anchor-on-terrain e^-25): only velocity +
+  survival teach -> reward farms while pose regresses. D2 never hit this -
+  flat training lets errors enter the alive regions early, body terms carry
+  joint error down, the joint term wakes = the 0.888 -> 0.60 -> 0.22
+  compounding. Terrain-first M4 sequencing starved the pose gradient; flat
+  walk1 joint<0.3 is the D4 acceptance gate anyway.
+- **Pivot (ask_user `d4b_pivot` -> user chose "flat-first recovery"):**
+  resume `terrain_b/model_5097` with `G1_PMT_VISION_TERRAIN=0`, w1.5/std0.5
+  unchanged, +3000 (`flat_a`), eval at checkpoint; terrain stage (M6
+  perceptive-vs-blind material) returns after the flat gate passes.
