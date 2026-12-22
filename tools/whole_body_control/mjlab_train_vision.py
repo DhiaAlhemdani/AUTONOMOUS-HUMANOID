@@ -418,10 +418,17 @@ def main() -> None:
         print("[d4b] terrain: plane (G1_PMT_VISION_TERRAIN=0)")
 
     # 4) D2 joint reward (mjlab ships no joint-angle term).
+    #    std 0.5 -> 1.0 (evidence-backed, flat_b block 1): with the fixed
+    #    wiring the warm start tracks bodies well (eval body 0.073 ->
+    #    body term saturated at ~0.94) while joint err sits at 1.23 ->
+    #    kernel exp(-(1.23/0.5)^2) ~ 0.003 = dead, so the D2 rescue path
+    #    (body carries joint down to ~0.7 to wake the kernel) is blocked.
+    #    std 1.0 puts the kernel value at 1.23 err to ~0.22 (alive) and
+    #    stays active down to target. Weight unchanged (w1.5, D2-proven).
     args.env.rewards["motion_joint_pos"] = RewardTermCfg(
         func=motion_joint_position_error_exp,
         weight=1.5,
-        params={"command_name": "motion", "std": 0.5},
+        params={"command_name": "motion", "std": 1.0},
     )
 
     # 5) Eval-matched sampling (D2-proven).
