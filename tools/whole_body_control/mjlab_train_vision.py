@@ -322,12 +322,14 @@ def make_scan_sensor() -> TerrainHeightSensorCfg:
         ray_alignment="yaw",
         max_distance=30.0,
         exclude_parent_body=True,
-        # Terrain/plane geoms are group 0 (mjlab convention, cf. velocity
-        # task "Terrain only"); robot visual=2 / collision=3. The previous
-        # (1,) matched NO geom on this model -> every ray missed -> the
-        # policy trained and evaluated on an all-miss grid (fill -29.2,
-        # mask 0) its bigmap training never saw.
-        include_geom_groups=(0,),
+        # Terrain-only via regroup_terrain_geoms(): the scene spec_fn moves
+        # every geom under body 'terrain' (plane or generator) to group 1 at
+        # build time; robot geoms keep 2/3. (1,) therefore selects terrain
+        # ONLY. Do NOT "fix" this to (0,): post-regroup group 0 holds a few
+        # robot geoms (bare foot capsules), so (0,) drops terrain from the
+        # BVH and segfaults mujoco_warp's render context. Verified by
+        # vision@t0 diag: (1,)+regroup -> mean~0.8, mask 1 (ground hits).
+        include_geom_groups=(1,),
         reduction="none",
     )
 
