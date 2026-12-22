@@ -134,6 +134,12 @@ def main() -> int:
     act_absmax = 0.0
     act_absmean = 0.0
     first_death = np.full(args.num_envs, -1, dtype=np.int64)
+    # ee_body_pos watches 4 bodies (mjlab body_names order): ankle_roll
+    # L/R + wrist_yaw L/R at indices 3, 6, 10, 13 - track who crosses
+    # the 0.25 m z threshold first.
+    EE_IDX = (3, 6, 10, 13)
+    EE_NAMES = ("l_ankle_roll", "r_ankle_roll", "l_wrist_yaw", "r_wrist_yaw")
+    ee_first = {n: np.full(args.num_envs, -1, dtype=np.int64) for n in EE_NAMES}
     tm = env.unwrapped.termination_manager
     with torch.no_grad():
         for step_i in range(args.steps):
@@ -152,6 +158,13 @@ def main() -> int:
             t = extras.get("time_outs")
             if t is not None:
                 timeouts += int(t.sum())
+            z_err = (
+                cmd.body_pos_relative_w[..., 2] - cmd.robot_body_pos_w[..., 2]
+            ).abs()  # (B, 14)
+            for name, idx in zip(EE_NAMES, EE_IDX):
+                cross = (z_err[:, idx] > 0.25).detach().cpu().numpy()
+                newly = (ee_first[name] < 0) & cross
+                ee_first[name][newly] = step_i
             je.append(
                 torch.norm(cmd.joint_pos - cmd.robot_joint_pos, dim=-1).mean().item()
             )
@@ -222,6 +235,16 @@ def main() -> int:
         )
     else:
         print("[diag] no deaths")
+    for name in EE_NAMES:
+        f = ee_first[name]
+        hit = f[f >= 0]
+        if hit.size:
+            print(
+                f"[diag] ee {name:12s} first crossed 0.25m z at step "
+                f"median={int(np.median(hit))} ({hit.size}/{args.num_envs} envs)"
+            )
+        else:
+            print(f"[diag] ee {name:12s} never crossed 0.25m z")
     verdict = (
         "TRACKS \u2705" if je_a.mean() < 0.3 and be_a.mean() < 0.3
         else "DOES NOT TRACK \u274c"
