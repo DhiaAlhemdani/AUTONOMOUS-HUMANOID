@@ -124,6 +124,114 @@ def _is_critic_key(key: str) -> bool:
     return key.startswith(_CRITIC_KEY_PREFIXES)
 
 
+# --- joint-order bridge: mjlab (MJCF) <-> PMT checkpoint (Isaac-Lab BFS) ----
+# The checkpoint was trained in Isaac-Lab BFS joint order; mjlab indexes its
+# obs/actions in menagerie MJCF order (pmt_npz_to_mjlab.py proves the orders
+# differ: "clips load and step but track garbage unless remapped"). Every
+# joint-indexed slice is mapped name-wise at this boundary; the 14 tracked
+# bodies need NO mapping (PMT TRACKED_BODY_NAMES == mjlab body_names list).
+_BFS_JOINTS = [
+    "left_hip_pitch_joint", "right_hip_pitch_joint", "waist_yaw_joint",
+    "left_hip_roll_joint", "right_hip_roll_joint", "waist_roll_joint",
+    "left_hip_yaw_joint", "right_hip_yaw_joint", "waist_pitch_joint",
+    "left_knee_joint", "right_knee_joint", "left_shoulder_pitch_joint",
+    "right_shoulder_pitch_joint", "left_ankle_pitch_joint",
+    "right_ankle_pitch_joint", "left_shoulder_roll_joint",
+    "right_shoulder_roll_joint", "left_ankle_roll_joint",
+    "right_ankle_roll_joint", "left_shoulder_yaw_joint",
+    "right_shoulder_yaw_joint", "left_elbow_joint", "right_elbow_joint",
+    "left_wrist_roll_joint", "right_wrist_roll_joint",
+    "left_wrist_pitch_joint", "right_wrist_pitch_joint",
+    "left_wrist_yaw_joint", "right_wrist_yaw_joint",
+]
+_MJ_JOINTS = [
+    "left_hip_pitch_joint", "left_hip_roll_joint", "left_hip_yaw_joint",
+    "left_knee_joint", "left_ankle_pitch_joint", "left_ankle_roll_joint",
+    "right_hip_pitch_joint", "right_hip_roll_joint", "right_hip_yaw_joint",
+    "right_knee_joint", "right_ankle_pitch_joint", "right_ankle_roll_joint",
+    "waist_yaw_joint", "waist_roll_joint", "waist_pitch_joint",
+    "left_shoulder_pitch_joint", "left_shoulder_roll_joint",
+    "left_shoulder_yaw_joint", "left_elbow_joint", "left_wrist_roll_joint",
+    "left_wrist_pitch_joint", "left_wrist_yaw_joint",
+    "right_shoulder_pitch_joint", "right_shoulder_roll_joint",
+    "right_shoulder_yaw_joint", "right_elbow_joint", "right_wrist_roll_joint",
+    "right_wrist_pitch_joint", "right_wrist_yaw_joint",
+]
+assert len(_BFS_JOINTS) == len(_MJ_JOINTS) == 29 and set(_BFS_JOINTS) == set(_MJ_JOINTS)
+
+# obs: x_bfs = x_mj[_OBS_IDX]; actions: a_mj = a_bfs[_ACT_IDX] (converter perm).
+_OBS_IDX = [_MJ_JOINTS.index(n) for n in _BFS_JOINTS]
+_ACT_IDX = [_BFS_JOINTS.index(n) for n in _MJ_JOINTS]
+assert [_ACT_IDX[i] for i in _OBS_IDX] == list(range(29))  # inverses
+
+# policy layout: cmd580 | sonic580 | ang30 | jp290 | jv290 | act290
+# proprio 93: grav3 | ang3 | jp29 | jv29 | act29;  command_window: v3 w3 g3 jp29
+# critic 866: cmd58 | sonic580 | apos3 | aori6 | bpos42 | bori84 | lin3 |
+#             ang3 | jp29 | jv29 | act29
+
+
+def _j(x: torch.Tensor, idx: list[int]) -> torch.Tensor:
+    """Permute the last dimension of a joint-indexed tensor."""
+    return x[..., idx]
+
+
+def _permute_obs(obs: dict) -> dict:
+    """Map every joint-indexed slice from mjlab (MJCF) order to the
+    checkpoint's Isaac-Lab BFS order. Body/root/velocity/vision slices are
+    order-identical on both sides and pass through."""
+    out = dict(obs)
+
+    def frames(x: torch.Tensor, n: int) -> torch.Tensor:
+        return x.reshape(*x.shape[:-1], n, 29)
+
+    if "policy" in out:
+        p = out["policy"]
+        cmd = frames(p[..., 0:580], 20).reshape(*p.shape[:-1], 10, 2, 29)
+        sonic = frames(p[..., 580:1160], 20).reshape(*p.shape[:-1], 10, 2, 29)
+        parts = [
+            _j(cmd, _OBS_IDX).reshape(*p.shape[:-1], 580),
+            _j(sonic, _OBS_IDX).reshape(*p.shape[:-1], 580),
+            p[..., 1160:1190],
+        ]
+        for lo in (1190, 1480, 1770):  # joint_pos / joint_vel / actions history
+            parts.append(_j(frames(p[..., lo:lo + 290], 10), _OBS_IDX)
+                         .reshape(*p.shape[:-1], 290))
+        out["policy"] = torch.cat(parts, dim=-1)
+
+    if "proprio" in out:
+        pr = out["proprio"]
+        out["proprio"] = torch.cat(
+            [pr[..., 0:6],
+             _j(pr[..., 6:93].reshape(*pr.shape[:-1], 3, 29), _OBS_IDX)
+             .reshape(*pr.shape[:-1], 87)], dim=-1)
+
+    if "proprio_history" in out:
+        ph = out["proprio_history"]
+        out["proprio_history"] = torch.cat(
+            [ph[..., 0:6],
+             _j(ph[..., 6:93].reshape(*ph.shape[:-1], 3, 29), _OBS_IDX)
+             .reshape(*ph.shape[:-1], 87)], dim=-1)
+
+    if "command_window" in out:
+        cw = out["command_window"]  # (B, 21, 38): v3 w3 g3 jp29
+        out["command_window"] = torch.cat(
+            [cw[..., 0:9], _j(cw[..., 9:38], _OBS_IDX)], dim=-1)
+
+    if "critic" in out:
+        c = out["critic"]
+        cparts = [
+            _j(c[..., 0:58].reshape(*c.shape[:-1], 2, 29), _OBS_IDX)
+            .reshape(*c.shape[:-1], 58),
+        ]
+        csonic = frames(c[..., 58:638], 20).reshape(*c.shape[:-1], 10, 2, 29)
+        cparts.append(_j(csonic, _OBS_IDX).reshape(*c.shape[:-1], 580))
+        cparts.append(c[..., 638:779])  # anchors, body_pos/ori, lin, ang
+        for lo in (779, 808, 837):  # jp / jv / actions
+            cparts.append(_j(c[..., lo:lo + 29], _OBS_IDX))
+        out["critic"] = torch.cat(cparts, dim=-1)
+    return out
+
+
 def _build_inner(obs, num_actions: int) -> VisionTransformerActorCritic:
     return VisionTransformerActorCritic(
         obs=obs, obs_groups=PMT_OBS_GROUPS, num_actions=num_actions, **POLICY_CFG
@@ -161,13 +269,18 @@ class PmtVisionActor(nn.Module):
         stochastic_output: bool = False,
     ) -> torch.Tensor:
         del masks, hidden_state  # non-recurrent
+        obs = _permute_obs(obs)
         self.inner.infer_student_outputs(obs)  # updates inner.distribution
         dist = self.inner.distribution
-        # torch.distributions.Normal stores the std in `.scale`.
-        self._params = (dist.mean, dist.scale)
+        # Network outputs are BFS-ordered; rsl_rl/env actions are MJCF-ordered.
+        # Keep _params MJCF so log_prob/entropy/KL match the stored actions.
+        mean_mj = _j(dist.mean, _ACT_IDX)
+        std_mj = _j(dist.scale, _ACT_IDX) if dist.scale.shape == dist.mean.shape \
+            else dist.scale
+        self._params = (mean_mj, std_mj)
         if stochastic_output:
-            return dist.sample()
-        return dist.mean
+            return _j(dist.sample(), _ACT_IDX)
+        return mean_mj
 
     @property
     def output_distribution_params(self) -> tuple[torch.Tensor, torch.Tensor]:
@@ -288,8 +401,8 @@ class _PmtVisionOnnxModel(nn.Module):
             "vision": vision,
         }
         # infer + read the mean: no rsample noise in the exported graph.
-        self.inner.infer_student_outputs(obs)
-        return self.inner.distribution.mean
+        self.inner.infer_student_outputs(_permute_obs(obs))
+        return _j(self.inner.distribution.mean, _ACT_IDX)
 
     def get_dummy_inputs(self) -> tuple[torch.Tensor]:
         return (torch.zeros(1, self.input_size),)
@@ -335,7 +448,7 @@ class PmtVisionCritic(nn.Module):
         stochastic_output: bool = False,
     ) -> torch.Tensor:
         del masks, hidden_state, stochastic_output
-        return self.inner.evaluate(obs)
+        return self.inner.evaluate(_permute_obs(obs))
 
     def get_hidden_state(self):
         return None
