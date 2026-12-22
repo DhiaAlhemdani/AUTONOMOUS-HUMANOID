@@ -427,6 +427,20 @@ def main() -> None:
     #    stays active down to target. Weight unchanged (w1.5, D2-proven).
     #    G1_PMT_JOINT_STD overrides (scratch needs ~2.0: from-scratch
     #    joint errors sit near 3 rad where std 1.0's kernel is dead).
+    # 5) Training-only ee_body_pos curriculum: ankles only. Evidence
+    #    (scratch_a, 3000 iters): Mean episode length pinned at exactly
+    #    6.00, Mean reward 0.06 - from-scratch arms sag below the
+    #    reference wrists, so the 4-body ee termination (ankles + wrists,
+    #    0.25 m z) kills every episode at step 5-6 before the policy can
+    #    learn arm control (eval ee-diag: ankles never cross, r_wrist
+    #    crosses first in 16/16 envs). Ankles never fired; anchor_pos
+    #    still kills falls. The GATE eval is NOT patched - it keeps PMT's
+    #    full 4-body set, so the policy must still hold its wrists to
+    #    pass.
+    args.env.terminations["ee_body_pos"].params["body_names"] = (
+        "left_ankle_roll_link",
+        "right_ankle_roll_link",
+    )
     _joint_std = float(os.environ.get("G1_PMT_JOINT_STD", "1.0"))
     args.env.rewards["motion_joint_pos"] = RewardTermCfg(
         func=motion_joint_position_error_exp,
