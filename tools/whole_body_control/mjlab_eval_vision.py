@@ -98,6 +98,14 @@ def main() -> int:
 
     cmd = env.unwrapped.command_manager.get_term("motion")
     obs = env.get_observations()
+    _v = obs.get("vision")
+    if _v is not None:
+        print(
+            f"[diag] vision@t0: mean={float(_v.mean()):.3f} "
+            f"min={float(_v.min()):.3f} max={float(_v.max()):.3f} "
+            f"mask_mean={float(_v[..., 187:].mean()):.3f} "
+            f"(hit grid -> mean~+0.7/mask 1; all-miss -> mean~-29/mask 0)"
+        )
     try:
         import mujoco
         from mjlab.asset_zoo.robots.unitree_g1.g1_constants import get_spec
