@@ -425,10 +425,13 @@ def main() -> None:
     #    (body carries joint down to ~0.7 to wake the kernel) is blocked.
     #    std 1.0 puts the kernel value at 1.23 err to ~0.22 (alive) and
     #    stays active down to target. Weight unchanged (w1.5, D2-proven).
+    #    G1_PMT_JOINT_STD overrides (scratch needs ~2.0: from-scratch
+    #    joint errors sit near 3 rad where std 1.0's kernel is dead).
+    _joint_std = float(os.environ.get("G1_PMT_JOINT_STD", "1.0"))
     args.env.rewards["motion_joint_pos"] = RewardTermCfg(
         func=motion_joint_position_error_exp,
         weight=1.5,
-        params={"command_name": "motion", "std": 1.0},
+        params={"command_name": "motion", "std": _joint_std},
     )
 
     # 5) Eval-matched sampling (D2-proven).
