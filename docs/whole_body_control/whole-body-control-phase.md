@@ -1735,3 +1735,62 @@ but walk1 stays the D4b reference clip unless the user says otherwise
   resume `terrain_b/model_5097` with `G1_PMT_VISION_TERRAIN=0`, w1.5/std0.5
   unchanged, +3000 (`flat_a`), eval at checkpoint; terrain stage (M6
   perceptive-vs-blind material) returns after the flat gate passes.
+
+### D4b wiring defects found + warm-start line closed (2026-12-22)
+
+- **flat_a FAILED (2.24)** -> full trend warm start 1.24 -> 1.57 -> 2.15 ->
+  2.24 = fine-tune net-destructive. Base-proxy `model_99` (1.239 / 0 dones
+  6040) beat every fine-tune -> warm-start integrity check opened.
+- **Defect 1 — joint-order permutation (FIXED `0c84a6c`).** The ppoft ckpt
+  operates in Isaac-Lab BFS joint order; mjlab uses menagerie MJCF order
+  (`pmt_npz_to_mjlab.py` proves they differ). The trainer/eval fed MJCF-order
+  joint slices into the network and applied BFS actions as MJCF. Fix =
+  name-mapped `_permute_obs` at the wrapper boundary (training+eval+export),
+  actions/_params kept MJCF for rsl_rl. Body slices unmapped (PMT
+  `TRACKED_BODY_NAMES` == mjlab list). Base re-eval: 1.239 -> **0.900**,
+  deaths 6040 -> 3511.
+- **Defect 2 scare — scan geom filter (MISDIAGNOSIS, reverted `4db4912`).**
+  Static analysis missed our own `regroup_terrain_geoms` (scene spec_fn moves
+  all terrain geoms to group 1 before the sensor filter) => `(1,)` was
+  terrain-only and correct all along. `(0,)` selected leftover robot geoms,
+  dropped terrain from the render-context BVH, and segfaulted mujoco_warp.
+  Evidence: (1,) and None(all-groups) evals identical (0.900/0.901,
+  3510/3511), None vision@t0 mask 1.0. Vision was never broken.
+- **Deterministic step-5/6 death diagnosed** (`ee_body_pos` only, anchor
+  fine): eval ee-diag (added `50b0a21`) showed ankles never cross, wrists
+  cross first in 16/16 envs — arms sag below reference.
+- **Warm-start fine-tune closed by pre-agreed kill criteria:** block1
+  (std0.5) joint 1.23 / absmax 4.76 / deaths 1480; block2 (std1.0, joint
+  kernel lever `881285b`) joint **2.68** / absmax **7.6** / deaths 195 —
+  survival improved every block while tracking diverged (0.90 -> 1.23 ->
+  2.68); training reward-hacks survival with joints pinned (train joint err
+  2.94, kernel dead even at std1.0, action std 0.07). Verdict: warm-start
+  transfer NOT robust -> **pivot to scratch+vision** (user's pre-agreed
+  deal). `G1_PMT_JOINT_STD` env lever added (`6762e02`).
+
+### D4b scratch+vision line: a -> b -> c (2026-12-22, laptop RTX 2060)
+
+- **scratch_a (3000 iters, random init, std2.0, entropy default 0.005):**
+  best-ever tracking for the vision line (joint 0.603 / body 0.041) but
+  `Mean episode length` pinned at exactly **6.00**, `Mean reward` 0.06 —
+  death trap: from-scratch arms sag, 4-body `ee_body_pos` kills every
+  episode at step 5-6, policy never sees past f6, cannot learn arm control.
+- **Curriculum fix (`293efc3`):** training-only `ee_body_pos` keeps ankles
+  (never fired) and drops wrists; `anchor_pos` still kills falls. **Gate
+  eval NOT patched** — keeps PMT's full 4-body termination.
+- **scratch_b (resume + curriculum, +3000):** trap broken — episode length
+  6.00 -> **121.77**, reward 0.06 -> 3.31, eval deaths 3693 -> 144,
+  first honest eval joint = **0.835** (real episodes), body 0.050, joint
+  reward term alive (0.0917).
+- **scratch_c (resume, +3000; total 9000 iters / ~10.5 h):**
+  - training: episode length **1423/1500** (~95% max), ALL episodes end
+    `time_out` (zero terminations of any type), reward **60.55**, train
+    joint err 2.00 -> 1.07, joint reward term 1.26, action std 0.82 -> 0.54.
+  - eval (full 4-body, gate conditions): **dones = 0** (all 4 ee's never
+    cross), **body 0.052** < 0.3 ✅, joint **0.712** (0.835 -> 0.712,
+    descending) ❌ vs 0.3, absmax 7.7 / mean|a| 0.79 (watch item: if joint
+    plateaus while action_rate climbs -> touch lr/clipping, not before).
+  - **Gate status: no-fall ✅, body ✅, joint 2.4x away and stepping down
+    ~0.12/block.** D2's `model_58989` (0.22) remains the flat stopgap.
+- Next: chain `scratch_d+` (same config, load newest scratch_* ckpt);
+  terrain stage + M6 perceptive-vs-blind return after joint < 0.3.
