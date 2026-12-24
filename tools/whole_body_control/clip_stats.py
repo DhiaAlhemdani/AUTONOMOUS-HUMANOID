@@ -67,8 +67,9 @@ def main() -> int:
 
     files: list[str] = []
     for p in args.paths:
-        matched = glob.glob(p, recursive=True)
-        files.extend(matched if matched else [p])
+        expanded = os.path.expanduser(p)
+        matched = glob.glob(expanded, recursive=True)
+        files.extend(matched if matched else [expanded])
 
     print(f"{'clip':44s} {'dur':>6s}  pace (m/s)                 "
           f"path                 arm swing                 misc")
