@@ -1794,3 +1794,32 @@ but walk1 stays the D4b reference clip unless the user says otherwise
     ~0.12/block.** D2's `model_58989` (0.22) remains the flat stopgap.
 - Next: chain `scratch_d+` (same config, load newest scratch_* ckpt);
   terrain stage + M6 perceptive-vs-blind return after joint < 0.3.
+
+### Scratch+vision line — blocks d–f (2026-12-24)
+
+| run | eval joint | eval body | eval deaths | train reward | train joint err |
+|---|---|---|---|---|---|
+| scratch_d | 0.610 | 0.040 | 0 | 95.4 | 0.799 |
+| scratch_e | 0.492 | 0.032 | 0 | 117.4 | 0.620 |
+| scratch_f | **0.443** | **0.030** | 0 | — | — |
+
+Gate (joint < 0.3): ~2 blocks at the current pace. Eval trajectory
+0.835 → 0.712 → 0.610 → 0.492 → 0.443; body flat ~0.03; zero deaths
+since scratch_c. Action std decays 0.66 → 0.37 (entropy 0.005);
+eval absmax 7.0 → 9.9 → 8.7 (spike receded; watch item).
+
+**Push recovery MEASURED (scratch_f, eval `--push`, `f7da5f1`):**
+push_robot re-enabled at training strength (±0.5 m/s translation,
+±0.52/±0.78 rad angular, kick every 1–3 s) → **0 terminations over
+1500 steps × 16 envs**, joint 0.439 vs 0.443 clean (kicks barely dent
+tracking). Claim: absorbs training-distribution velocity kicks and
+re-stabilizes onto the reference. Boundary: kicks ≤ training
+strength; getting up from a completed fall is a terminal reset, not
+claimed. Earlier 0-done evals were push-free (play cfg pops
+push_robot) — pushes now opt-in via `--push`.
+
+**Video tool (`be553ee`):** `tools/whole_body_control/render_d4b_video.py`
+— offscreen mp4 (`render_mode="rgb_array"` → `env.render()`,
+imageio-ffmpeg = hard mjlab dependency; camera tracks env 0;
+1280×720 @ 25 fps; `--terrain` for the M6 material). scratch_e clip
+rendered and reviewed good by the user.
