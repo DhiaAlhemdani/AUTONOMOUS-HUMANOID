@@ -84,12 +84,12 @@ def _quat_diff_angvel(q: np.ndarray, fps: float) -> np.ndarray:
             + a[:, 1 + ((i + 1) % 3)] * b[:, 1 + ((i + 2) % 3)]
             - a[:, 1 + ((i + 2) % 3)] * b[:, 1 + ((i + 1) % 3)]
         )
-    rel[rel[:, 0] < 0.0] *= -1.0
-    w_part = np.clip(rel[:, 0], -1.0, 1.0)
+    rel[rel[..., 0] < 0.0] *= -1.0
+    w_part = np.clip(rel[..., 0], -1.0, 1.0)
     theta = 2.0 * np.arccos(w_part)
     s = np.sqrt(np.maximum(1.0 - w_part**2, 1e-12))
-    axis = rel[:, 1:] / s[:, None]
-    ang = axis * theta[:, None] * fps
+    axis = rel[..., 1:] / s[..., None]
+    ang = axis * theta[..., None] * fps
     ang[theta < 1e-8] = 0.0
     return ang.astype(np.float32)
 
