@@ -55,6 +55,7 @@ def main() -> int:
         help="x/y kick magnitude in m/s (default: training 0.5); requires --push",
     )
     args = ap.parse_args()
+    print(f"[video] motion: {args.motion}")
 
     device = "cuda:0" if torch.cuda.is_available() else "cpu"
 
