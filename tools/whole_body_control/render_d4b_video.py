@@ -1,0 +1,139 @@
+"""Render a D4b PMT-vision checkpoint walking the clip to an mp4.
+
+Same env/agent construction as ``mjlab_eval_vision.py`` (D4b obs contract:
+6 actor groups + torso scan sensor + terrain geom regroup + PmtVision
+wrappers), but steps the policy while collecting offscreen RGB frames
+(``render_mode="rgb_array"`` -> ``env.render()``) and streams them to an
+mp4 via imageio-ffmpeg (a hard mjlab dependency).
+
+Run (mjlab venv; script dir lands on sys.path so siblings import):
+
+  WANDB_MODE=offline ~/mjlab-venv/bin/python \\
+      ~/AUTONOMOUS-HUMANOID/tools/whole_body_control/render_d4b_video.py \\
+      --ckpt ~/PMT/logs/rsl_rl/d4b_vision/<run>/model_XXXX.pt \\
+      --motion ~/g1_pmt/walk1_mjlab.npz --out ~/g1_pmt/d4b_walk.mp4
+
+--terrain renders on the generator terrain (flat 50% + box grid 50%).
+Default 1 env = clean single-robot shot (camera tracks env 0).
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+from dataclasses import asdict
+
+import numpy as np
+import torch
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--task", default="Mjlab-Tracking-Flat-Unitree-G1")
+    ap.add_argument("--ckpt", required=True, help="local rsl_rl model_*.pt (vision)")
+    ap.add_argument("--motion", required=True, help="mjlab-ORDER npz")
+    ap.add_argument("--out", default=os.path.expanduser("~/g1_pmt/d4b_walk.mp4"))
+    ap.add_argument("--steps", type=int, default=1500)
+    ap.add_argument("--num-envs", type=int, default=1)
+    ap.add_argument("--stride", type=int, default=2, help="render every N steps (2 = 25 fps)")
+    ap.add_argument("--width", type=int, default=1280)
+    ap.add_argument("--height", type=int, default=720)
+    ap.add_argument("--distance", type=float, default=5.0)
+    ap.add_argument("--azimuth", type=float, default=90.0)
+    ap.add_argument("--elevation", type=float, default=-30.0)
+    ap.add_argument("--terrain", action="store_true", help="generator terrain")
+    args = ap.parse_args()
+
+    device = "cuda:0" if torch.cuda.is_available() else "cpu"
+
+    from mjlab.envs import ManagerBasedRlEnv
+    from mjlab.rl import MjlabOnPolicyRunner, RslRlVecEnvWrapper
+    from mjlab.tasks.registry import load_env_cfg, load_rl_cfg
+
+    from mjlab_train_vision import (
+        make_low_terrain,
+        make_pmt_observations,
+        make_scan_sensor,
+        regroup_terrain_geoms,
+    )
+
+    env_cfg = load_env_cfg(args.task, play=True)
+    agent_cfg = load_rl_cfg(args.task)
+    env_cfg.scene.num_envs = args.num_envs
+    env_cfg.commands["motion"].motion_file = args.motion
+
+    # D4b obs contract: same patches as mjlab_eval_vision.py.
+    env_cfg.observations = make_pmt_observations()
+    env_cfg.scene.spec_fn = regroup_terrain_geoms
+    env_cfg.scene.sensors = tuple(env_cfg.scene.sensors) + (make_scan_sensor(),)
+    if args.terrain:
+        env_cfg.scene.terrain = make_low_terrain()
+        print("[video] terrain: generator (flat 50% + grid<=8cm 50%)")
+    else:
+        print("[video] terrain: plane")
+
+    # Offscreen camera.
+    env_cfg.viewer.height = args.height
+    env_cfg.viewer.width = args.width
+    env_cfg.viewer.distance = args.distance
+    env_cfg.viewer.azimuth = args.azimuth
+    env_cfg.viewer.elevation = args.elevation
+
+    agent_cfg.obs_groups = {
+        "actor": (
+            "policy",
+            "proprio",
+            "proprio_history",
+            "command_window",
+            "motion_anchor_delta_window",
+            "vision",
+        ),
+        "critic": ("critic",),
+    }
+    agent_cfg.actor.class_name = "pmt_vision_models:PmtVisionActor"
+    agent_cfg.critic.class_name = "pmt_vision_models:PmtVisionCritic"
+
+    raw_env = ManagerBasedRlEnv(cfg=env_cfg, device=device, render_mode="rgb_array")
+    env = RslRlVecEnvWrapper(raw_env, clip_actions=agent_cfg.clip_actions)
+
+    runner = MjlabOnPolicyRunner(env, asdict(agent_cfg), device=device)
+    print(f"[video] loading checkpoint: {args.ckpt}")
+    runner.load(args.ckpt, map_location=device)
+    policy = runner.get_inference_policy(device=device)
+
+    fps = max(1, 50 // args.stride)
+    out = os.path.expanduser(args.out)
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+
+    import imageio.v2 as imageio  # imageio-ffmpeg: hard mjlab dependency
+
+    writer = imageio.get_writer(out, fps=fps, macro_block_size=1)
+    print(f"[video] rendering {args.steps} steps (every {args.stride}) -> {out} @ {fps} fps")
+
+    obs = env.get_observations()
+    n_frames = 0
+    with torch.no_grad():
+        for step_i in range(args.steps):
+            actions = policy(obs)
+            obs, _, _, _ = env.step(actions)
+            if step_i % args.stride == 0:
+                frame = raw_env.render()
+                if frame is None:
+                    raise RuntimeError("env.render() returned None (render_mode lost?)")
+                frame = np.asarray(frame)
+                if frame.dtype != np.uint8:
+                    frame = (np.clip(frame, 0.0, 1.0) * 255).astype(np.uint8)
+                writer.append_data(frame)
+                n_frames += 1
+            if (step_i + 1) % 250 == 0:
+                print(f"[video] step {step_i + 1}/{args.steps} ({n_frames} frames)")
+
+    writer.close()
+    raw_env.close()
+    dur = n_frames / fps
+    print(f"[video] DONE: {out}  ({n_frames} frames, {dur:.1f} s)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
