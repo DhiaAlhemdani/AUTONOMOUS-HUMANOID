@@ -42,6 +42,12 @@ def main() -> int:
         action="store_true",
         help="generator terrain instead of the stock plane",
     )
+    ap.add_argument(
+        "--push",
+        action="store_true",
+        help="re-enable push_robot at TRAINING strength (play mode pops it); "
+        "measures balance recovery - dones under a push barrage",
+    )
     args = ap.parse_args()
 
     device = "cuda:0" if torch.cuda.is_available() else "cpu"
@@ -71,6 +77,13 @@ def main() -> int:
         print("[eval] terrain: generator (16x16 patches, flat 50% + grid<=8cm 50%)")
     else:
         print("[eval] terrain: plane")
+
+    if args.push:
+        # play cfg pops push_robot; restore the training event verbatim.
+        base_cfg = load_env_cfg(args.task, play=False)
+        env_cfg.events["push_robot"] = base_cfg.events["push_robot"]
+        vr = base_cfg.events["push_robot"].params["velocity_range"]
+        print(f"[eval] push_robot ON (training strength): {vr}")
 
     # rsl_rl obs sets + PMT model classes (dotted paths resolve via
     # rsl_rl resolve_callable; sys.path[0] = this script's directory).
