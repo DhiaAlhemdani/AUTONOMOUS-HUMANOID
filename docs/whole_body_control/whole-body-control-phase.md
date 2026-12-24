@@ -1835,6 +1835,20 @@ minority (7 / 16). Visuals agree: 1.5 m/s ≈ almost all kicks survived,
 distribution; widening further = push-augmentation change
 (velocity_range), only if ever needed.
 
+**Reference re-anchor (user decision):** the training line switches to
+`walk1_subject2_mjlab.npz` (LAFAN1 walk1 subject2: mean 0.77 / median
+0.84 m/s, L/R shoulder antiphase corr -0.60 = natural arm swing, clean
+of sub-0.25 body dips; subject1 - our original walk1 - has in-phase
+arms corr +0.55 and is parked at scratch_g: joint 0.416 / body 0.029 /
+0 deaths on the s1 gate eval). **The flat gate is re-measured on
+walk1_subject2 with the same thresholds** (joint < 0.3, body < 0.3, no
+fall). s1 skill will drift during the fine-tune (accepted); mixed-clip
+blocks restore it only if ever needed. Zero-shot s2 baseline: joint
+0.980, 32 ee_body_pos wrist-touches (reference-locked t=13.7 s, no
+falls) - training uses ankles-only ee so these don't kill blocks.
+Showcase window: `walk1s2_walkwin_mjlab.npz` (best-translating 32 s
+cut; s2's opening 30 s is a 0.9 m loop - clip content, not a bug).
+
 **Video tool (`be553ee`):** `tools/whole_body_control/render_d4b_video.py`
 — offscreen mp4 (`render_mode="rgb_array"` → `env.render()`,
 imageio-ffmpeg = hard mjlab dependency; camera tracks env 0;
