@@ -48,6 +48,12 @@ def main() -> int:
         help="re-enable push_robot at TRAINING strength (kicks every 1-3 s); "
         "renders the balance-recovery behaviour",
     )
+    ap.add_argument(
+        "--push-speed",
+        type=float,
+        default=None,
+        help="x/y kick magnitude in m/s (default: training 0.5); requires --push",
+    )
     args = ap.parse_args()
 
     device = "cuda:0" if torch.cuda.is_available() else "cpu"
@@ -82,7 +88,10 @@ def main() -> int:
         base_cfg = load_env_cfg(args.task, play=False)
         env_cfg.events["push_robot"] = base_cfg.events["push_robot"]
         vr = base_cfg.events["push_robot"].params["velocity_range"]
-        print(f"[video] push_robot ON (training strength): {vr}")
+        if args.push_speed is not None:
+            vr["x"] = (-args.push_speed, args.push_speed)
+            vr["y"] = (-args.push_speed, args.push_speed)
+        print(f"[video] push_robot ON: {vr}")
 
     # Offscreen camera.
     env_cfg.viewer.height = args.height

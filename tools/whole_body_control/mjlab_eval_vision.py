@@ -48,6 +48,12 @@ def main() -> int:
         help="re-enable push_robot at TRAINING strength (play mode pops it); "
         "measures balance recovery - dones under a push barrage",
     )
+    ap.add_argument(
+        "--push-speed",
+        type=float,
+        default=None,
+        help="x/y kick magnitude in m/s (default: training 0.5); requires --push",
+    )
     args = ap.parse_args()
 
     device = "cuda:0" if torch.cuda.is_available() else "cpu"
@@ -79,11 +85,15 @@ def main() -> int:
         print("[eval] terrain: plane")
 
     if args.push:
-        # play cfg pops push_robot; restore the training event verbatim.
+        # play cfg pops push_robot; restore the training event verbatim
+        # (optionally overriding the x/y kick magnitude).
         base_cfg = load_env_cfg(args.task, play=False)
         env_cfg.events["push_robot"] = base_cfg.events["push_robot"]
         vr = base_cfg.events["push_robot"].params["velocity_range"]
-        print(f"[eval] push_robot ON (training strength): {vr}")
+        if args.push_speed is not None:
+            vr["x"] = (-args.push_speed, args.push_speed)
+            vr["y"] = (-args.push_speed, args.push_speed)
+        print(f"[eval] push_robot ON: {vr}")
 
     # rsl_rl obs sets + PMT model classes (dotted paths resolve via
     # rsl_rl resolve_callable; sys.path[0] = this script's directory).
