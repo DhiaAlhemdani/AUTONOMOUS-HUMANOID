@@ -1818,6 +1818,14 @@ strength; getting up from a completed fall is a terminal reset, not
 claimed. Earlier 0-done evals were push-free (play cfg pops
 push_robot) — pushes now opt-in via `--push`.
 
+**Recovery envelope (visual, user-observed, `--push-speed` renders):**
+training strength 0.5 m/s → survives all (matches the 0-dones eval);
+**1.5 m/s (3× training) → almost all**; **2.0 m/s (4×) → survives some,
+falls others**. Qualitative (watched, not counted) — quantitative runs
+available via eval `--push-speed {1.5,2.0}`. Robustness margin ≈ 3×
+above the training distribution; widening further = push-augmentation
+change (velocity_range), only if ever needed.
+
 **Video tool (`be553ee`):** `tools/whole_body_control/render_d4b_video.py`
 — offscreen mp4 (`render_mode="rgb_array"` → `env.render()`,
 imageio-ffmpeg = hard mjlab dependency; camera tracks env 0;
