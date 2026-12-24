@@ -43,6 +43,20 @@ def main() -> int:
     ap.add_argument("--elevation", type=float, default=-30.0)
     ap.add_argument("--terrain", action="store_true", help="generator terrain")
     ap.add_argument(
+        "--static-camera",
+        action="store_true",
+        help="fixed camera at --lookat instead of tracking the robot "
+        "(makes translation and the ghost gap unambiguous)",
+    )
+    ap.add_argument(
+        "--lookat",
+        type=float,
+        nargs=3,
+        default=[0.0, 0.0, 1.0],
+        metavar=("X", "Y", "Z"),
+        help="static camera lookat point (default 0 0 1)",
+    )
+    ap.add_argument(
         "--push",
         action="store_true",
         help="re-enable push_robot at TRAINING strength (kicks every 1-3 s); "
@@ -100,6 +114,12 @@ def main() -> int:
     env_cfg.viewer.distance = args.distance
     env_cfg.viewer.azimuth = args.azimuth
     env_cfg.viewer.elevation = args.elevation
+    if args.static_camera:
+        from mjlab.viewer.viewer_config import ViewerConfig
+
+        env_cfg.viewer.origin_type = ViewerConfig.OriginType.WORLD
+        env_cfg.viewer.lookat = tuple(args.lookat)
+        print(f"[video] static camera at lookat {tuple(args.lookat)}")
 
     agent_cfg.obs_groups = {
         "actor": (
