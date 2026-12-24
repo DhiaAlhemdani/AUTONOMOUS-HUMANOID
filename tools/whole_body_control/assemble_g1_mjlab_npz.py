@@ -67,15 +67,24 @@ def _resample_quat(q: np.ndarray, src_fps: float, dst_fps: float) -> np.ndarray:
 
 
 def _quat_diff_angvel(q: np.ndarray, fps: float) -> np.ndarray:
-    """(T,4) wxyz -> (T,3) angular velocity via consecutive ratios."""
-    w = np.zeros_like(q)
-    w[:-1] = q[1:]
-    w[-1] = q[-1]
-    q_inv = q.copy()
+    """(...,4) wxyz (time axis 0) -> (...,3) angular velocity.
+
+    Flattens to (N,4) tracks so quaternion component slicing is always
+    on axis 1 (a naive q[:, 1:] on (T,B,4) would slice bodies instead).
+    """
+    shape = q.shape
+    T = shape[0]
+    n_track = int(np.prod(shape[1:-1])) if len(shape) > 2 else 1
+    flat = q.reshape(T, n_track, 4).reshape(-1, 4)
+
+    nxt = np.empty_like(flat)
+    nxt[:-n_track] = flat[n_track:]
+    nxt[-n_track:] = flat[-n_track:]
+
+    q_inv = flat.copy()
     q_inv[:, 1:] *= -1.0
-    # q_rel = w ⊗ q^{-1}  (batched)
-    a, b = w, q_inv
-    rel = np.empty_like(q)
+    a, b = nxt, q_inv
+    rel = np.empty_like(flat)
     rel[:, 0] = a[:, 0] * b[:, 0] - np.sum(a[:, 1:] * b[:, 1:], axis=1)
     for i in range(3):
         rel[:, i + 1] = (
@@ -84,14 +93,14 @@ def _quat_diff_angvel(q: np.ndarray, fps: float) -> np.ndarray:
             + a[:, 1 + ((i + 1) % 3)] * b[:, 1 + ((i + 2) % 3)]
             - a[:, 1 + ((i + 2) % 3)] * b[:, 1 + ((i + 1) % 3)]
         )
-    rel[rel[..., 0] < 0.0] *= -1.0
-    w_part = np.clip(rel[..., 0], -1.0, 1.0)
+    rel[rel[:, 0] < 0.0] *= -1.0
+    w_part = np.clip(rel[:, 0], -1.0, 1.0)
     theta = 2.0 * np.arccos(w_part)
     s = np.sqrt(np.maximum(1.0 - w_part**2, 1e-12))
-    axis = rel[..., 1:] / s[..., None]
-    ang = axis * theta[..., None] * fps
+    axis = rel[:, 1:] / s[:, None]
+    ang = axis * theta[:, None] * fps
     ang[theta < 1e-8] = 0.0
-    return ang.astype(np.float32)
+    return ang.reshape(shape[:-1] + (3,)).astype(np.float32)
 
 
 def main() -> int:
