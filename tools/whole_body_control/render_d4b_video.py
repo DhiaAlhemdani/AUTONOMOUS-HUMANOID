@@ -42,6 +42,12 @@ def main() -> int:
     ap.add_argument("--azimuth", type=float, default=90.0)
     ap.add_argument("--elevation", type=float, default=-30.0)
     ap.add_argument("--terrain", action="store_true", help="generator terrain")
+    ap.add_argument(
+        "--push",
+        action="store_true",
+        help="re-enable push_robot at TRAINING strength (kicks every 1-3 s); "
+        "renders the balance-recovery behaviour",
+    )
     args = ap.parse_args()
 
     device = "cuda:0" if torch.cuda.is_available() else "cpu"
@@ -71,6 +77,12 @@ def main() -> int:
         print("[video] terrain: generator (flat 50% + grid<=8cm 50%)")
     else:
         print("[video] terrain: plane")
+
+    if args.push:
+        base_cfg = load_env_cfg(args.task, play=False)
+        env_cfg.events["push_robot"] = base_cfg.events["push_robot"]
+        vr = base_cfg.events["push_robot"].params["velocity_range"]
+        print(f"[video] push_robot ON (training strength): {vr}")
 
     # Offscreen camera.
     env_cfg.viewer.height = args.height
