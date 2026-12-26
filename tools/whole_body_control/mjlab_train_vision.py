@@ -370,6 +370,17 @@ def motion_joint_position_error_exp(
     return torch.exp(-error / std**2)
 
 
+def motion_global_anchor_lin_vel_error_exp(
+    env, command_name: str, std: float
+) -> torch.Tensor:
+    command = env.command_manager.get_term(command_name)
+    error = torch.sum(
+        torch.square(command.anchor_lin_vel_w - command.robot_anchor_lin_vel_w),
+        dim=-1,
+    )
+    return torch.exp(-error / std**2)
+
+
 # ---------------------------------------------------------------------------
 # Runner: warm start on fresh runs (mjlab's stock load handles our saves)
 # ---------------------------------------------------------------------------
@@ -482,6 +493,24 @@ def main() -> None:
     print(
         f"[d4b] global_anchor weight={_g_anchor_weight} std={_g_anchor_std} "
         f"anchor_xy_thresh={_anchor_xy_thresh}"
+    )
+    # Dense root-velocity matching: stock mjlab has no anchor lin-vel
+    # reward, and the global-pos exp kernel is dead once drift is
+    # large. G1_PMT_ANCHOR_LINVEL_WEIGHT > 0 adds this term (default
+    # off / stock behaviour).
+    _anchor_linvel_weight = float(
+        os.environ.get("G1_PMT_ANCHOR_LINVEL_WEIGHT", "0.0")
+    )
+    _anchor_linvel_std = float(os.environ.get("G1_PMT_ANCHOR_LINVEL_STD", "1.0"))
+    if _anchor_linvel_weight > 0.0:
+        args.env.rewards["motion_global_anchor_lin_vel"] = RewardTermCfg(
+            func=motion_global_anchor_lin_vel_error_exp,
+            weight=_anchor_linvel_weight,
+            params={"command_name": "motion", "std": _anchor_linvel_std},
+        )
+    print(
+        f"[d4b] anchor_linvel weight={_anchor_linvel_weight} "
+        f"std={_anchor_linvel_std}"
     )
 
     # 5) Eval-matched sampling (D2-proven).
