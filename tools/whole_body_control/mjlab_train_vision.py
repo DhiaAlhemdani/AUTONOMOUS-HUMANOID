@@ -449,8 +449,20 @@ def main() -> None:
     )
 
     # 5) Eval-matched sampling (D2-proven).
-    args.env.commands["motion"].sampling_mode = "start"
-    args.env.episode_length_s = 30.0
+    # Default "start" replays the first 30 s from frame 0 (matches the
+    # 1500-step gate eval). G1_PMT_SAMPLING_MODE=uniform overrides for
+    # full-clip generalisation training (random-start episodes across
+    # the whole reference; the start-only policy fails translating
+    # segments outside the opening window).
+    _sampling_mode = os.environ.get("G1_PMT_SAMPLING_MODE", "start")
+    args.env.commands["motion"].sampling_mode = _sampling_mode
+    args.env.episode_length_s = float(
+        os.environ.get("G1_PMT_EPISODE_LENGTH_S", "30.0")
+    )
+    print(
+        f"[d4b] sampling_mode={_sampling_mode} "
+        f"episode_length_s={args.env.episode_length_s}"
+    )
 
     # 6) obs sets for rsl_rl + PMT model classes (dotted paths resolve via
     #    rsl_rl resolve_callable; __main__'s dir is sys.path[0] so the
