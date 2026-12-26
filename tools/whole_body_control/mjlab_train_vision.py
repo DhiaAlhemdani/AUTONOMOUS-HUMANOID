@@ -448,6 +448,42 @@ def main() -> None:
         params={"command_name": "motion", "std": _joint_std},
     )
 
+    # 4b) Global-anchor (root path) pressure. Stock
+    # motion_global_root_pos is w0.5/std0.3: the exp kernel saturates
+    # to ~0 once horizontal drift exceeds ~1 m, and the stock
+    # anchor_pos termination is z-only (bad_anchor_pos_z_only). Under
+    # uniform sampling the policy can therefore learn a surviving
+    # gait-in-place (all body-relative rewards are translation-
+    # invariant) while anchor error grows to metres (evidence:
+    # style_s2_f_uniform train error_anchor_pos 4.46 m, global-root
+    # reward 0.044, eval window anchor final 8.09 m). Levers widen /
+    # strengthen the anchor kernel and optionally swap anchor_pos to
+    # the full-position termination (mdp.bad_anchor_pos) beyond an XY
+    # drift threshold. Defaults preserve stock behaviour.
+    _g_anchor_std = float(os.environ.get("G1_PMT_GLOBAL_ANCHOR_STD", "0.3"))
+    _g_anchor_weight = float(
+        os.environ.get("G1_PMT_GLOBAL_ANCHOR_WEIGHT", "0.5")
+    )
+    args.env.rewards["motion_global_root_pos"].weight = _g_anchor_weight
+    args.env.rewards["motion_global_root_pos"].params.setdefault(
+        "command_name", "motion"
+    )
+    args.env.rewards["motion_global_root_pos"].params["std"] = _g_anchor_std
+    _anchor_xy_thresh = float(os.environ.get("G1_PMT_ANCHOR_XY_THRESH", "0.0"))
+    _bad_anchor_pos = getattr(mdp, "bad_anchor_pos", None)
+    if _anchor_xy_thresh > 0.0 and _bad_anchor_pos is not None:
+        args.env.terminations["anchor_pos"].func = _bad_anchor_pos
+        args.env.terminations["anchor_pos"].params = {
+            "command_name": "motion",
+            "threshold": _anchor_xy_thresh,
+        }
+    elif _anchor_xy_thresh > 0.0:
+        print("[d4b] WARN mdp.bad_anchor_pos unavailable; keeping z-only anchor_pos")
+    print(
+        f"[d4b] global_anchor weight={_g_anchor_weight} std={_g_anchor_std} "
+        f"anchor_xy_thresh={_anchor_xy_thresh}"
+    )
+
     # 5) Eval-matched sampling (D2-proven).
     # Default "start" replays the first 30 s from frame 0 (matches the
     # 1500-step gate eval). G1_PMT_SAMPLING_MODE=uniform overrides for
