@@ -254,6 +254,21 @@ class PmtVisionActor(nn.Module):
         super().__init__()
         del obs_groups, obs_set, kwargs  # PMT groups/cfg are authoritative.
         self.inner = _build_inner(obs, num_actions)
+        # Gate-init lever (fresh runs): stock alpha=0 deadlocks the
+        # residual/vision branches from scratch (branch grads scale
+        # with tanh(alpha) ~ 0; measured absmax <= 0.06 after ~41k
+        # iters on the s2 style line). G1_PMT_GATE_ALPHA_INIT fills
+        # every gate alpha at construction so branches train from
+        # step 0; resume/eval loads overwrite from the checkpoint.
+        _gate_alpha_init = float(os.environ.get("G1_PMT_GATE_ALPHA_INIT", "0.0"))
+        if _gate_alpha_init != 0.0:
+            with torch.no_grad():
+                for _name, _mod in self.inner.named_modules():
+                    if _name.endswith(
+                        ("intent_gate", "residual_gate", "map_proprio_gate")
+                    ) and hasattr(_mod, "alpha"):
+                        _mod.alpha.fill_(_gate_alpha_init)
+            print(f"[pmt] gate alpha init={_gate_alpha_init} (fresh construction)")
         self._export_args = (obs, num_actions)
         self._params: tuple[torch.Tensor, torch.Tensor] | None = None
         # Registered for PmtVisionCritic (construct_algorithm builds actor first).

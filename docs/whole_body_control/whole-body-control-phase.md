@@ -1963,3 +1963,26 @@ full clip — overall s2 acceptance remains open; terrain stage
 paused until full-clip tracking + opened gates are demonstrated.
 All trainer levers default to stock behaviour; eval defaults
 unchanged apart from the added `[track]` anchor lines.
+
+**m_alpha05 result — hack FAILED/abandoned (recorded post-hoc):**
+alphas hacked to 0.5 barely moved in 2000 iters (intent mean
+0.4995/absmax 0.5026; residual mean 0.4917/absmax 0.5015 — pinned,
+not engaged), and the random residual pathway degraded the policy:
+window joint **0.9029** (anchor 1.6593/6.2469 m, rot 0.7557 rad,
+lin-vel 0.7669 m/s, ang-vel 0.8209 rad/s, dones 0, absmax 5.014);
+opening joint **1.334**, **318 dones all `ee_body_pos`** (r_wrist
+crossed median step 128, 16/16 envs); train reward 163.43 /
+ep len 1398 / joint err 0.8552 / anchor_pos err 4.1297. Post-hoc
+alpha hack on a converged gated-off policy does not work (branch
+weights are near-init noise; alpha/branch do not co-adapt in
+2000 iters). **Fallback implemented:** `G1_PMT_GATE_ALPHA_INIT`
+lever in `PmtVisionActor.__init__` (`pmt_vision_models.py`, default
+0.0 = stock; fresh construction only — resume/eval loads overwrite
+from checkpoint, so old checkpoints/eval stay compatible). Fresh
+gated retrain issued as `gated_scratch_a` (alpha init 1.0,
+sampling=start stage-1 recipe mirroring the proven scratch line:
+joint std 2.0, reset ±0.05, epochs 3, +3000) — gates must now
+co-train from step 0; stage-2 (uniform + anchor levers) follows
+only after stage-1 opening eval + gate diagnostic confirm engaged
+alphas. Best checkpoint remains `style_s2_i_anchorpos` until then;
+terrain stage stays paused.
