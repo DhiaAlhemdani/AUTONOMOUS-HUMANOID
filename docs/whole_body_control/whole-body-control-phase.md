@@ -1854,3 +1854,112 @@ cut; s2's opening 30 s is a 0.9 m loop - clip content, not a bug).
 imageio-ffmpeg = hard mjlab dependency; camera tracks env 0;
 1280×720 @ 25 fps; `--terrain` for the M6 material). scratch_e clip
 rendered and reviewed good by the user.
+
+### s2 style line (a–m): segment gate, full-clip generalisation, gate deadlock (2026-12-26/27)
+
+The line resumes `scratch_g` on `walk1_subject2_mjlab.npz`. Two eval
+protocols matter and must not be conflated: **opening** = full-clip
+first 1500 steps from frame 0 (what the D2-style gate measures);
+**window** = `walk1s2_walkwin_mjlab.npz` first 1500 steps (a later,
+translating segment; the honest overall-walk probe). Gate thresholds
+unchanged (joint < 0.3, body < 0.3, no fall). Zero-shot s2 baseline
+(scratch_g): joint 0.980, 32 wrist `ee_body_pos` deaths, 0 falls.
+
+**Opening-segment blocks (sampling=start, eval-matched):**
+
+| run | config delta | opening joint/body | dones | absmax |
+|---|---|---:|---:|---:|
+| style_s2_a (+3000) | resume scratch_g, joint std 2.0 | 0.457 / 0.027 | 0 | 5.118 |
+| style_s2_b (+3000) | resume a, std 2.0 | 0.390 / 0.024 | 0 | 5.580 |
+| style_s2_c (+3000) | resume b, std 2.0 | 0.371 / 0.024 | 0 | 6.172 |
+| style_s2_d_std1 (+2000) | resume c, **std 2.0 -> 1.0** | **0.290 / 0.022** | 0 | 6.606 |
+
+Train finals: a reward 142.25 / ep len 1460 / joint err 0.5780;
+b 149.89 / 1490.5 / 0.3372; c 154.50 / 1500 / 0.3392 (b->c eval
+-0.019 = noise, train flat -> plateau criteria hit); d_std1
+152.14 / 1492.4 / 0.2863. d_std1 **passes the opening-segment gate**
+(margin only 0.010; absmax creeping 5.12 -> 6.61). User video review:
+performing badly overall -> diagnostic eval of d_std1 on the window:
+joint **0.794**, body 0.060, **27 dones** (anchor_pos 7, ee 23),
+anchor 1.379/1.769 m, absmax 8.022; worst joints diffuse (elbows
+0.189, knees 0.183/0.179, ankles 0.164, wrists 0.161); lag negligible
+(k=+1: 0.787 vs k=0: 0.794). **Root cause:** trainer hard-codes
+eval-matched `sampling_mode="start"` + 30 s episodes
+(`mjlab_train_vision.py`), so the line only ever trained/evaluated
+the first 30 s (s2's opening loop). Lever added (`00629e6`):
+`G1_PMT_SAMPLING_MODE` (default `start` = stock behaviour).
+
+**Full-clip generalisation blocks (window eval unless noted):**
+
+| run | config delta | window joint/body | dones | anchor mean/final | opening joint |
+|---|---|---:|---:|---:|---:|
+| e_uniform (+2000) | resume d, uniform, std1.0, entropy 0.01 | 0.599 / 0.044 | 0 | 2.415/10.136 m | — |
+| f_uniform (+3000) | resume e, same | 0.539 / 0.040 | 0 | 2.189/8.090 m | 0.449 |
+| g_anchor (+2000) | resume f, global-anchor w2/std1 + XY-term 1.5 m | 0.671 / 0.047 | 0 | 2.259/7.436 m | 0.540 (1 death) |
+| h_anchorvel (+2000) | resume f, global w1/std1 + **anchor lin-vel reward** w1/std1, no XY-term | 0.549 / 0.039 | 0 | 1.162/3.731 m | 0.466 |
+| i_anchorpos (+2000) | resume h, global **w2/std0.5** | 0.525 / 0.038 | 0 | 1.057/3.464 m | 0.446 |
+| j_adaptive (+2000) | resume i, **adaptive** sampling | 0.516 / 0.036 | 0 | 2.402/9.896 m | 0.458 |
+
+Findings in order: uniform sampling fixed survival (27 -> 0 dones)
+and joint (0.794 -> 0.599 -> 0.539) but exposed gait-in-place root
+drift (train `error_anchor_pos` 4.455, global-root reward 0.044 in
+f). Stock wiring cause: `motion_global_root_pos` w0.5/std0.3
+saturates ~1 m and stock `anchor_pos` termination is **z-only**
+(`bad_anchor_pos_z_only`), so horizontal drift never terminates.
+Levers added (`400a7b9`): `G1_PMT_GLOBAL_ANCHOR_WEIGHT/STD`,
+`G1_PMT_ANCHOR_XY_THRESH` (full-position `bad_anchor_pos`).
+`g_anchor` FAILED/abandoned: XY-term 1.5 m collapsed training
+(ep len 497.5, reward 48.45, joint rewards collapsed) and eval
+joint/anchor did not improve. Dense anchor lin-vel reward added
+(`99b02cc`, opt-in `G1_PMT_ANCHOR_LINVEL_WEIGHT/STD`): `h` improved
+train anchor lin-vel err 0.888 -> 0.555 and eval anchor ~halved
+with ep len 1459 (no collapse); `i` tightening gave only marginal
+gains (plateau). `j_adaptive` FAILED/abandoned: sampling barely
+concentrated (entropy 0.984, top1 prob 0.0156), window anchor
+regressed to 2.402/9.896 m.
+
+**Orientation diagnosis (on i_anchorpos, window):** anchor_rot
+mean/final **0.3935/0.4464 rad** (~23°), anchor_lin_vel
+**0.4901/0.6033 m/s**, anchor_ang_vel **1.0268/1.0240 rad/s**
+(joint 0.5229, anchor 1.0173/3.1495, body 0.0373) — heading/velocity
+mismatch confirmed as the drift driver. Eval diagnostics +
+orientation levers added (`5129a9c`): eval prints `[track]
+anchor_rot/lin_vel/ang_vel`; trainer gains
+`G1_PMT_GLOBAL_ANCHOR_ORI_WEIGHT/STD` and opt-in
+`G1_PMT_ANCHOR_ANGVEL_WEIGHT/STD`.
+
+**Stopped blocks (no final eval; superseded):** `k_orient`
+(resume i, ori w2/std1 + ang-vel w1/std1.5) stopped by user during
+the run — live performance plateaued like prior blocks.
+`l_cleanreset` (k recipe + joint reset range lever `5437f4e`:
+`G1_PMT_JOINT_RESET_RANGE`, default ±0.52 stock) stopped at ~497
+iters per pre-agreed early-stop rule (train joint err 0.6111,
+anchor_rot 1.1154, anchor_lin_vel 0.7354; reward 185.08 inflated
+by new ori/ang-vel terms) — **clean-reset hypothesis falsified**
+(stock MotionCommand adds uniform ±0.52 rad to every joint at
+every reset; eval starts clean).
+
+**Gate deadlock found (decisive):** gate diagnostic on
+`i_anchorpos` (~41k cumulative iters): `intent_gate.alpha` mean
+**-0.0036** / absmax **0.0575**; `residual_gate.alpha` mean
+**-0.0015** / absmax **0.0452**. With GatedResidual, branch grads
+scale with `tanh(alpha)` ≈ 0 (ReZero): the residual/vision pathway
+never opened in the whole scratch/style line — the policy trained
+as a plain proprio MLP, capping tracking at the observed plateau
+and voiding any perceptive (terrain) claim. **Hack prepared:**
+alphas filled to 0.5 in a copy of the i checkpoint
+(`~/PMT/logs/rsl_rl/d4b_vision/hacked_alpha05/model_40985.pt`,
+script output confirmed); `style_s2_m_alpha05` launched (+2000,
+resume hacked ckpt; uniform, reset ±0.05, joint std1.0, global
+w2/std0.5, lin-vel w1/std1, ori w2/std1, ang-vel w1/std1.5) —
+**results pending at recording time**. Fallback if alphas collapse
+back to ~0 or joint stays >0.8: fresh retrain with gate-init fixed
+in the trainer (alpha init ~1.0 from step 0).
+
+**Status:** best checkpoint = `style_s2_i_anchorpos` (window
+0.525, opening 0.446, 0 dones; anchor still 1.057/3.464 m). The
+d_std1 opening-segment pass (0.290) does **not** generalise to the
+full clip — overall s2 acceptance remains open; terrain stage
+paused until full-clip tracking + opened gates are demonstrated.
+All trainer levers default to stock behaviour; eval defaults
+unchanged apart from the added `[track]` anchor lines.
