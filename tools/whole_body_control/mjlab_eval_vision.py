@@ -143,6 +143,8 @@ def main() -> int:
             raise ValueError(f"expected 29 joints, got {len(joint_names)}")
     except Exception:
         joint_names = [f"j{i}" for i in range(29)]
+    from mjlab.utils.lab_api.math import quat_error_magnitude
+
     jq_acc = torch.zeros(len(joint_names), dtype=torch.float64)
     ref_j_hist: list[torch.Tensor] = []
     rob_j_hist: list[torch.Tensor] = []
@@ -152,6 +154,9 @@ def main() -> int:
     je: list[float] = []
     ae: list[float] = []
     be: list[float] = []
+    are: list[float] = []
+    alve: list[float] = []
+    aave: list[float] = []
     total_dones = 0
     timeouts = 0
     term_counts: dict[str, int] = {}
@@ -202,6 +207,21 @@ def main() -> int:
                     cmd.body_pos_relative_w - cmd.robot_body_pos_w, dim=-1
                 ).mean().item()
             )
+            are.append(
+                quat_error_magnitude(
+                    cmd.anchor_quat_w, cmd.robot_anchor_quat_w
+                ).mean().item()
+            )
+            alve.append(
+                torch.norm(
+                    cmd.anchor_lin_vel_w - cmd.robot_anchor_lin_vel_w, dim=-1
+                ).mean().item()
+            )
+            aave.append(
+                torch.norm(
+                    cmd.anchor_ang_vel_w - cmd.robot_anchor_ang_vel_w, dim=-1
+                ).mean().item()
+            )
             jq_acc += (
                 cmd.joint_pos - cmd.robot_joint_pos
             ).abs().mean(dim=0).double().cpu()
@@ -211,9 +231,13 @@ def main() -> int:
     env.close()
 
     je_a, ae_a, be_a = np.array(je), np.array(ae), np.array(be)
+    are_a, alve_a, aave_a = np.array(are), np.array(alve), np.array(aave)
     print(f"[track] joint_pos err  mean={je_a.mean():.4f} rad  final={je_a[-1]:.4f}")
     print(f"[track] anchor_pos err mean={ae_a.mean():.4f} m   final={ae_a[-1]:.4f}")
     print(f"[track] body_pos  err  mean={be_a.mean():.4f} m   final={be_a[-1]:.4f}")
+    print(f"[track] anchor_rot err mean={are_a.mean():.4f} rad  final={are_a[-1]:.4f}")
+    print(f"[track] anchor_lin_vel err mean={alve_a.mean():.4f} m/s  final={alve_a[-1]:.4f}")
+    print(f"[track] anchor_ang_vel err mean={aave_a.mean():.4f} rad/s  final={aave_a[-1]:.4f}")
     n = len(je_a)
     blocks = 10
     seg = max(1, n // blocks)

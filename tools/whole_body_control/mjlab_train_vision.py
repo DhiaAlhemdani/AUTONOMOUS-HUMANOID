@@ -381,6 +381,17 @@ def motion_global_anchor_lin_vel_error_exp(
     return torch.exp(-error / std**2)
 
 
+def motion_global_anchor_ang_vel_error_exp(
+    env, command_name: str, std: float
+) -> torch.Tensor:
+    command = env.command_manager.get_term(command_name)
+    error = torch.sum(
+        torch.square(command.anchor_ang_vel_w - command.robot_anchor_ang_vel_w),
+        dim=-1,
+    )
+    return torch.exp(-error / std**2)
+
+
 # ---------------------------------------------------------------------------
 # Runner: warm start on fresh runs (mjlab's stock load handles our saves)
 # ---------------------------------------------------------------------------
@@ -511,6 +522,37 @@ def main() -> None:
     print(
         f"[d4b] anchor_linvel weight={_anchor_linvel_weight} "
         f"std={_anchor_linvel_std}"
+    )
+    # Orientation pressure (heading drift). Stock
+    # motion_global_root_ori is w0.5/std0.4 (saturates when rot err
+    # ~0.8 rad); training anchor_rot/ang_vel errors stayed ~0.83/1.89
+    # across the uniform line while anchor_pos drift persisted.
+    # G1_PMT_GLOBAL_ANCHOR_ORI_WEIGHT/STD override the stock ori term;
+    # G1_PMT_ANCHOR_ANGVEL_WEIGHT > 0 adds a dense anchor angular-
+    # velocity reward (default off / stock behaviour otherwise).
+    _g_anchor_ori_weight = float(
+        os.environ.get("G1_PMT_GLOBAL_ANCHOR_ORI_WEIGHT", "0.5")
+    )
+    _g_anchor_ori_std = float(os.environ.get("G1_PMT_GLOBAL_ANCHOR_ORI_STD", "0.4"))
+    args.env.rewards["motion_global_root_ori"].weight = _g_anchor_ori_weight
+    args.env.rewards["motion_global_root_ori"].params.setdefault(
+        "command_name", "motion"
+    )
+    args.env.rewards["motion_global_root_ori"].params["std"] = _g_anchor_ori_std
+    _anchor_angvel_weight = float(
+        os.environ.get("G1_PMT_ANCHOR_ANGVEL_WEIGHT", "0.0")
+    )
+    _anchor_angvel_std = float(os.environ.get("G1_PMT_ANCHOR_ANGVEL_STD", "1.5"))
+    if _anchor_angvel_weight > 0.0:
+        args.env.rewards["motion_global_anchor_ang_vel"] = RewardTermCfg(
+            func=motion_global_anchor_ang_vel_error_exp,
+            weight=_anchor_angvel_weight,
+            params={"command_name": "motion", "std": _anchor_angvel_std},
+        )
+    print(
+        f"[d4b] global_anchor_ori weight={_g_anchor_ori_weight} "
+        f"std={_g_anchor_ori_std} anchor_angvel weight={_anchor_angvel_weight} "
+        f"std={_anchor_angvel_std}"
     )
 
     # 5) Eval-matched sampling (D2-proven).
