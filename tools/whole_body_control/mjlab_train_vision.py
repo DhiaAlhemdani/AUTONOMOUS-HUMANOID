@@ -571,6 +571,20 @@ def main() -> None:
         f"episode_length_s={args.env.episode_length_s}"
     )
 
+    # Reset joint perturbation. Stock MotionCommand adds
+    # uniform(joint_position_range) (default ±0.52 rad) to EVERY joint
+    # at every reset, while eval starts clean on the reference.
+    # Random-start training therefore spends much of its capacity
+    # recovering from perturbed mid-gait starts (uniform/adaptive
+    # plateau ~0.52-0.55 joint across reward levers). Override with
+    # G1_PMT_JOINT_RESET_RANGE (default 0.52 = stock).
+    _joint_reset_range = float(os.environ.get("G1_PMT_JOINT_RESET_RANGE", "0.52"))
+    args.env.commands["motion"].joint_position_range = (
+        -_joint_reset_range,
+        _joint_reset_range,
+    )
+    print(f"[d4b] joint_reset_range=±{_joint_reset_range}")
+
     # 6) obs sets for rsl_rl + PMT model classes (dotted paths resolve via
     #    rsl_rl resolve_callable; __main__'s dir is sys.path[0] so the
     #    sibling module pmt_vision_models is importable).
