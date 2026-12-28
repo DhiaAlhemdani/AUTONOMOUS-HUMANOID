@@ -2072,3 +2072,25 @@ evaluation (opening + window + anchor) mandatory after it before
 any continuation. Best checkpoint remains
 `style_s2_i_anchorpos` until the gated line surpasses it on both
 segments; terrain stays paused.
+
+**gated_uniform_a full eval (+3000 resume c; combined changes) —
+split result:** window joint **0.7306** / body 0.0543 / **dones 0**
+(vs c window 1.1091 / 22 dones: uniform generalisation works);
+anchor 1.6493/5.8049 m, rot 0.5946/1.0555 rad, lin-vel
+0.7826/0.9826 m/s, ang-vel 0.8252/0.9820 rad/s, absmax 6.217.
+Opening joint 0.6782 / body 0.0423 (vs c 0.6640; reset-masked),
+anchor 0.1075/0.1659 m, rot 0.2354 rad, lin-vel 0.1654 m/s —
+but **dones 1179** (survival collapsed on the opening segment;
+user video of uniform_a shows mesh+robot stuttering = repeated
+episode resets). Earlier user video of gated_scratch_c: tracks +
+survives the opening loop but no sustained forward translation
+(expected pre-uniform; opening segment content is a tight loop).
+Combined-change shock suspected (std1.0 polish + anchor
+w2/std0.5 stacked on uniform). Next: opening terminations-by-type
+rerun to confirm the failing term, then a gentle uniform-only
+block from gated_scratch_c (stage-1 std2.0/anchor settings kept,
+single-variable change) — gated_uniform_a checkpoint not
+continued unless the type diagnostic says otherwise. Best
+opening-survival gated checkpoint remains gated_scratch_c
+(opening dones 0); best overall remains `style_s2_i_anchorpos`;
+terrain stays paused.
