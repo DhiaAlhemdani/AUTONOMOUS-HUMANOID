@@ -2094,3 +2094,15 @@ continued unless the type diagnostic says otherwise. Best
 opening-survival gated checkpoint remains gated_scratch_c
 (opening dones 0); best overall remains `style_s2_i_anchorpos`;
 terrain stays paused.
+
+**uniform_a opening termination type (rerun):** dones 1307, all
+`ee_body_pos`; first-death median step 12 (min 11, max 14 — every
+env); `l_wrist_yaw` crossed first at median step 35 (12/16 envs),
+all other ee never crossed. Left-wrist dip in the opening
+transient under the combined-change policy — confirms the shock
+diagnosis. Next block `gated_uniform_b` (+2000, resume
+gated_scratch_c): **uniform-only** change from stage-1 settings
+(joint std 2.0, global anchor w1/std1, lin-vel w1/std1, ori
+w2/std1, ang-vel w1/std1.5, reset ±0.05); full evaluation
+(opening + window) mandatory after it. gated_uniform_a checkpoint
+abandoned.
