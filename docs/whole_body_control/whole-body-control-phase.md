@@ -2036,3 +2036,20 @@ joint plateaued, next levers are entropy-jitter reduction and
 joint-std polish (2.0 -> 1.0, cf. d_std1). Best checkpoint
 remains `style_s2_i_anchorpos` (opening 0.446) until the gated
 line surpasses it; terrain stays paused.
+
+**gated_scratch_c result (+3000, same recipe; 9000 cumulative;
+eval only pasted):** opening joint **0.6640** (final 0.5292) /
+body 0.0471 / dones 0 / absmax 7.391, mean|a| 0.874; anchor pos
+0.2893/0.2186 m, **rot 0.2192/0.3567 rad** (from b's 1.6730 —
+loop-segment heading fixed), lin-vel 0.1936/0.0564 m/s, ang-vel
+0.3193/0.2289 rad/s. Segments uniform 0.55–0.80 (no blowup block);
+worst joints now leg pitch (L ankle_pitch 0.197, R hip_pitch
+0.160, L hip_pitch 0.145, R ankle_pitch 0.138); lag negligible
+(k=+1 0.6629 ≈ k=0 0.6640). Read: descent resumed (b->c -0.104,
+beyond noise; ahead of old scratch_c 0.712 @9000 cumulative) —
+not a plateau, so the pre-agreed lever switch does not trigger
+yet. Continuation: `gated_scratch_d` (+3000, identical recipe);
+joint-std 2.0 -> 1.0 polish after d if joint stalls in the
+0.55–0.60 band (cf. d_std1 on the old line). Best checkpoint
+remains `style_s2_i_anchorpos` (opening 0.446) until the gated
+line surpasses it; terrain stays paused.
