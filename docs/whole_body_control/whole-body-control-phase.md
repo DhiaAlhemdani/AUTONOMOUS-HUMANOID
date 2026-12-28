@@ -1986,3 +1986,29 @@ co-train from step 0; stage-2 (uniform + anchor levers) follows
 only after stage-1 opening eval + gate diagnostic confirm engaged
 alphas. Best checkpoint remains `style_s2_i_anchorpos` until then;
 terrain stage stays paused.
+
+**gated_scratch_a result (fresh, +3000; alpha-init 1.0, start
+sampling, joint std 2.0, reset ±0.05, anchor levers on from step 0:
+global w1/std1, lin-vel w1/std1, ori w2/std1, ang-vel w1/std1.5):**
+train final reward 6.85 / ep len **127.19** / action std 0.81
+(terminations: ee_body_pos 3.042 ankles-only, anchor_pos 1.667;
+train joint err 1.8618, anchor_pos err 0.7439, anchor_rot 0.7338,
+anchor_lin_vel 1.4754, anchor_ang_vel 3.1063). Eval opening:
+joint **0.708** / body 0.036 / dones 160 / absmax 5.069; anchor
+metrics strong on the loop segment (pos 0.0523 m, rot 0.1392 rad,
+lin-vel 0.1021 m/s, ang-vel 0.3287 rad/s). Eval window: joint
+1.468 / body 0.076 / dones 2679 (unseen segment at stage 1;
+anchor_pos 0.0244 m is reset-masked by constant terminations).
+Gate diagnostic: intent alpha mean **1.0083**/absmax 1.0240,
+residual mean **0.9988**/absmax 1.0043 — alphas moved only ±0.02
+(alpha learning is slow everywhere; engagement is via branch
+gradients ∝ tanh(1.0) = 0.76 from step 0, vs ≈0.0 previously).
+Read: **ahead of the old scratch trajectory** at equal iters
+(old scratch_a @3000: ep len 6.00 death trap pre-curriculum;
+scratch_b @6000 cumulative: ep 121.77, eval joint 0.835 / 144
+dones) — ankles-only training + clean resets + anchor-from-step-0
+avoid the death trap. Continuation: `gated_scratch_b` (+3000,
+same recipe) until ep len >>1000 and opening deaths -> 0
+(scratch_c analogue), then joint-std polish and uniform stage-2.
+Best checkpoint remains `style_s2_i_anchorpos` until gated line
+surpasses it; terrain stays paused.
