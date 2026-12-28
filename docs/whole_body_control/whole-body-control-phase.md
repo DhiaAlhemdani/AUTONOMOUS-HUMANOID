@@ -2053,3 +2053,22 @@ joint-std 2.0 -> 1.0 polish after d if joint stalls in the
 0.55–0.60 band (cf. d_std1 on the old line). Best checkpoint
 remains `style_s2_i_anchorpos` (opening 0.446) until the gated
 line surpasses it; terrain stays paused.
+
+**Full evaluation of gated_scratch_c (new protocol: identical
+ladder block d cancelled by user; full eval after every run):**
+window joint **1.1091** / body 0.0780 / dones 22 / absmax 7.393;
+anchor pos 1.9074/2.2885 m, rot 1.2768/0.7948 rad, lin-vel
+0.9556/1.0822 m/s, ang-vel 1.3691/1.1719 rad/s — unseen-segment
+failure expected at stage 1 (survival vs gated_a window's 2679
+dones greatly improved). Gates @c: intent mean 1.0107/absmax
+1.0284, residual mean 0.9935/absmax 1.0180 (alpha movement is
+always slow; engagement is via branch gradients ∝ tanh(1.0)
+from step 0). Next single targeted block `gated_uniform_a`
+(+3000, resume c): **uniform sampling + joint std 1.0 polish +
+i/k anchor settings** (global w2/std0.5, lin-vel w1/std1, ori
+w2/std1, ang-vel w1/std1.5), reset ±0.05 — combined changes
+(time-efficient; each lever proven on the old line), with full
+evaluation (opening + window + anchor) mandatory after it before
+any continuation. Best checkpoint remains
+`style_s2_i_anchorpos` until the gated line surpasses it on both
+segments; terrain stays paused.
