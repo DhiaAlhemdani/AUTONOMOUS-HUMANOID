@@ -2012,3 +2012,27 @@ same recipe) until ep len >>1000 and opening deaths -> 0
 (scratch_c analogue), then joint-std polish and uniform stage-2.
 Best checkpoint remains `style_s2_i_anchorpos` until gated line
 surpasses it; terrain stays paused.
+
+**gated_scratch_b result (+3000, same recipe; 6000 cumulative):**
+train final reward **110.48** / ep len **1428.29** / action std
+0.66 (all terminations time_out; ee/anchor 0.0); train joint err
+**0.7740** (from 1.8618), anchor_pos err 1.4774, anchor_rot
+0.8794, anchor_lin_vel 0.4266, anchor_ang_vel 1.9290; rewards:
+body_pos 0.9443, joint_pos 1.2150, global lin-vel 0.8313, global
+ori 1.2684, global pos 0.4866, ang-vel 0.3413; **action_rate_l2
+-2.5469 (jitter watch)**. Eval opening: joint **0.7680** / body
+0.0525 / **dones 0** / absmax 6.031, mean|a| 0.841; anchor pos
+0.3710/0.4502 m, **rot 1.6730/2.6372 rad** (heading diverges on
+the loop segment), lin-vel 0.2144/0.0525 m/s, ang-vel
+0.4857/0.2668 rad/s. Read: survival breakthrough at scratch_c
+level by 6000 cumulative (old line needed 9000: ep 1423, dones 0,
+joint 0.712; gated_b joint 0.768 is comparable/slightly worse),
+but deterministic joint did not improve vs gated_a (0.708) —
+high action std (0.66, entropy loss 29.2) + jittery actions +
+loop-segment heading error are the watch items. Continuation:
+`gated_scratch_c` (+3000, same recipe) to consolidate (old ladder
+improved c->d 0.712 -> 0.610); if action_rate stays ~-2.5 with
+joint plateaued, next levers are entropy-jitter reduction and
+joint-std polish (2.0 -> 1.0, cf. d_std1). Best checkpoint
+remains `style_s2_i_anchorpos` (opening 0.446) until the gated
+line surpasses it; terrain stays paused.
