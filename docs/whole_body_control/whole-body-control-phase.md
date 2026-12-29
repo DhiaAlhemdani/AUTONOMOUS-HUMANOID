@@ -2296,3 +2296,10 @@ order). Can stop/eval/resume at saved checkpoints (cumulative
 index). Judge: window joint/rot/lin-vel + dones, training
 curve; opening eval after polish only. Best overall remains
 `style_s2_i_anchorpos`; terrain stays paused.
+
+**Visual confirmation (owner-rendered video of
+gated_uniform_b, window clip):** matches the numeric
+diagnosis — stiff knees / short stride / treadmill-in-place,
+arms comparatively fine. Legs-dominance confirmed visually and
+numerically; `gated_long_a` launched from b per recipe above.
+Best overall remains `style_s2_i_anchorpos`; terrain paused.
