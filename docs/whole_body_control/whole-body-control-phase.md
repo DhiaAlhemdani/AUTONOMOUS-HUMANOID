@@ -2274,3 +2274,25 @@ Reading: undertraining + flat std2.0 precision kernel fits a
 uniform plateau; worst-joint distribution decides whether arm
 joints need targeted weight or general iterations suffice.
 Best overall remains `style_s2_i_anchorpos`; terrain paused.
+
+**b worst-joints rerun (corrected grep) + long-run decision:**
+window joint 0.9150 (rerun variance ~noise); worst mean |dq|:
+left_knee 0.252, right_knee 0.216, right_hip_pitch 0.190,
+right_ankle_pitch 0.190, left_hip_pitch 0.185, left_hip_yaw
+0.181, right_hip_roll 0.155, left_hip_roll 0.154 rad — **legs
+dominate, arms absent from worst-8**; lag synchronous (k=+1
+0.9136 vs k=0 0.9150, marginal); actions absmax 6.790 /
+mean|a| 0.837 still spiky. Read: general gait-phase precision
+plateau (knee swing amplitude), not arm targeting, not phase
+lag. Decision — ONE frozen long run `gated_long_a` (+6000
+resume gated_uniform_b): uniform, **joint std 1.0 set upfront**
+(vs std2.0 freeze: uniform_c's +2000 already showed std1.0
+window -0.176; at ~0.2 rad/joint the std2.0 kernel gradient is
+~4x weaker, matching the plateau; old-line std1.0 also best
+opening 0.290), stage-1 anchors, ep30, stock entropy, reset
+±0.05, epochs 3. Standing-start transient deliberately deferred
+to a short start-polish AFTER walking is learned (curriculum
+order). Can stop/eval/resume at saved checkpoints (cumulative
+index). Judge: window joint/rot/lin-vel + dones, training
+curve; opening eval after polish only. Best overall remains
+`style_s2_i_anchorpos`; terrain stays paused.
