@@ -2106,3 +2106,21 @@ gated_scratch_c): **uniform-only** change from stage-1 settings
 w2/std1, ang-vel w1/std1.5, reset ±0.05); full evaluation
 (opening + window) mandatory after it. gated_uniform_a checkpoint
 abandoned.
+
+**gated_uniform_b full eval (+2000 resume c, uniform-only):**
+window joint **0.9123** / body 0.0642 / **dones 0** (vs c window
+1.1091 / 22 dones); anchor 1.8079/7.2412 m, rot 0.6585/1.6756 rad,
+lin-vel 0.9077/1.3071 m/s, ang-vel 0.8002/0.6852 rad/s, absmax
+6.811. Opening joint 0.718 / body 0.047 / **dones 82, all
+`ee_body_pos`** (first-death median step 12; `l_wrist_yaw`
+crossed median step 24 in 5/16 envs; lag k=0 best) — the
+left-wrist initial-transient dip persists under uniform training
+even with stage-1 settings (c: 0 dones; uniform_a: 1307), though
+vastly reduced. Training final block not pasted. Read: uniform
+alone fixes window survival and improves window joint -0.197,
+but opening wrist holding needs the polish lever. Next single
+block `gated_uniform_c` (+2000 resume b): **joint std 2.0 -> 1.0
+only** (uniform + stage-1 anchor settings kept; cf. d_std1 held
+wrists at dones 0 on the old line); full evaluation mandatory
+after it. Best overall remains `style_s2_i_anchorpos` (opening
+0.446 / window 0.525, dones 0 both); terrain stays paused.
