@@ -2256,3 +2256,21 @@ merged; work resumes from the merged result with the
 untruncated gated_uniform_b eval, then the frozen long run.
 Best overall remains `style_s2_i_anchorpos` (opening 0.446 /
 window 0.525, dones 0 both); terrain stays paused.
+
+**Merge done + b window seg-diagnosis (new branch off
+`18e4dcf`):** PR #17 merged to main (merge commit `18e4dcf`);
+work resumed on a fresh branch from it. Untruncated window
+eval of gated_uniform_b: joint mean 0.9125 / final 0.8427, body
+(rel) 0.0646, anchor 1.7842/6.9080 m (gait-in-place confirmed),
+rot 0.6506/1.5985, lin-vel 0.8995/1.2283, ang-vel
+0.7890/0.6096, dones 0. [seg] joint-L2 blocks: 0-150: 0.7767
+(best), 150-300: 0.9545, 300-450: 1.0415 (peak), then 0.80-0.98
+plateau to 1350-1500: 0.8544 — **stable plateau, no divergence**
+(cf. final < mean): a coarse-gait policy uniformly imprecise,
+not a transient or blow-up failure. [joints] worst-8 list was
+cut by a bad grep pattern (`rad)` vs `rad`); re-run with
+corrected grep requested before freezing the long-run recipe.
+Reading: undertraining + flat std2.0 precision kernel fits a
+uniform plateau; worst-joint distribution decides whether arm
+joints need targeted weight or general iterations suffice.
+Best overall remains `style_s2_i_anchorpos`; terrain paused.
