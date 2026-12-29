@@ -2167,3 +2167,21 @@ first 150 frames vs window) to decide between adaptive-focus vs
 smoothing levers — no new training block until that lands.
 Best overall remains `style_s2_i_anchorpos` (opening 0.446 /
 window 0.525, dones 0 both); terrain stays paused.
+
+**Reference wrist-margin diagnostic (user-run, decisive):**
+opening (full s2 frames 0–150) l_wrist_yaw min **0.735** / mean
+1.014 (z0 1.131, z12 1.098), r_wrist min 0.732 / mean 1.048;
+window (walkwin frames 0–150) l_wrist min **0.669** / mean 0.722,
+r_wrist min 0.693 / mean 0.717. Margins over the 0.25 m ee
+threshold are ~0.42–0.49 m — **knife-edge ruled out**; the
+step-11 wrist dips under uniform-trained policies are policy
+action error (deterministic actions are spiky: absmax ~7,
+mean|a| ~0.9, gated-line training action_rate_l2 -2.55 at
+gated_scratch_b), not reference geometry. Next single block
+`gated_uniform_e` (+2000 resume gated_uniform_b): **entropy
+coef 0.005 -> 0.001 only** (uniform, std2.0, stage-1 anchor
+settings, ep30, reset ±0.05) to smooth actions / decay action
+std; judged on unchanged 30 s opening+window full evals
+(targets: opening dones -> 0, first-death >> step 12, window
+joint <= 0.912 kept). Best overall remains
+`style_s2_i_anchorpos`; terrain stays paused.
