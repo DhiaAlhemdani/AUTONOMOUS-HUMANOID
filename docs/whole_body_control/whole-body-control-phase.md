@@ -2185,3 +2185,28 @@ std; judged on unchanged 30 s opening+window full evals
 (targets: opening dones -> 0, first-death >> step 12, window
 joint <= 0.912 kept). Best overall remains
 `style_s2_i_anchorpos`; terrain stays paused.
+
+**gated_uniform_e full eval (+2000 resume b; entropy 0.001
+only) — smoothing hypothesis failed:** opening joint 0.721 /
+body 0.042 but **dones 1867, all `ee_body_pos`** (first-death
+median step 12, range 9–14, every env; `l_wrist_yaw` crossed
+median step 40 in 16/16 envs, r_wrist never; absmax 6.864,
+mean|a| 0.985 — deterministic actions got larger, not smoother;
+lag k=0 best). Window joint 0.8274 / body 0.0581 / dones 0 (vs b
+0.9123/0: modest gain kept); anchor 1.8082/6.5640 m, rot
+0.8737/1.3885 rad, lin-vel 0.8940/1.3080 m/s, ang-vel
+0.8003/0.5253 rad/s, absmax 6.636. Training final block not
+pasted. Read across uniform variants (b: 82 dones, c: 1978,
+d/ep15: 1396, e: 1867 — all first-death ~step 11–12): the
+opening failure is **frame-0 standing-start forgetting** under
+uniform sampling (frame-0 starts ~0.1% of episodes; the
+zero-history, arms-high initial transient at ~1.1 m wrist height
+is rehearsed every episode only in start mode, cf.
+gated_scratch_c opening dones 0), not exploration jitter and not
+reference geometry (margins ~0.45 m). Next block
+`gated_startpolish_a` (+1500 resume e): **sampling uniform ->
+start only** (entropy 0.001, std2.0, stage-1 anchor settings,
+ep30, reset ±0.05 kept) to re-specialize the transient in a
+short block; full evaluation after it (targets: opening dones
+-> 0, window joint kept <0.95 with dones 0). Best overall
+remains `style_s2_i_anchorpos`; terrain stays paused.
