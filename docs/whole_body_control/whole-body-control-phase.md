@@ -2124,3 +2124,24 @@ only** (uniform + stage-1 anchor settings kept; cf. d_std1 held
 wrists at dones 0 on the old line); full evaluation mandatory
 after it. Best overall remains `style_s2_i_anchorpos` (opening
 0.446 / window 0.525, dones 0 both); terrain stays paused.
+
+**gated_uniform_c full eval (+2000 resume b; joint std 1.0 only)
+— frontier confirmed:** window joint **0.7359** / body 0.0538 /
+dones 0 (vs b 0.9123/0: joint -0.176, survival kept); anchor
+1.9485/4.6340 m, rot 1.4525/0.7791 rad, lin-vel 0.9492/0.9008 m/s,
+ang-vel 0.8181/0.7764 rad/s, absmax 7.136. Opening joint 0.704 /
+body 0.046 (reset-masked, ~b's 0.718) but **dones 1978, all
+`ee_body_pos`** (first-death median step 11, range 10–12 — every
+env; `l_wrist_yaw` median 48 and `r_wrist_yaw` median 124, both
+16/16 envs; ankles never); lag k=0 now strictly best. Training
+final block not pasted. Read: std1.0 polish trades window joint
+for opening wrist survival (cf. uniform_a 1307 dones); the
+opening initial-transient wrist dip (~0.22 s) is the blocker for
+the std1.0 line, while std2.0 `gated_uniform_b` (82 dones) is the
+safer base. Next single-variable block `gated_uniform_d`
+(+2000 resume b): **episode length 30 s -> 15 s only** (uniform,
+std2.0, stage-1 anchor settings, reset ±0.05) — more resets/start
+diversity per hour = more spawn-transient practice; judged on
+unchanged 30 s opening+window evals. gated_uniform_c checkpoint
+abandoned as a base (kept as window-joint reference 0.736).
+Best overall remains `style_s2_i_anchorpos`; terrain paused.
