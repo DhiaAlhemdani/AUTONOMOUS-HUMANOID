@@ -2256,3 +2256,9 @@ merged; work resumes from the merged result with the
 untruncated gated_uniform_b eval, then the frozen long run.
 Best overall remains `style_s2_i_anchorpos` (opening 0.446 /
 window 0.525, dones 0 both); terrain stays paused.
+
+**Merge done:** PR #17 merged to `main` (merge commit
+`18e4dcf`, 2026-12-29); session branch now 0 commits ahead of
+main. Work resumes with the untruncated gated_uniform_b eval,
+then one frozen long run from b. Best overall remains
+`style_s2_i_anchorpos`; terrain stays paused.
