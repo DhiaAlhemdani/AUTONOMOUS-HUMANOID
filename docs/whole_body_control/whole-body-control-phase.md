@@ -2210,3 +2210,40 @@ ep30, reset ±0.05 kept) to re-specialize the transient in a
 short block; full evaluation after it (targets: opening dones
 -> 0, window joint kept <0.95 with dones 0). Best overall
 remains `style_s2_i_anchorpos`; terrain stays paused.
+
+**Diagnosis (why the gated line feels stuck) — code-verified:**
+(1) *Undertraining + recipe churn is the main cause.* Gated line
+has ~11k cumulative iterations from scratch vs ~41k for the old
+line (s1 prior + s2 blocks); each of the 5 uniform variants
+changed one lever and paid a forgetting cost on the other
+segment (b: opening 82 dones; c/std1: 1978; d/ep15: 1396;
+e/ent: 1867 — all first-death ~step 11-12). The gated line IS
+improving with iterations (opening 0.708->0.768->0.664 over
+scratch a/b/c); it has never had a long frozen run. (2) *Clip is
+harder but trackable:* subject2 is real translating walking
+(0.77-0.84 m/s, p95 1.36, net 7.4 m, large arm swing) vs PMT's
+gentler stock clip — but the dead-gate proprio line reached
+opening 0.446 / window 0.525, dones 0 both, on this exact clip,
+so it is a multiplier, not a wall. (3) *Diagnostics partially
+misleading:* eval `body_pos err` is root-relative
+(`body_pos_relative_w - robot_body_pos_w`), so body 0.05 m
+coexists with anchor 1.8 m / marching-in-place — the PHASE gate
+cannot detect translation failure; `joint_pos err` is L2 over
+29 joints (0.7 L2 ~ 7.5 deg/joint RMS; gate 0.3 ~ 3.2 deg =
+teacher-level), and the [joints] worst-8 / [seg] blocks exist
+but were cut off by tail/grep in every recent eval — the
+joint-level failure distribution on the gated line is still
+unseen; deterministic eval (absmax ~7) vs stochastic training
+also mismatches; opening eval measures the standing-start loop
+segment, not walking. Config notes: joint std2.0 kernel is
+near-flat at current errors (precision plateau; std1.0 worked
+on old line, 0.290 opening, but sudden switch shocks the
+gated transient); gated residual on flat scan is unmeasured
+noise the core must fight (old line had gates dead). Decision:
+**hold `gated_startpolish_a`** (churn from a degraded base);
+next = full untruncated eval of gated_uniform_b (worst joints +
+seg blocks), then ONE frozen long run from b (uniform, std2.0,
+stage-1 anchors, ep30, ent stock, reset 0.05, +6000), judging
+the window first and polishing the standing-start transient
+afterward. Best overall remains `style_s2_i_anchorpos`;
+terrain stays paused.
