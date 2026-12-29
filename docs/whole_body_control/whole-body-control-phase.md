@@ -1,0 +1,2258 @@
+# The Whole-Body Control Phase
+
+**A phase plan for Layer 3 — whole-body control with Perceptive BFM (PMT)**
+
+> *From knowing where the robot is to making it move: one motion-tracking
+> foundation policy, brought up deliverable-by-deliverable, measured before
+> it is believed.*
+
+**Status: approved 2026-12-13 (owner: *"iapprove"*); D1 CLOSED (env
+verified, baseline ❌ recorded, velocity-obs hypothesis rejected by
+Probe A); D2 design notes recorded — including the owner's policy-role
+direction (PMT = main controlling policy, holosoma = temporary) —
+implementation next.** Written 2026-12-13 on
+`arena/3ce73da6-autonomous-humanoid` (branched from merged `main` at
+`8152dbc`). Execution follows the milestones below deliverable-by-deliverable;
+PR creation, granularity and merging remain the owner's
+say, exactly as in the localization phase.
+
+> **Scope.** Simulation only — our MuJoCo G1 stack, PMT's research codebase,
+> and its pretrained checkpoints. Nothing here claims hardware readiness,
+> safety, or comparability with published numbers. Ground truth in our
+> simulator stays *diagnostic only*: never published into, never consumed
+> by any policy.
+
+---
+
+## Chapter 1 — Why this, and the decision
+
+The project's [roadmap](../roadmap.md) reserves Layer 3 as *whole-body
+control* and names the desired approach outright:
+
+> `### a. Desired approach: Perceptive-BFM RL`
+
+On 2026-12-13 the owner confirmed both the phase and the specific system:
+**Perceptive BFM**, first milestone = *plan document first* (this document),
+then deliverable-by-deliverable execution — the same rhythm that closed the
+localization phase.
+
+**Selected: [Mondo-Robotics/PMT](https://github.com/Mondo-Robotics/PMT)** —
+the official implementation of *Perceptive Behavior Foundation Model*
+([project page](https://acodedog.github.io/perceptive-bfm/),
+[arXiv:2606.08059](https://arxiv.org/abs/2606.08059), CoRL 2026, BSD-3
+license). The alternative sharing the name space —
+[Roboparty/P-BFM](https://github.com/Roboparty/P-BFM) (arXiv 2610.15833,
+unsupervised-RL variant) — was considered and not selected.
+
+**What Perceptive BFM does.** A single policy takes a *raw kinematic motion
+reference* as its command interface and adapts it to terrain from a
+robot-centric elevation grid: TCRS synthesizes terrain-conformal references
+offline for supervision only, a blind teacher tracks them, and a distilled
+vision student imitates the teacher through identity-gated residual paths
+that add terrain corrections only where needed. At deployment the raw
+reference remains the command; no terrain-conformal reference is supplied.
+
+---
+
+## Chapter 2 — What PMT gives us (repo reconnaissance)
+
+Cloned and read (shallow, LFS blobs skipped — 51 MB) on 2026-12-13:
+
+| Piece | What it is | Why it matters here |
+|---|---|---|
+| `motion_tracking_rl/` | RL core: network classes (ActorCritic, VisionTransformerActorCritic, …) | loads the `.pt` checkpoints |
+| `pmt_tasks/` + `configs/` | ~25 config-composed G1 tasks (robot/terrain/motion/obs/reward/network/algorithm/stage axes) | task catalog for rollouts |
+| `scripts/play.py` | rollout any pretrained checkpoint on its task | D1 entry point (Isaac Lab) |
+| `scripts/mjlab_eval_pmt_ckpt.py`, `mjlab_view_pmt_ckpt.py` | eval/view a PMT flat checkpoint on the **mjlab** (MuJoCo-Warp) backend | **recommended D1**: lighter than Isaac, MuJoCo-family physics |
+| `checkpoints/pretrained/` | 14 validated checkpoints (Git LFS + [HuggingFace mirror `aCodeDog/PMT-assets`](https://huggingface.co/datasets/aCodeDog/PMT-assets) with `SHA256SUMS.txt`) | the policies themselves |
+| `sonic_onnx/` | official ONNX release (encoder/decoder) + observation config | proof ONNX is a sanctioned deploy artifact in this project |
+| `TCRS/`, `assets/` | MPPI terrain-motion optimizer; 99 raw/optimized demo clip pairs + terrain meshes | later terrain milestones; clip examples for D2 |
+| `docs/` | `USAGE.md`, `MJLAB_USAGE.md`, `MOTION_DATA_FORMAT.md`, `ARCHITECTURE.md`, `compat_matrix.md` | the clip schema, backend scope, env-var table |
+
+**Checkpoint map (from `checkpoints/pretrained/README.md`):**
+
+- **Deployable perceptive student:** `ppoft_vision_bigmap_walkdance.pt`
+  (stage-3 PPO-finetuned vision student; pairs with the blind teacher
+  `walkdance_bigmap_teacher.pt`). *Vision/terrain tasks are Isaac-Lab only —
+  no mjlab builder yet.*
+- **mjlab-wired flat family:** `multimotionv2_{flat,streaming_flat,adaptive_flat,uniform_flat}.pt`
+  and siblings — roll out today on mjlab with `mjlab_eval_pmt_ckpt.py`.
+- Training provenance: internal A800 cluster, Isaac Lab / rsl_rl. The repo
+  is explicit: *Isaac-trained checkpoints are only a partial zero-shot in
+  mjlab; exact cross-engine tracking may need a short fine-tune.*
+
+---
+
+## Chapter 3 — Our integration surface (what already exists)
+
+From `src/g1_sim` (read 2026-12-13):
+
+- **Command interface:** `/g1_sim/joint_position_commands`
+  (`sensor_msgs/JointState`) → `node.on_command` — position targets for the
+  29-actuator Menagerie G1. This is where a PMT policy must publish.
+- **Two precedent adapters** — the pattern to copy:
+  - `holosoma_policy.py`: ONNX Runtime session, pinned blob hash, single
+    `[1,100] → [1,29]` interface, metadata-carried `dof_names`/`kp`/`kd`,
+    name-set validation against the live model.
+  - `locomotion.py`: 50 Hz velocity policy, explicit **joint-order
+    permutation** (hardware order ↔ policy order), kp/kd arrays, action
+    clamps, command watchdog, and an honest docstring about Menagerie-vs-
+    training actuator drift.
+- **Sensing for later perception:** dual LiDAR (`/g1/lidar/*`, 10 Hz,
+  16 beams) + GLIM map topics from the closed localization phase — the
+  future source of a torso-centered elevation grid.
+- **Truth topics** (`/g1/ground_truth/*`): diagnostic only, same rule as
+  before.
+- **Measurement culture:** `evaluate_*.py` JSON-line reporters and the
+  `tools/glim_diagnostics` standalone pattern — D3 extends this lineage.
+
+---
+
+## Chapter 4 — Milestones (deliverable-by-deliverable)
+
+Each deliverable lands with: code/tests, an honest doc section, a recorded
+measurement where one exists, and CI green. PRs remain the owner's call.
+
+### D1 — Environment + pretrained rollout *(first, after approval)*
+
+Bring PMT up on the laptop and roll out a pretrained checkpoint.
+
+- **Recommended path:** mjlab (MuJoCo-Warp) env + PMT editable install →
+  `scripts/mjlab_eval_pmt_ckpt.py` on `multimotionv2_flat.pt` (flat family,
+  mjlab-wired) → record the printed tracking error (joint-pos err, rad).
+- **Alternative/parallel:** Isaac Lab env (large install; RTX 2060 is
+  minimum-class) — required later anyway for the *vision* student.
+- **Assets:** `hf download aCodeDog/PMT-assets` (checksum-verify) +
+  `scripts/download_robot_assets.py` (SHA-pinned, ~181 MB expanded).
+- **Acceptance:** checkpoint rolls out; environment + versions documented
+  in this file's record section; first numbers captured with engine, task,
+  clip, and rate stated. Caveat carried into the record: *cross-engine
+  zero-shot is partial by PMT's own documentation.*
+
+### D2 — Adapter into `g1_sim`
+
+Run a PMT policy inside **our** simulator on flat ground.
+
+- New adapter following the `holosoma_policy`/`locomotion` patterns:
+  reference-clip player (`.npz` per `MOTION_DATA_FORMAT.md`), observation
+  builder (proprioception + reference window [+ elevation grid when D4
+  comes]), policy session (`.pt` via exported ONNX, or torch if export is
+  not viable — see risks), publishing to
+  `/g1_sim/joint_position_commands` at the policy's rate.
+- Joint-order mapping: Menagerie ↔ PMT's Isaac-Lab BFS order — reuse the
+  permutation discipline from `locomotion.py`; verify by forward kinematics
+  like PMT's own mjlab conversion check.
+- **Acceptance:** robot tracks a walk reference flat-ground for a stated
+  duration without falling; adapter docstring records engine/actuator
+  drift caveats exactly as `locomotion.py` does; sim-only warnings intact.
+
+### D3 — Measurement tool + first recorded measurement
+
+The deliverable that makes D2 *believable* — localization-phase style.
+
+- `tools/whole_body_diagnostics/` (or `evaluate_*` node, whichever fits):
+  compares the **command reference** against `/joint_states` + base state
+  and emits JSON: joint tracking error (mean/max, rad), root
+  velocity/heading error vs reference, foot-slide, contact timing
+  deviations — aligned with the paper's reported metric families where our
+  data allows.
+- **Honesty rules (binding):** metrics are *vs the command reference*, not
+  vs ground truth; every number states engine, asset version, clip, control
+  rate, kp/kd, and sim-to-sim caveats; no comparison to paper numbers
+  (different physics, assets, and clips); single-run, re-measure before
+  reusing.
+- **Acceptance:** tool + tests + JSON sample + first measurement recorded
+  in this document, with all parameters stated.
+
+### D4 — Perceptive input in our stack *(after D3)*
+
+Make the "perceptive" half real here: produce a torso-centered elevation
+grid for the policy from our LiDAR/GLIM stack, add a terrain scene in
+`g1_sim`, and run a blind-vs-perceptive comparison (the paper's
+zeroed-grid probe, restated for our sim). Scope confirmed with the owner
+before starting.
+
+### D5 — Training / fine-tune *(parked)*
+
+Only if D2/D3's transfer measurement shows zero-shot is insufficient
+(PMT documents exactly this risk). Isaac Lab training on local hardware is
+out of scope (paper/A800-class compute); roadmap Layer 4
+(*train off-robot → ONNX → ROS 2*) governs if/when this un-parks.
+
+---
+
+## Chapter 5 — Measurement methodology (phase-wide)
+
+Carried over from the localization phase, adapted to tracking:
+
+1. **Reference discipline.** Tracking error is measured against the
+   *command reference* (the raw clip the policy was given) — state that
+   explicitly with every number; it is not absolute truth and not the
+   paper's evaluation harness.
+2. **Environment stamp.** Engine (g1_sim MuJoCo / mjlab / Isaac), robot
+   asset (Menagerie pin vs PMT description), clip identity, control rate,
+   kp/kd, and checkpoint file go in every recorded measurement.
+3. **No cross-engine number-mixing.** A number from mjlab never sits in a
+   table with a number from g1_sim; paper numbers never sit in our tables.
+4. **JSON artifacts + recorded prose.** Tools print machine-readable
+   reports; this document records the human reading with caveats.
+5. **Single-run honesty.** Every record says what it cannot tell you.
+
+---
+
+## Chapter 6 — Risks & open questions
+
+| # | Risk / question | Status |
+|---|---|---|
+| 1 | **Joint ordering** — three orders in play: Menagerie MJCF, PMT Isaac-Lab BFS, hardware. PMT ships `pmt_npz_to_mjlab.py` for BFS↔MJCF; we need Menagerie↔BFS. | Mechanism exists (`locomotion.py` pattern); verify by FK in D2 |
+| 2 | **Checkpoint → runnable artifact in g1_sim.** `.pt` needs torch; sim image has ONNX Runtime only. ONNX export of the vision student is not shipped (SONIC is the only official ONNX). | Decide in D1/D2: export ourselves in a dev env vs torch-in-image |
+| 3 | **Engine transfer is three-way now:** Isaac-trained → (mjlab) → our Menagerie MuJoCo. PMT documents partial zero-shot even engine-to-engine. | Quantified honestly by D3, not assumed away |
+| 4 | **Elevation grid mismatch.** Training grid is torso-centered, dense, control-rate; our LiDAR is 10 Hz, 16-beam, sparse; GLIM map throttles/decays. | Design question for D4 — flat-ground D1–D3 unaffected |
+| 5 | **Policy rate.** PMT configs show `sim_dt 0.005 × decimation 4` marked `TODO(real value)`; the product is 0.02 s → **50 Hz**, the same rate as our walking adapter (an earlier note here wrote 25 Hz — arithmetic slip, corrected 2026-12-13). | Pin the real rate from code in D1; publish at that rate in D2 |
+| 6 | **Compute.** Isaac Lab install is large; RTX 2060 is entry-class; mjlab (Warp) is the lighter path. Training is cluster-class (D5 parked). | D1 chooses mjlab-first |
+| 7 | **Assets & mirrors.** Checkpoints are LFS pointers until fetched from HuggingFace/Drive; robot archive is external (SHA-pinned). | Documented commands in D1 |
+| 8 | **Config honesty quirks.** PMT configs carry `TODO(real value)` comments; provenance notes disclaim exact transfer. | Read code, not comments, when pinning parameters |
+
+---
+
+## References
+
+- Roadmap: [docs/roadmap.md](../roadmap.md) — Layer 3a (this phase), Layer 4 (training/deployment pattern)
+- PMT: [github.com/Mondo-Robotics/PMT](https://github.com/Mondo-Robotics/PMT) · [project page](https://acodedog.github.io/perceptive-bfm/) · [arXiv:2606.08059](https://arxiv.org/abs/2606.08059)
+- Assets mirror: HuggingFace dataset `aCodeDog/PMT-assets`
+- mjlab: [github.com/mujocolab/mjlab](https://github.com/mujocolab/mjlab) (PMT `docs/MJLAB_USAGE.md` is the how-to)
+- Clip schema: PMT `docs/MOTION_DATA_FORMAT.md` (Isaac-Lab BFS order trap included)
+- Our precedents: `src/g1_sim/g1_sim/holosoma_policy.py`, `src/g1_sim/g1_sim/locomotion.py`
+- Localization phase record: [docs/localization/localization-phase.md](../localization/localization-phase.md) — the rhythm this phase reuses
+
+---
+
+## Record
+
+### 2026-12-13 — Plan approved; D1 issued
+
+Owner: *"iapprove"* — this plan is binding; execution starts with D1.
+
+**D1 — Environment + pretrained rollout (runbook, laptop).**
+The build sandbox has no GPU, no Git-LFS egress, and no Google Storage
+route, so the rollout runs on the laptop (as the plan anticipated); the
+sandbox validated every command below against the cloned repo first
+(eval-script flags, clip paths, venv split, and which downloads the mjlab
+path does *not* need — `download_robot_assets.py` is Isaac-only).
+
+```bash
+# 0) one-time: HuggingFace CLI (assets mirror host)
+python3 -m pip install -U "huggingface_hub[cli]"
+
+# 1) clone PMT — separate from the project repo, no mixing
+git clone https://github.com/Mondo-Robotics/PMT.git ~/PMT
+cd ~/PMT
+
+# 2) checkpoints + demo clips (Git-LFS content lives on the HF mirror),
+#    checksum-verify, then copy into the checkout
+hf download aCodeDog/PMT-assets --repo-type dataset --local-dir /tmp/PMT-assets
+(cd /tmp/PMT-assets && shasum -a 256 -c SHA256SUMS.txt)
+rsync -a /tmp/PMT-assets/assets /tmp/PMT-assets/checkpoints /tmp/PMT-assets/TCRS ~/PMT/
+# guard against silent LFS pointers (each file must be far larger than ~133 bytes):
+ls -la ~/PMT/checkpoints/pretrained/multimotionv2_flat.pt   # expect ~7.5 MB
+find ~/PMT/assets/motions -name "*_raw.npz" | head -3      # expect real sizes
+
+# 3) mjlab gets its OWN venv; PMT installs editable into it
+python3 -m venv ~/mjlab-venv
+source ~/mjlab-venv/bin/activate
+python -m pip install -U pip
+python -m pip install mjlab
+python -m pip install -e ~/PMT        # provides motion_tracking_rl; run scripts from ~/PMT
+
+# 4) pick a shipped flat-retargeted demo clip and remap it to mjlab order
+cd ~/PMT
+CLIP=$(find assets/motions/terrain_mocaphouse/walk_dance1sub2start/raw -name "*_raw.npz" | head -1)
+echo "clip: $CLIP"
+python scripts/pmt_npz_to_mjlab.py "$CLIP" /tmp/eval_clip_mjlab.npz
+
+# 5) evaluate the pretrained flat checkpoint (mjlab backend)
+python scripts/mjlab_eval_pmt_ckpt.py \
+  --ckpt checkpoints/pretrained/multimotionv2_flat.pt \
+  --motion /tmp/eval_clip_mjlab.npz --steps 200 --num-envs 16
+
+# 6) versions for the record
+python -m pip show mjlab torch warp-lang | grep -E "^(Name|Version)"
+nvidia-smi --query-gpu=name,driver_version --format=csv,noheader
+```
+
+**Acceptance (D1):**
+
+1. Checkpoint rolls out — finite joint/anchor/body tracking errors printed
+   (expected shape: `[track] joint_pos err mean=… rad final=…`).
+2. Versions recorded below (mjlab, torch, warp-lang, GPU, driver).
+3. First numbers captured with engine, task, clip, and rate stated, plus
+   the standing caveat: *cross-engine zero-shot is partial by PMT's own
+   documentation* — these numbers are **mjlab-vs-clip**, not paper numbers
+   and not g1_sim numbers.
+
+### 2026-12-13 — D1 results: first pretrained rollout (baseline ❌)
+
+Laptop run, output verbatim-recorded below. Environment table from the
+run itself: 16 envs, `cuda:0` (NVIDIA GeForce RTX 2060, driver
+595.112.07), physics step 0.005 s, **environment step 0.02 s → 50 Hz
+policy rate** (this pins the config's `TODO(real value)` pair: 0.005 ×
+decimation 4 = 0.02 s; *correction 2026-12-13: earlier recorded here as
+25 Hz — 1/0.02 s = 50 Hz, arithmetic slip caught while building D2*), actor obs 286 (command 58 / anchor 3+6 / body 42+84 /
+base vel 3+3 / joint 29+29 / actions 29), action term `joint_pos` (29),
+command term `MotionCommand`. Software: mjlab 1.6.1, torch 2.15.0,
+warp-lang 1.20.1.
+
+- Checkpoint: `checkpoints/pretrained/multimotionv2_flat.pt`
+  (ActorCritic MLP, 20k iters, train reward 40.9)
+- Clip: first `*_raw.npz` shipped under
+  `assets/motions/terrain_mocaphouse/walk_dance1sub2start/raw`
+  (walk_dance family; stem resolved 2026-12-13 — D2's step 2 reran the
+  same `find … | head -1` and got
+  `walk_with_dance1_subject2_arms_f30_round_0019_dx+7.900_dy+19.630_dyaw-0.3163_raw.npz`)
+- Eval: `mjlab_eval_pmt_ckpt.py --steps 200 --num-envs 16` (mjlab backend)
+
+| metric | mean | final | script threshold | verdict |
+|---|---|---|---|---|
+| joint_pos err | **0.7542 rad** | 0.7050 | < 0.3 rad | **FAIL** |
+| anchor_pos err | 0.3183 m | 0.5993 | reported only | — |
+| body_pos err | **0.0514 m** | 0.0528 | < 0.3 m | PASS |
+
+**`PHASE D: DOES NOT TRACK ❌ (joint 0.754 rad, body 0.051 m)`** — the
+script's verdict needs joint mean < 0.3 *and* body mean < 0.3; its own
+comment notes a tracking policy should hold joint error well under the
+~0.6 rad zero-action drift, and ours sits above that line.
+
+**Reading (single run; three causes are confounded — probes below):**
+
+1. **Velocity-obs convention.** By default the policy sees mjlab's
+   `base_lin/ang_vel` obs slices; PMT trains with root-frame velocities.
+   The eval ships `--root-frame-basevel`, which patches obs[193:199] with
+   `robot.data.root_link_{lin,ang}_vel_b`. *Probe A issued* (below).
+2. **Clip style out-of-distribution.** `multimotionv2_flat` trains on
+   LaFAN walk clips (not shipped publicly); the shipped raw clips are
+   arm-heavy `walk_dance` retargets. Tight body tracking (5 cm) alongside
+   huge joint deviation is consistent with following gross locomotion
+   while missing the dance/arm style — the tracked-body set can stay
+   close while wrist/shoulder joints diverge. Cannot be isolated without
+   LaFAN clips (not in the public asset bundle).
+3. **Cross-engine zero-shot** (Isaac Lab → mjlab) — the partial
+   zero-shot PMT's own docs warn about.
+
+What is *not* in doubt: the environment is healthy — finite rollout,
+MJCF↔BFS ordering bridge intact (5 cm body error would be garbage
+otherwise), checkpoint + normalizer load, kernels compiled on the RTX
+2060. The ❌ is a tracking-fidelity question, exactly what D1 exists to
+surface before D2 builds an adapter on top of it.
+
+**D1 acceptance: met** — rollout ✓, versions ✓, numbers stamped with
+engine/clip/rate + cross-engine caveat ✓. Baseline recorded.
+
+**Probe A (issued):** same command plus `--root-frame-basevel` —
+separates hypothesis 1 from 2/3:
+
+```bash
+source ~/mjlab-venv/bin/activate && cd ~/PMT
+python scripts/mjlab_eval_pmt_ckpt.py \
+  --ckpt checkpoints/pretrained/multimotionv2_flat.pt \
+  --motion /tmp/eval_clip_mjlab.npz --steps 200 --num-envs 16 \
+  --root-frame-basevel
+```
+
+_Record the three `[track]` lines and the verdict; append here with the
+clip stem from the original run's `clip:` echo._
+
+**Probe A results (2026-12-13):** joint_pos err mean **0.7731 rad**
+(baseline 0.7542), anchor_pos 0.2925 m (baseline 0.3183), body_pos
+0.0527 m (baseline 0.0514) — verdict unchanged: `DOES NOT TRACK ❌`.
+Patching obs[193:199] with root-frame velocities moved everything by
+noise-level amounts. **Hypothesis 1 (velocity-obs convention) rejected.**
+Remaining confounded pair: LaFAN-vs-walk_dance style OOD, and the
+Isaac→mjlab engine gap — not separable with publicly shipped assets
+(LaFAN-retargeted clips are not in the bundle).
+
+### D1 — CLOSED
+
+Acceptance met: rollout finite ✓, versions stamped ✓, numbers recorded
+with engine/clip/rate + cross-engine caveat ✓, one diagnostic probe
+falsified the cheapest hypothesis ✓. Baseline stands as: **mjlab zero-shot
+of `multimotionv2_flat.pt` on a shipped walk_dance raw clip tracks bodies
+at ~5 cm but joints at ~0.77 rad — g1_sim expectations for D2/D3 are set
+from this baseline, not from the paper.** Clip-stem trivia: **resolved**
+2026-12-13 — D2's rerun of the runbook's `find … | head -1` yields
+`walk_with_dance1_subject2_arms_f30_round_0019_dx+7.900_dy+19.630_dyaw-0.3163_raw.npz`
+(same command, same tree → same file as D1).
+
+### D2 design notes (recorded 2026-12-13, before implementation)
+
+Decisions:
+
+1. **Policy artifact = ONNX**, exported on the laptop from
+   `multimotionv2_flat.pt` using mjlab-venv's torch (the sim image ships
+   ONNX Runtime only — `holosoma_policy.py` precedent). Export bakes the
+   obs normalizer (`actor_obs_normalizer._mean/_std`) into the graph:
+   contract `obs [1,286] → action [1,29]`, **BFS joint order inside the
+   graph**, mirroring the eval's weight loading (actor layers
+   0/2/4/6 = 512/256/128 ELU).
+2. **Control rate 50 Hz** (env step 0.02 s = physics 0.005 × decimation 4;
+   *corrected from an earlier "25 Hz" note: 1/0.02 s = 50 Hz, and the flat
+   clips are 50 fps, so exactly one clip frame advances per policy step*).
+   The adapter runs **in-loop** through `G1Simulation.step()` exactly like
+   the locomotion policy — a deliberate deviation from the milestone's
+   `joint_position_commands` wording, because the observation needs body
+   world poses every step (recorded at build below). The `actions` obs
+   slice is the previous 50 Hz action (zeros at start).
+3. **Joint order bridged by NAME** at the adapter boundary
+   (BFS list from the eval script vs Menagerie names — same
+   `side_joint_joint` vocabulary as `locomotion.py`; set-equality check
+   before permutation, holosoma discipline).
+4. **Clip for D2 = the same walk_dance raw clip as D1** so mjlab and
+   g1_sim numbers are an engine-to-engine pair on identical
+   checkpoint+clip (still not paper numbers; still caveated).
+5. **Velocity obs: root-frame convention** (probe showed insensitivity;
+   follow PMT's documented training convention anyway).
+6. **Role (owner direction, 2026-12-13):** PMT = main controlling policy;
+   holosoma = temporary localization-phase walker, fallback until the
+   handover, retirement later and explicit.
+
+**286-dim observation spec** (extracted from `mjlab_eval_pmt_ckpt.py`'s
+layout comment + `pmt_tasks/mdp/observations.py` + `commands.py`; joint
+slices in BFS order):
+
+| slice | dims | content | frame / semantics |
+|---|---|---|---|
+| 0:58 | 58 | reference `joint_pos`(29) + `joint_vel`(29) at the current command time step | clip values, BFS order |
+| 58:61 | 3 | motion anchor position | `subtract_frame_transforms(robot_anchor ← motion anchor)` |
+| 61:67 | 6 | motion anchor orientation | rotation matrix, **first two columns** (6D) |
+| 67:109 | 42 | 14 tracked robot body positions | in robot-anchor frame; anchor = `torso_link` |
+| 109:193 | 84 | 14 tracked body orientations | 6D (first two columns) |
+| 193:196 | 3 | base linear velocity | root-frame (decision 5) |
+| 196:199 | 3 | base angular velocity | root-frame (decision 5) |
+| 199:228 | 29 | robot joint positions **minus default** (`qpos − KNEES_BENT`; mjlab `joint_pos_rel`) | BFS order |
+| 228:257 | 29 | robot joint velocities | BFS order |
+| 257:286 | 29 | previous action | BFS order |
+
+Tracked bodies (14, from `TRACKED_BODY_NAMES`): `pelvis`,
+`left/right_hip_roll_link`, `left/right_knee_link`,
+`left/right_ankle_roll_link`, `torso_link`,
+`left/right_shoulder_roll_link`, `left/right_elbow_link`,
+`left/right_wrist_yaw_link`. Robot anchor = `torso_link`.
+
+**D2 open items:** verify the 14 body names + 29 joint names against the
+Menagerie MJCF at implementation time (URDF-derived names should match;
+verify, don't assume); clip start initialization (policy begins at clip
+t=0 with zero previous-action); clip stem trivia above.
+
+### 2026-12-13 — Owner direction: policy roles
+
+Verbatim: *"The main controlling policy is Perceptive-BFM, while holosoma
+was a temporary solution through the localization phase until we move on
+to the whole-body control phase."*
+
+Recorded consequences:
+
+1. **Perceptive-BFM (PMT) is the project's main controlling policy**
+   going forward — the WBC phase's adapter is the new control path, not a
+   side experiment.
+2. **`holosoma_policy` is a temporary localization-phase walker.** It
+   stays functional until the PMT adapter proves itself (D2 tracks; D3's
+   first measurement recorded) because nothing else walks the sim today
+   — disabling it before then would break the Mars/GLIM runbooks and the
+   `native_ray` smoke test (which asserts it).
+3. **Handover:** at D2-acceptance + D3-recorded, PMT becomes the default
+   controlling policy of the sim (`G1_LOCOMOTION_POLICY`-style switch or
+   an adapter launch flag — exact wiring at implementation). Holosoma
+   then remains fallback-only until the owner retires it; **removal is an
+   explicit PR, owner's say**, not an assumption of this phase.
+
+### 2026-12-13 — D2 build: adapter implemented (awaiting laptop run)
+
+Deliverables (this branch):
+
+- `tools/whole_body_control/export_pmt_onnx.py` — laptop-run exporter:
+  rebuilds the eval MLP (512/256/128 ELU), loads `actor.0/2/4/6` weights
+  plus `actor_obs_normalizer._mean/_std`, bakes normalization into the
+  graph (`obs [1,286] → action [1,29]`, BFS inside), exports opset-17
+  ONNX, prints the SHA256, and asserts a torch-vs-ONNXRuntime parity
+  below 1e-4.
+- `src/g1_sim/g1_sim/pmt_policy.py` — the in-loop adapter: clip player
+  (50 fps, one frame per 0.02 s policy step, wraps), 286-dim obs builder
+  per the spec table, ONNX Runtime session (name/shape checks, optional
+  `G1_PMT_ONNX_SHA256` pin), BFS↔Menagerie mapping **by name** (29 joints,
+  14 tracked bodies, anchor — all resolved at init, fail-loud), mjlab
+  actuator port, and `tracking_errors()` (joint/anchor/body, same
+  definitions as `mjlab_eval_pmt_ckpt.py`).
+- `src/g1_sim/g1_sim/simulation.py` — wiring: `G1_PMT_POLICY` (ONNX path)
+  + `G1_PMT_CLIP` (npz path) enable the tracker; mutually exclusive with
+  `locomotion` (both on → `ValueError`); the `set_positions` guard is
+  extended; `step()` drives either controller through the same
+  `period_steps` machinery.
+- `tools/whole_body_control/run_pmt_acceptance.py` — headless acceptance
+  run: one clip pass (or `--seconds`), per-second joint/anchor/body log,
+  fall watch (pelvis z < 0.30 m or tilt > 60°), verdict using the mjlab
+  eval's thresholds (joint mean < 0.3 rad AND body mean < 0.3 m), JSON
+  env stamp, exit code 0/2/3.
+- `tests/test_pmt_policy.py` — 20 ROS-free tests (constants, actuator
+  group table, quaternion/6D math, obs slice assembly, clip validation,
+  sha256).
+
+Build-time findings (they sharpen the spec above):
+
+1. `joint_pos`/`joint_vel` obs are **relative to default** — mjlab's
+   critic terms use `joint_pos_rel` (`qpos − KNEES_BENT`), not raw qpos.
+2. The `body_pos`/`body_ori` slices are the **robot's own** tracked
+   bodies in the robot-anchor frame (clean proprioception — training
+   noise is applied only to the joint slices), not the reference's body
+   cloud; the reference enters through the command and anchor slices.
+3. mjlab `JointPositionAction`: `target = KNEES_BENT + scale·action`
+   with `scale = 0.25·effort/stiffness` per joint; actions are **not
+   clipped**.
+4. The actuator port sets per joint: kp/kd from mjlab's motor groups
+   (5020 family, 7520×2 hips/knees, 2×5020 waist/ankle), `jnt_armature`
+   = reflected rotor inertia, `ctrllimited = 0` (setpoints may leave the
+   joint range, as in mjlab), `forcerange = ±effort_limit`.
+5. Init pose = **clip t=0** (root from the clip's pelvis, joints from the
+   clip), zero base velocity, previous action zeros; ctrl starts at
+   KNEES_BENT targets.
+6. Base velocity obs = free-joint qvel in the body-local frame — already
+   the root-frame convention (decision 5); Probe A's patch and the
+   default reading are the same quantity here.
+
+Test evidence: 20/20 new tests pass; full local suite **343 passed**
+with the same 14 pre-existing env-only failures (the sandbox lacks
+`/opt/humanoid/models/unitree_g1/scene.xml` — CI is the authority).
+
+Status: **implemented; first acceptance run recorded below** (fell at
+2.85 s — baseline-bound, reading in the run record).
+
+**D2 runbook (laptop — export, then acceptance).** The tools are not on
+`main`; step 0 pulls this branch.
+
+```bash
+# 0) pull this branch (the D2 tools are not on main)
+cd ~/AUTONOMOUS-HUMANOID
+git pull --ff-only origin arena/3ce73da6-autonomous-humanoid
+
+# 1) export the ONNX (the mjlab venv from the D1 runbook has torch)
+source ~/mjlab-venv/bin/activate
+python -m pip install -q onnx onnxruntime        # once
+mkdir -p ~/g1_pmt
+python tools/whole_body_control/export_pmt_onnx.py \
+  --checkpoint ~/PMT/checkpoints/pretrained/multimotionv2_flat.pt \
+  --out ~/g1_pmt/pmt_flat_policy.onnx 2>&1 | tee ~/g1_pmt/export.log
+grep sha256 ~/g1_pmt/export.log
+
+# 1b) start the sim container in ITS OWN terminal and leave it attached
+#     (run-glim-mars.sh is --rm -it foreground by design); run steps 2-5
+#     in a SECOND terminal:
+#       cd ~/AUTONOMOUS-HUMANOID
+#       ./docker/run-glim-mars.sh --image autonomous-humanoid:glim-gpu
+
+# 2) the SAME raw walk_dance clip D1 used (BFS order, 50 fps — not the
+#    mjlab-remapped derivative)
+CLIP=$(find ~/PMT/assets/motions/terrain_mocaphouse/walk_dance1sub2start/raw -name "*_raw.npz" | head -1)
+echo "clip: $CLIP"
+cp "$CLIP" ~/g1_pmt/walk_dance_raw.npz
+ls -la ~/g1_pmt/
+
+# 3) preflight inside the sim container
+docker --context default exec g1-sim /glim-gpu-entrypoint.sh \
+  python3 -c "import g1_sim, onnxruntime; print('preflight OK:', g1_sim.__file__)"
+
+# 4) stage artifacts and run the acceptance (one full clip pass)
+docker --context default cp ~/g1_pmt/pmt_flat_policy.onnx g1-sim:/tmp/pmt_flat_policy.onnx
+docker --context default cp ~/g1_pmt/walk_dance_raw.npz g1-sim:/tmp/walk_dance_raw.npz
+SHA=$(sed -n 's/.*G1_PMT_ONNX_SHA256=//p' ~/g1_pmt/export.log)
+docker --context default exec -i -e "G1_PMT_ONNX_SHA256=$SHA" g1-sim \
+  /glim-gpu-entrypoint.sh python3 - \
+  --onnx /tmp/pmt_flat_policy.onnx \
+  --clip /tmp/walk_dance_raw.npz \
+  --log /tmp/pmt_acceptance.json \
+  < tools/whole_body_control/run_pmt_acceptance.py
+echo "acceptance exit=$?"
+
+# 5) pull the JSON log out for the record
+docker --context default cp g1-sim:/tmp/pmt_acceptance.json ~/g1_pmt/pmt_acceptance.json
+ls -la ~/g1_pmt/
+```
+
+_Paste the full output of steps 1, 3 and 4 here; the `[pmt] VERDICT: …`
+line plus the means line become the D2 acceptance record._
+
+### 2026-12-13 — D2 first acceptance run: baseline transfers; FELL at 2.85 s
+
+Full pipeline executed on the laptop (export → parity → container run).
+Environment stamp from the run (`~/g1_pmt/pmt_acceptance.json`): python
+3.12.3, mujoco 3.3.7, onnxruntime 1.20.1, scene
+`/opt/humanoid/models/unitree_g1/scene.xml`, ONNX sha256
+`e8423eac4c96bca61d271efd9fd0216b48098dc46b72922280e11c241f91f6d4`
+(torch-vs-ORT parity 2.861e-06), clip
+`walk_with_dance1_subject2_arms_f30_round_0019_dx+7.900_dy+19.630_dyaw-0.3163_raw.npz`
+(1500 frames @ 50 fps = 30.0 s), physics timestep 0.002 s, policy
+period 0.02 s (**50 Hz**), started 2026-12-13T20:37:05Z.
+
+| t (s) | joint err (rad) | anchor err (m) | body err (m) | pelvis z (m) |
+|---|---|---|---|---|
+| 0.05 | 0.3531 | 0.0095 | 0.0349 | 0.787 |
+| 1.00 | 0.7573 | 0.2870 | 0.0511 | 0.797 |
+| 2.00 | 0.7802 | 0.4459 | 0.0590 | 0.790 |
+| 2.85 | **FELL** (z < 0.30 m or tilt > 60°) → exit 3 | | | |
+
+**`VERDICT: FELL ❌ at t=2.85 s`** (acceptance: 30 s without falling).
+
+**Reading:**
+
+1. **The adapter reproduces the mjlab baseline almost exactly.** Body
+   error 5.1 → 5.9 cm against mjlab's 5.1 cm; joint error 0.76–0.78 rad
+   against mjlab's 0.75–0.77 rad; anchor drift of the same order (0.45 m
+   by t=2 vs mjlab's 0.32 → 0.60 m over 4 s). The 286-dim obs, BFS
+   mapping, action scaling and the ported PD therefore behave like the
+   eval — design decision 4's engine-to-engine pair did its job:
+   **g1_sim inherits D1's ❌, it does not invent a new failure.**
+2. **Acceptance not met — the fall is the third-engine gap on top of a
+   non-tracking policy.** mjlab held this clip for 4 s (200 steps) with
+   body error still ~5 cm at the end; g1_sim buckles at 2.85 s with the
+   joint error sitting at ~0.78 rad (above the ~0.6 rad zero-action
+   drift line PMT's own eval comment cites). Menagerie model + ported
+   actuator constants vs mjlab's g1.xml is the plausible earlier-collapse
+   cause; a `--hold-default` probe (bypass policy, hold KNEES_BENT
+   targets) was added to the runner to demonstrate the PD port holds
+   stance on its own.
+3. **No alternative walk clip exists in the public bundle.** The assets
+   ship exactly one family — 99 `walk_with_dance1_subject2_arms_f30_*`
+   raw variants under `terrain_mocaphouse/walk_dance1sub2start`
+   (arm-dance style; the LaFAN walk clips the policy trained on are not
+   public, per D1). The flat checkpoint family is all Isaac-trained
+   (documented partial zero-shot in mjlab). **With shipped assets,
+   strict D2 acceptance is bounded by D1's baseline.**
+
+**Status: D2 implementation complete, first run recorded, acceptance
+NOT met (baseline-bound).** Disposition options put to the owner:
+(a) run the `--hold-default` PD probe for the stability line;
+(b) proceed to D3 (measurement tool) per plan order — recommended, since
+D3's stamped measurements are the plan's instrument for exactly this
+transfer question; (c) owner-directed checkpoint experiment (flat family
+shares the Isaac→mjlab gap; the walk-dance student `ppoft_vision_bigmap_walkdance.pt`
+is vision-conditioned → D4 scope).
+
+
+## D2 diagnosis (E1-E4): two failure channels (2026-12-13)
+
+The first acceptance run fell at 2.85 s on a walk-dance clip. Four probes
+partitioned the causes into two independent channels:
+
+**Channel A - the tracking error (joint 0.75-0.78 rad) is upstream (clip style
+OOD).** E1 per-joint breakdown: pre-fall group means are small and arms-
+dominant - legs 0.0915, arms 0.1404, waist 0.0762 rad - with the worst
+offenders all wrist/shoulder joints; the aggregate 0.75 rad is the 29-joint
+L2. Clip ROM (local, 1500 frames): arm joints swing 1.6-2.83 rad (left_wrist
+roll 2.827, shoulders 2.2-2.7) while legs top out at 1.41 and waist 0.36 -
+the arm-dance style is measured, not guessed. mjlab's independent run showed
+the same aggregate error (0.7542 vs 0.7573) with none of our code, so the
+checkpoint-vs-clip gap stands unchanged from D1.
+
+**Channel B - the fall is our actuator port (integration), not the policy.**
+
+| probe | gains | result |
+|---|---|---|
+| E2 hold KNEES_BENT, 10 s | ported | FELL 1.00 s |
+| E3 hold model's own `stand` keyframe | ported | FELL 1.25 s (z 0.79 -> 0.70 sag) |
+| E4 hold `stand` keyframe, same start | **stock** | **stood 10 s, z locked 0.792** |
+
+Stock actuator config (`g1.xml` default class): `kp=500 dampratio=1`,
+`armature=0.01`, forcerange +/-88/139/50/25... (identical to the mjlab values
+we ported - the efforts were never the problem). The ported gain values
+(kp 15-99, kd 1-6.4, armature J-based) are 5-30x softer than this model's
+tuning: stance sags, CoM shifts, robot tips. A dynamic policy masks soft
+gains by re-targeting 50x/s (why walking can look fine at kp=25); a static
+hold exposes them.
+
+**Fix applied:** actuator gains now default to Menagerie stock
+(`G1_PMT_GAINS_MODE=stock`, the E4-proven configuration); the mjlab
+transplant remains available under `G1_PMT_GAINS_MODE=port` for bisects.
+Forcerange stays at stock values in both modes (they match mjlab exactly).
+
+**Consequences:** (1) E1 was measured on a collapsing plant - all policy runs
+must be re-executed on stock gains before any acceptance verdict; (2) the
+zero-shot style baseline (mjlab 0.75 rad DOES NOT TRACK) still bounds D2's
+ceiling - fixing the plant fixes the fall, not the clip mismatch; (3) the
+disposition question (D3 order vs iteration) stays with the owner after the
+re-run.
+
+### External evidence (web research, 2026-12-13)
+
+- **The port is training-faithful.** PMT's own Isaac training robot cfg
+  (`pmt_tasks/robots/g1.py`) uses exactly the transplanted constants:
+  `stiffness = armature * (2*pi*10Hz)^2` -> 14.26 / 40.31 / 99.34 / 16.85,
+  `damping = 2 * 2 * armature * 2*pi*10`, the same four armatures
+  (0.00361 / 0.01018 / 0.02510 / 0.00425), the same effort limits, the same
+  action-scale formula (0.25*effort/stiffness), and the same init pose
+  (z=0.78, KNEES_BENT). Stock kp=500 is 5-30x off the policy's training
+  plant; soft gains are in-distribution, stock is not.
+- **PMT docs/MJLAB_USAGE.md:** "Checkpoints do not transfer for free - two
+  physics engines, two policies. An Isaac-trained policy is only a partial
+  zero-shot in mjlab (stays upright, positive reward, body tracked - but not
+  deployment-grade). Exact tracking needs a short fine-tune." D1/D2's
+  fingerprint (body ~5 cm, joints ~0.75 rad, upright for seconds) IS this
+  documented partial transfer, not an integration bug.
+- **Sim-to-sim study** (earosenfeld/humanoid-locomotion-sim2sim): for
+  Isaac->MuJoCo G1 transfer, matching **armature** to the training value was
+  the dominant gap lever (Menagerie 0.01 vs training 0.03 -> 0.63 vs
+  0.80 m/s); joint friction made no measurable difference; one policy step
+  of action delay caused 20% falls unless training randomized delay.
+- **Menagerie now ships `g1_mjlab.xml`** (PR #343, merged 2026-10-20):
+  mjlab's model with capsule feet, refined colliders, and no baked
+  actuators - a candidate closer plant if the image carries it.
+- **Real G1 hardware gains** (Unitree tables): hip 100/2.5, knee 150/4,
+  ankle 40/1 - between the training soft gains and Menagerie's 500.
+
+**Action scale fix (commit a35dc45):** stock gains + baked mjlab scale
+thrashed the robot down in 0.75 s (5-30x oversized setpoints). `_scale` is
+now `0.25 * live forcerange / live gainprm` at init: torque-faithful under
+either gain mode.
+
+### Stock branch closed (stock2 run, 2026-12-13T22:39:54Z)
+
+Stock gains + live scale (the torque-faithful mapping) FELL at t=1.75 s:
+arms pinned at shoulder_roll err ~1.1-1.2 rad (never left DEFAULT), anchor
+drifted to 0.50 m, z leaned 0.79 -> 0.69 -> collapse. Mechanism: on kp=500
+the live scale yields 0.25*25/500 = 0.0125 rad per unit action - 12x too
+little target excursion - so the policy cannot reach reference poses and its
+balance corrections are 12x too weak. Together with the baked-scale run
+(12x too much torque -> 0.75 s thrash) this is structural: when kp differs
+12x, an action mapping cannot be torque-faithful and excursion-faithful at
+the same time, and the policy needs the training impedance itself.
+
+**Conclusion:** gains default flipped back to the training plant
+(`G1_PMT_GAINS_MODE=port`, bit-for-bit PMT `g1.py`); stock remains
+available only for the E2-E4 hold probes. The image carries
+`g1_mjlab.xml` but Menagerie PR #343 ships it WITHOUT actuator definitions
+(programmatic MjSpec config), so it is not a drop-in scene swap.
+
+**Root cause (final):** H1 integration - guilty for the fall, now fixed
+(training-plant gains + live scale); the residual port-mode gap (2.85 s vs
+mjlab 4 s) is third-engine structure (feet/scene/solver) documented since
+D1. H2 clip - guilty for the tracking ceiling (arms OOD, mjlab parity,
+0.75 rad both engines). H3 checkpoint - no independent evidence of a
+problem; PMT's own docs state Isaac->mjlab zero-shot is partial by design
+and exact tracking needs the (parked) fine-tune.
+
+### Disposition (owner decision, 2026-12-13): in-distribution walk clip
+
+The owner elected to **supply a flat-ground walk clip** so D2's acceptance
+is re-run in-distribution (both fall and tracking tested where the
+checkpoint has a chance to pass). Clip contract (`load_clip` validation):
+
+- `.npz` with keys `fps` (scalar, exactly **50.0**), `joint_pos` (T, 29),
+  `joint_vel` (T, 29), `body_pos_w` (T, 14, 3), `body_quat_w` (T, 14, 4);
+- joints in **BFS order** (as `BFS_JOINTS`), bodies in **BFS_BODIES order**,
+  body poses in **world frame**; quaternions unit-norm (1e-3);
+- finite values; T >= 2 - recommend >= 600 frames (12 s), ideally 1500
+  (30 s) to fill the acceptance window;
+- easiest source: any raw walk clip in the same format as
+  `walk_dance_raw.npz` (PMT motion library `*_raw.npz` - zero conversion).
+  If the source is BVH/other, a converter (resample to 50 fps + BFS
+  ordering + world-frame FK) will be written on arrival.
+
+Drop-off: `~/g1_pmt/<name>_raw.npz` (laptop) -> `docker cp` to `/tmp/` ->
+acceptance run with `--clip /tmp/<name>_raw.npz` on the current default
+(training-plant gains). Interpretation plan: fall persists -> plant parity
+iteration (feet/scene); both clean -> first valid D2 verdict.
+
+### Walk-clip run: `walk1_subject1` (2026-12-13T23:06:56Z) - FELL 4.15 s
+
+Clip: `~/PMT/TCRS/assets/motions/walk1_subject1.npz`, 13065 frames @50 fps
+(261.3 s), schema-valid (BFS, 30 bodies). Gains: port (training plant),
+env-pinned. Stamp otherwise = standard (python 3.12.3 / mujoco 3.3.7 /
+onnxruntime 1.20.1, scene `scene.xml`, physics 0.002, policy 50 Hz).
+
+Samples: t=0.05 joint=0.3876 anchor=0.0122 body=0.0178 z=0.787;
+t=1.00 joint=0.8282 anchor=0.3989 body=0.0589 z=0.786; t=2.00 joint=0.7348
+anchor=0.9095 body=0.0233 z=0.793; t=3.00 joint=0.8893 anchor=1.0347
+body=0.0565 z=0.747; t=3.50 joint=1.0116 anchor=0.8054 body=0.0652
+z=0.743; t=4.00 joint=2.1418 anchor=0.8720 body=0.2226 z=0.609.
+Group means: legs=0.1327, arms=0.1607, waist=0.1076 rad; worst = left_elbow
+0.306, left_wrist_roll 0.221, right_wrist_pitch 0.215, right_knee 0.198.
+**VERDICT: FELL at t=4.15 s; exit 3** (`~/g1_pmt/pmt_walk1.json`).
+
+Reading: body tracking excellent (<=6.5 cm pre-fall), per-joint errors
+modest, but the reference root outpaces the robot (anchor lag ~1.0 m by
+t=2.5-3.0) until the policy leaves its training envelope and collapses -
+the same anchor-lag signature D1 saw on the dance clip (0.6 m at 4 s),
+here reaching the fall. Survival 4.15 s ~ mjlab's 4.0 s (D1). Decisive
+next test: mjlab eval on THIS clip (E5) - mjlab also falls ~4 s ->
+deficit is upstream zero-shot (all public clips at ceiling -> D3);
+mjlab survives 30 s -> our plant still has a gap -> iterate.
+
+### PMT repo inventory: checkpoints & motion clips (2026-12-13, owner hypothesis verified)
+
+Owner hypothesis: performance suffers because we use a simpler checkpoint
+and the wrong clips. Full repo/HF-bundle enumeration confirms BOTH counts.
+
+**Training distribution (configs/paths.yaml + task yamls):** every flat
+MultiMotionV2 task (`obs: proprio`, `network: mlp`) trains on
+`MULTIMOTION_FLAT_MOTION` = local `${MOTION_ROOT}/lafan_walk` / cluster
+`${SONIC_ROOT}/lafan1/robot_lafan1` (**40 paired SONIC LaFAN1 robot clips**).
+Neither path ships in the repo or the HF bundle - the training clips are
+cluster/local data. We have been testing on arm-dance terrain clips
+(99 `walk_dance*` in `assets/motions/`) that the flat family never trains on.
+
+**Checkpoint table (checkpoints/pretrained/README.md, reward = max
+Train/mean_reward):**
+
+| ckpt | network | reward | drop-in for our 286 adapter? |
+|---|---|---|---|
+| multimotionv2_flat (OURS) | ActorCritic MLP | 40.9 | yes |
+| multimotionv2_streaming_flat | ActorCritic MLP | 39.5 | yes |
+| **multimotionv2_adaptive_flat** | ActorCritic MLP | **46.4** | **yes (obs: proprio, mlp)** |
+| **multimotionv2_uniform_flat** | ActorCritic MLP | **46.4** | **yes (obs: proprio, mlp)** |
+| bpo_multimotionv2_flat | ActorCritic MLP | 33.7 | yes |
+| add_multimotion_flat | ActorCritic+disc | 18.0 | yes |
+| fpo_plus_singleclip_flat | DiffusionActorCritic | 39.9 | no (different network) |
+| rgmt_flat | TransformerActorCritic | 33.5 | no (history obs) |
+| sonic_onnx/ | SONIC 2-file ONNX | - | no (own contract) |
+| walkdance_bigmap_teacher / ppoft_vision / distill / perceptive_token / pcrbt | vision/terrain | 62-87 | no - elevation grid = **D4 scope** |
+
+**Motion inventory (repo == HF bundle `assets/`+`checkpoints/`+`TCRS/`):**
+99x `walk_with_dance1_subject2_arms_f30_*` (arm-dance, OOD) +
+`TCRS/assets/motions/walk1_subject1.npz` (261 s, all 7 schema keys, BFS
+30-body - closest public clip to the LaFAN walk distribution). LaFAN1 raw
+is an external public dataset, but PMT's retargeting pipeline
+(`motion_adapter`) is not in the repo; `robot_lafan1` is not mirrored.
+
+**Actions:** (1) E5 mjlab-vs-ours on walk1 (pending); (2) export
+`multimotionv2_uniform_flat` (46.4) with the existing exporter and re-run
+the walk1 acceptance (same contract, no adapter change); (3) owner asks
+PMT authors / cluster NAS for `robot_lafan1` (40 clips) - the actual
+training set - for the definitive in-distribution D2.
+
+**Full-directory sweep addenda (same date):** `assets/motions/README.md`
+- the public 99 pairs are a SUBSET of a full **500-clip**
+`walk_dance1sub2start` set (not mirrored); `raw/` = flat-retargeted
+(student reference), `optimized/` = TCRS output (teacher reference).
+`TCRS/README.md` - `walk1_subject1.npz` is the TCRS demo input, billed
+only as "sample flat-ground motion clip" (LaFAN provenance unstated;
+naming suggests it); TCRS also ships its own G1 MJCFs
+(`g1_29dof_rev_1_0*.xml` + meshes) and the MPPI stair planner.
+`motion_tracking_rl/networks/` maps every checkpoint to its network
+class (ActorCritic / TransformerActorCritic / DiffusionActorCritic /
+vision families / SONIC / perceptive token trackers). `scripts/` holds
+train/play/mjlab eval+view+smoke, `pmt_npz_to_mjlab.py`,
+`download_robot_assets.py`, `precompute_motion_prior.py`, bfm_zero +
+sonic_test + submit/train_pmt. `tests/` = 37 files incl. phase gates.
+
+### E5 - mjlab parity on walk1 (2026-12-13): survives 30 s, ALSO does not track
+
+Command (laptop, mjlab-venv, D1 runbook): `mjlab_eval_pmt_ckpt.py --ckpt
+multimotionv2_flat.pt --motion walk1_mjlab.npz --steps 1500 --num-envs 16`
+(30 s, actor obs 286 / act 29 as expected). Results verbatim:
+
+```
+[track] joint_pos err  mean=0.6851 rad  final=0.7949
+[track] anchor_pos err mean=0.4068 m    final=0.7244
+[track] body_pos  err  mean=0.0371 m    final=0.0387
+PHASE D: DOES NOT TRACK ❌  (joint 0.685 rad, body 0.037 m)
+```
+
+Two conclusions, one per failure channel:
+
+1. **Tracking ceiling is upstream, proven on PMT's own engine:** mjlab +
+   PMT's eval script + their checkpoint + a flat walk clip = joint 0.685
+   rad >> 0.3. D2's joint gate cannot pass zero-shot on ANY engine; only a
+   stronger ckpt (uniform 46.4?) or the parked fine-tune (D5) can move it.
+2. **The fall IS our plant:** mjlab held 30 s upright on the same clip
+   (body err bounded 0.039 m at the final frame) where g1_sim fell at
+   4.15 s, and mjlab's anchor lag grows ~2x slower (0.72 m at 30 s vs our
+   1.0 m at 3 s). Plant parity (feet/scene/solver) is the remaining
+   integration work for the no-fall criterion.
+
+**uniform_flat export (queue item ②):** GREEN - sha256
+`888571be8e70a49d28ac1dc360559c7f218e9d0e1a960b07dfb22eb7337210fe`,
+ORT parity 3.338e-06, arch identical (286 -> 512/256/128 -> 29), same 5
+zero-std dims.
+
+### ② / ②b - uniform_flat on both engines (2026-12-14): worse everywhere
+
+| | mjlab (PMT engine) | g1_sim (our plant) |
+|---|---|---|
+| original (40.9) | survive 30 s, joint **0.685** ❌, anchor 0.41/0.72 m | FELL 4.15 s, joint ~0.8 ❌ |
+| uniform (46.4) | survive 30 s, joint **0.787** ❌, anchor 1.42/1.11 m | **FELL 1.60 s** ❌, legs first (right_knee 1.52 @1 s; legs mean 0.26 rad) |
+
+uniform run stamps: ours 2026-12-14T15:18:25Z (gains_mode port, walk1,
+sha 888571be...); mjlab `e5b_mjlab_uniform_walk1.txt` (1500 steps, 16 envs,
+obs 286/act 29, terminations time_out+anchor_pos+anchor_ori+ee_body_pos).
+
+**Conclusions:** (1) the higher training reward does not transfer - uniform
+is worse on BOTH engines; checkpoint swapping within the same contract does
+not move the 0.3 gate; (2) zero-shot joint < 0.3 is unreachable with the
+shipped flat family (2 ckpts x 2 engines, all DOES NOT TRACK), so D2's
+joint gate requires either the teacher/other-architecture ckpt (④) or the
+parked fine-tune (D5); (3) the stability gap remains ours (both ckpts
+survive mjlab 30 s; both fall on g1_sim - uniform faster at 1.60 s).
+
+### ④ - Teacher integration (2026-12-14): `walkdance_bigmap_teacher.pt`
+
+**Decision** (ask_user `d2_next`, option "teacher"): the flat family is closed
+for the 0.3 gate (②/②b: uniform worse on both engines), so D2's next lever is
+the reward-86.6 `walkdance_bigmap_teacher.pt` — a `TransformerActorCritic`
+with 10-frame proprio history + 21-frame command window (trained on the
+walk_dance optimized clips, i.e. the clip family we own). No mjlab eval
+builder exists for it → no cheap parity; acceptance = the walk1 D2 gate on
+g1_sim.
+
+**Input contract** (reverse-engineered from the PMT repo; every number cites
+its defining source in `tools/whole_body_control/export_pmt_teacher_onnx.py`):
+
+| ONNX input | shape | source |
+|---|---|---|
+| `policy` | [1, 3440] | `SteppingStoneObservationsCfg.PolicyCfg`, history 10 per term (`robot_motion`=1, 580-dim SONIC future window t+0..t+45 stride 5), terms time-major oldest-first (`history_newest_first=False`) |
+| `proprio` | [1, 93] | `mdp.proprio` = [g_proj, ang_vel, q_rel, dq_rel, last_action] |
+| `proprio_history` | [1, 10, 93] | `ProprioHistoryCfg` (flatten off) |
+| `command_window` | [1, 21, 38] | `get_command_window`: t-10..t+10 clamped, [v_ref_b, w_ref_b, g_ref_b, q_ref] in the clip anchor frame |
+| `motion_anchor_delta_window` | [1, 21, 3] | `get_motion_anchor_delta_window`: R_anchor(t)^T (p_k - p_t) |
+| `anchor_body_pose` | [1, 126] | `AnchorBodyPoseCfg` body_pos+body_ori (for the anchor estimator head) |
+
+Anchor = `torso_link` (same constant as the flat adapter); tracked bodies =
+the same 14-name list; actor input additionally carries the in-graph
+`vel_hat`/`anchor_hat` (`use_vel_estimator/use_anchor_estimator=True`), and
+the three normalizers (actor/history/command) are ordinary state-dict buffers.
+
+**Built** (all on `arena/3ce73da6-autonomous-humanoid`):
+- `tools/whole_body_control/export_pmt_teacher_onnx.py` — constructs the
+  transformer from verified cfg values, `load_state_dict(strict)` as the
+  dimension check, exports 6 inputs → `action`, torch-vs-ORT parity, prints
+  `G1_PMT_TEACHER_ONNX_SHA256=`.
+- `src/g1_sim/g1_sim/pmt_policy.py` — auto-detects the teacher model from the
+  ONNX input count (1 input = flat, 6 = teacher); teacher path adds the
+  Isaac-faithful history ring (zero-padded, oldest-first), clip-side window
+  builders (7-key npz now read: `body_lin_vel_w`/`body_ang_vel_w`), projected
+  gravity, and the same gains/port plant + action mapping as flat.
+- `tools/whole_body_control/run_pmt_acceptance.py` — stamp now records
+  `policy_kind: flat|teacher`.
+- `tests/test_pmt_teacher.py` — 18 tests (windows incl. clamping, ring,
+  feed layout term-by-term, 7-key clip); suite green: 38/38 with the flat
+  tests.
+
+**Runbook (laptop)** — export, then re-stage + acceptance:
+
+    source ~/mjlab-venv/bin/activate
+    pip install tensordict GitPython onnx      # once, if missing
+    python3 tools/whole_body_control/export_pmt_teacher_onnx.py \
+        --checkpoint ~/PMT/checkpoints/pretrained/walkdance_bigmap_teacher.pt \
+        --out ~/g1_pmt/pmt_teacher.onnx \
+        2>&1 | tee ~/g1_pmt/export_teacher.log
+    # container: pull + restart + re-stage /tmp (onnx + walk1 npz), then
+    SHA=$(sed -n 's/.*G1_PMT_TEACHER_ONNX_SHA256=//p' ~/g1_pmt/export_teacher.log)
+    docker --context default exec -i \
+        -e "G1_PMT_ONNX_SHA256=$SHA" -e G1_PMT_GAINS_MODE=port g1-sim \
+        /glim-gpu-entrypoint.sh python3 - \
+        --onnx /tmp/pmt_teacher.onnx --clip /tmp/walk1_subject1.npz \
+        --log /tmp/pmt_teacher_walk1.json \
+        < tools/whole_body_control/run_pmt_acceptance.py
+
+**Caveats / open**: (a) no reference parity for the teacher — a wrong
+window convention would show up only as poor tracking; (b) history reset
+semantics are now VERIFIED from IsaacLab source: `reset()` calls
+`compute(update_history=True)` and `CircularBuffer` backfills the first
+append across the whole window, so a fresh history is `[x0 x10]`, never
+zeros (see the 2026-12-14 fix below); (c) the teacher expects the 7-key npz
+(PMT format) — `walk1_subject1.npz` and the dance clips satisfy it; (d)
+teacher obs assembly reuses the flat per-frame 286 vector term-for-term (the
+flat layout was validated by the mjlab parity work), so only g_proj + the
+windows are new quantities.
+
+### ④ first teacher acceptance (2026-12-14): FELL 0.35 s — history backfill bug, fixed
+
+Export GREEN on the laptop (`walkdance_bigmap_teacher.pt` strict-loaded at
+exactly 3.3M params → cfg reconstruction confirmed; parity 9.5e-06; sha
+`40d3fd9a050926bc5507438e9c6b90fedc02f61d1b20b84e7ea9bb8d0a1b04e5`).
+Acceptance (`policy_kind: teacher` ✓, port gains, walk1): upright start
+(z=0.786, anchor 0.029 m) but joints already 2.66 rad off at t=0.05 s
+(worst right_elbow 0.96), **FELL at 0.35 s**.
+
+Root cause (IsaacLab source): the ring zero-padded a fresh history, but
+Isaac's `ManagerBasedEnv.reset()` computes with `update_history=True` and
+`CircularBuffer.append` backfills the first push across all slots
+(`torch.where(is_first_push, data, buffer)`) → training history is
+`[x0 x10]`, `[x0 x9, x1]`, … — **never zeros**. The adapter's first actions
+therefore consumed 9/10 zero history tokens (out-of-distribution) → wild
+first action → slam → fall. Fix: `_TeacherHistory.push` replicates the first
+record (one-line semantic change; tests updated, 39/39 green). ONNX
+unchanged — same sha, re-run the same acceptance after pull + restart.
+
+### ④ second bug (2026-12-14): teacher is a RESIDUAL policy — `q_target = q_ref + a`
+
+After the history fix the teacher survived (walk1 2.60 s, native dance clip
+3.05 s) but the arms diverged to a persistent ~1.4 rad shoulder_roll error
+while legs tracked 0.21-0.23 rad. Per-step diag (`q/ref/tgt` column) showed
+the clip holds shoulders at ±1.64, the robot starts there, but the
+teacher's **targets sit at +0.1..+0.5 (arms down)** and the robot follows
+them — plateau error = `ref (1.64) - default (0.2) ≈ 1.44`.
+
+Source: `PMTSteppingStoneEnvCfg.__post_init__`
+(`pmt_tasks/env_cfgs/pmt/stepping_stone.py:404-405`):
+
+    # robot + residual action setup (residual action: q_target = q_ref + a, scale 1.0).
+    self.actions.joint_pos.scale = 1.0
+    self.commands.motion.update_action_offset_with_ref = True
+
+So the teacher (and the whole stepping-stone family) applies actions
+**residually on the current reference**: `q_target = q_ref + action`
+(scale 1.0, radians). The flat family uses
+`q_target = default + G1_ACTION_SCALE * action` (absolute —
+`multi_motion_flat.py:162` sets `scale = G1_ACTION_SCALE`, offset flag
+stays False), which is what the flat adapter always did. The teacher
+adapter had reused the flat mapping → every joint whose reference sits far
+from `default` (arms: 1.44 rad on shoulder_roll, 0.6-0.8 on elbows) was
+commanded ~that far off; legs partly worked because leg refs hover near
+`default`.
+
+Fix: `teacher_action_target()` in `pmt_policy.py` —
+`target = clip_joint_pos[frame] + action` — used by `_update_teacher`;
+diag's target column follows the mode. Tests 41/41. This also explains
+why the closed loop "acted as if error = 0": under a residual mapping a
+small action still targets the reference, which is exactly what the
+teacher printed while our absolute mapping dragged the arms off it.
+
+### ⑤ closed-loop gap isolated to the physics engine (2026-12-14)
+
+The flat MLP (`pmt_flat_policy.onnx`, sha `e8423eac…f6d4`) on walk1 is the
+apples-to-apples case (mjlab E5 survived 30 s with the same ONNX + clip).
+g1_sim fell at 3.30 s; a solver-match patch (`704074c`: PMT ctor now sets
+`timestep=0.005`, `integrator=implicitfast`, `iterations=10`,
+`ls_iterations=20` — the exact `tracking_env_cfg` values, before the 20 ms
+ratio check) raised it to **4.50 s**. Final matrix:
+
+| loop | plant | result |
+|---|---|---|
+| mjlab (`--neutral`: friction 0.6, no CoM/encoder/RSI draws) | mjlab scene | **30.00 s ✅** |
+| g1_sim adapter | container scene | 4.50 s ❌ |
+| g1_sim adapter | mjlab scene (export) | **3.98 s ❌** |
+
+**Two-sided obs dump proves the adapter's inputs are clean.**
+`diag_pmt_teacher.py --dump-obs` (side A) vs
+`tools/whole_body_control/dump_mjlab_flat_obs.py` (side B, mjlab env +
+ckpt MLP, actor=critic terms, no corruption): at the reset state every
+slice matches — `jp` 1.4678 exact, `body_pos` 0.7946 exact, `jv`/`ang`
+bit-exact, `command` = motion arrays at `time_steps` exactly
+(2.5766/1.6627). All n=1 deltas are mjlab-side harness artifacts: its
+first obs is at `time_steps=1` (reset path runs `_update_command` →
+`+1`) and `play` never clears `joint_position_range=(-0.1,0.1)` (±0.1
+rad RSI noise; our reset is the exact clip pose). Converter
+`pmt_npz_to_mjlab.py` = pure permutation (max-invariant).
+
+**mjlab eval config is stochastic by default** (not cleared by `play=True`
+except push_robot/pose/velocity): `foot_friction` startup draws
+U(0.3,1.2) on the 14 foot strips, `base_com` shifts torso CoM ±(0.025,
+0.05, 0.05), `encoder_bias` ±0.01. E5's 30 s was one sample; the neutral
+control shows 30 s holds without any of it, so draw-luck is refuted.
+
+**Eliminated this round:** obs layout/order/content (bit-clean vs
+oracle), converter values, action clip (mjlab `cfg.clip=None` — same
+`default + scale·a` unbounded formula), normalizer (baked with identical
+`(x−mean)/(std+1e-8)`), reset draws, plant/feet geometry (mjlab scene
+still 3.98 s), solver/timestep/integrator (real but partial gain).
+
+**Verdict:** with inputs, config and plant all matched, the residual is
+**cross-engine closed-loop divergence — mujoco_warp (f32, GPU) vs CPU
+MuJoCo 3.3.7** — a documented upstream phenomenon: same policy, bit-
+identical single-step forces, yet 99.6% (warp) vs 87.4% (CPU) success
+(google-deepmind/mujoco#3663). Consistent with PMT's own README
+("exact closed-loop transfer to a different physics engine may need a
+short fine-tune") and the sim2sim literature (armature/delay/sysid
+playbooks — our gains/scales/armature(0)/delay already match).
+
+**D2 options (owner decision):** (a) short fine-tune/distillation of the
+flat+teacher checkpoints on the g1_sim engine (cluster GPU — touches the
+parked D5 scope); (b) accept D2 with the engine caveat in the adapter
+docstring and a demonstrated duration of ~4 s (below the stated
+duration); (c) keep holosoma as the active controller (per the role
+direction) until (a) lands. Tooling for either path: `--dump-obs` npz
+side A (`/tmp/flat_obs_g1sim.npz`, 225 rows) + side B
+(`/tmp/mjlab_flat_neutral.npz`, 1500 rows) for trajectory-level diffs.
+
+### ladder decision (2026-12-14): D2 = distill a blind student in g1_sim; D4 = vision student
+
+Owner approved the ladder after the engine-gap isolation (⑤ above). Checkpoint
+inventory (checkpoints/pretrained/README.md): the walkdance family is
+teacher (blind, 86.6) → `distill_bigmap_walkdance.pt` (VisionStudentTeacher,
+stage 2) → `ppoft_vision_bigmap_walkdance.pt` (VisionTransformerActorCritic,
+71.9, stage 3, **"the deployable vision-conditioned checkpoint"**). Rewards
+are per-task, not cross-comparable; the teacher is PMT's top blind tracker
+and the only top-tier policy our adapter runs today.
+
+**D2 — blind student distillation (no vision, flat-286 drop-in):**
+- Student = MLP in the flat 286 contract → **zero adapter changes**
+  (ctor auto-detect 1 input = flat path; export/acceptance machinery reused).
+- Teacher (`pmt_teacher.onnx`, `40d3fd9a…`) is the labeler, executed
+  alongside the student in g1_sim: same robot state, same clip frame.
+- Action-space label transform (teacher is residual, student is absolute):
+  `a_student_label = (clip_joint_pos[frame] + a_teacher − _default) / _scale`
+  — all terms already in `pmt_policy.py`.
+- Data: phase 1 BC = resets to random clip frames (we control resets via
+  `_apply_clip_pose`), teacher rollouts short (falls ~2–4.5 s — plenty of
+  clean labelled steps per reset); phase 2 DAgger = student rollouts with
+  teacher relabeling on student-visited states.
+- Train: PyTorch on the laptop (mjlab-venv, RTX 2060), MLP dims to start
+  `[512, 256, 128]` ELU (flat-family parity; PMT's own blind distill cfg
+  `configs/network/student_teacher.yaml` uses `[1024, 512, 256, 128]` —
+  adopt if capacity limits).
+- Deliverables: `collect_teacher_labels.py` (dump `(flat_obs,
+  a_student_label)` pairs), `train_blind_student.py` (train → ONNX → parity
+  → SHA), then the standard acceptance run. Success bar: survival
+  ≫ 4.5 s (target ≥ 10 s, stretch 30 s = mjlab neutral).
+
+**D4 — vision student input contract (scope re-confirmed 2026-12-14):**
+- Policy: `ppoft_vision_bigmap_walkdance.pt` primary,
+  `distill_bigmap_walkdance.pt` fallback.
+- Exteroception = **height_scan**: Isaac `RayCasterCfg` on `torso_link`,
+  offset (0,0,20), `ray_alignment="yaw"`, `GridPatternCfg(resolution=0.1,
+  size=(1.6,1.0))` → **17 × 11 = 187 rays**, `max_distance=30`,
+  mesh `/World/terrain` (source: `pmt_tasks/env_cfgs/pmt/stepping_stone.py`;
+  `configs/sensor/height_scan.yaml` TODOs these — resolved here).
+- Obs term `height_scan_fill`: nan→fill, **clip (−3, 3) m**, noise ±0.06
+  (student group), `nan_dropout_prob=0.05`; student proprio terms carry
+  `history_length=10` and **drop the privileged anchor** (`no_anchor_fair`).
+- Our side (D4 work): build the same 187-ray yaw-aligned grid from our
+  LiDAR/height source (GLIM ground geometry), export the ckpt with the
+  grid as an additional ONNX input (7-input contract, same parity
+  discipline), extend `build_obs`. On flat ground the grid is constant, so
+  D2's blind student remains valid until D4 lands.
+
+
+## D2 pivot → mjlab GPU fine-tune (2026-12-16, user decision)
+
+### Container PPO verdict (runs 1–5, tool kept at `ppo_finetune_student.py`)
+
+- ES ×3 exhausted earlier (noise-limited at the sharp BC peak).
+- PPO runs 1–4 all carried a driver-side ±6 action clamp (fixed
+  `1642255`): the collector stored the POST-clip action while `LP` was
+  logged on the pre-clip sample → clipfrac 0.5 at an unmoved policy →
+  structurally corrupted ratios → every gradient noise-ranked → the
+  declines (24→19, 29.5→12.8, 20.2→14). The clamp also did not exist
+  in the real adapter (deployment has no action clip).
+- Run 5 = first honest run: clipfrac 0.5→0.25–0.4 (residual = float32
+  obs quantisation × trunk Jacobian, fixed `1356006` float64 replay),
+  but lr 1e-5 + anchor 1e-3 moved the policy only 0.6% (`dmu` 0.006) →
+  flat at 115k steps (`je` ~0.78, `ep_len` ~15.5, best_ep 20.2 =
+  θ0 anyway).
+- Honest gradient × standard PPO × adequate data (10⁶+) never ran
+  in-container. `ask_user d2_path` → **user selected the mjlab GPU
+  fine-tune (playbook path)** over container scale-up / DAgger / park.
+
+### mjlab recon (wheel 1.6.1 + mujocolab/mjlab + PMT docs)
+
+- **Train entry** (`mjlab/scripts/train.py`): `train <task>
+  --env.commands.motion.motion-file X.npz --agent.resume
+  --agent.load_run --agent.load_checkpoint` → rsl_rl
+  `MjlabOnPolicyRunner.load()` (full state: model/optimizer/
+  normalizer/iter); `num-envs 4096` GPU is the house scale; local
+  motion files supported (no wandb needed).
+- **PMT mjlab backend**: `build_env_cfg(task, backend="mjlab")` wires
+  7 flat stems (incl. `multimotionv2_flat`); PMT ships
+  `scripts/{pmt_npz_to_mjlab,mjlab_smoke_phase_a,mjlab_eval_pmt_ckpt,
+  mjlab_view_pmt_ckpt}.py`. Flat ckpt = **partial zero-shot** in mjlab
+  ("upright 5 s, +reward, body tracked"); PMT's own words: "exact
+  tracking needs a short fine-tune / retrain pass in mjlab".
+- **PMT MJLAB_BACKEND_PLAN E+** ("mjlab fine-tune for deployment
+  tracking") = ⏳ NOT implemented upstream — this milestone is the
+  charting of it. Full-port estimate on their side: 1–3+ months.
+- **PMT `scripts/train.py` is Isaac-Lab only** (imports
+  `isaaclab_tasks`) but already has `--resume <explicit .pt>` — the
+  warm-start knob we mirror on the mjlab side.
+- **Stock fallback**: mjlab's own
+  `train Mjlab-Tracking-Flat-Unitree-G1 --env.commands.motion.motion-file
+  <clip>` (from-scratch; used for Phase-C smoke upstream).
+- **Clip format**: PMT clips are Isaac BFS order; mjlab indexes MJCF
+  order → convert once with `pmt_npz_to_mjlab.py` (FK-verified,
+  max body-pos err 0.000 m). Eval expects `*_mjlab.npz`.
+- **Metric precedent**: E5 = walk1 × `multimotionv2_flat` → 30.00 s
+  survival, joint 0.6851 ❌ (acceptance needs joint < 0.3).
+
+### Milestones
+
+| # | Step | Status |
+|---|------|--------|
+| M1 | Recon: mjlab train API, PMT backend, ckpt resume, converter | ✅ 2026-12-16 |
+| M2 | Convert dance clip → `*_mjlab.npz` + Phase-A smoke | ⏳ user (cmd below) |
+| M3 | Baseline eval: dance × `multimotionv2_flat` → joint/body/survival row | ⏳ user (cmd below) |
+| M4 | Fine-tune: warm-start PMT flat ckpt on PMT mjlab env + our clip (new wrapper; fallback = stock mjlab from-scratch) | ⏳ build next |
+| M5 | Acceptance in mjlab: joint < 0.3, body < 0.3, ≥ 10 s (stretch 30 s) → D2 closed; acceptance env = mjlab per user choice (engine caveat: g1_sim numbers no longer apply) | ⏳ |
+
+### M2/M3 commands (laptop, `~/PMT` + `~/mjlab-venv`)
+
+```bash
+# M2: convert + smoke (dance clip = the D2 bar reference)
+~/mjlab-venv/bin/python ~/PMT/scripts/pmt_npz_to_mjlab.py \
+  ~/PMT/assets/motions/terrain_mocaphouse/walk_dance1sub2start/optimized/walk_with_dance1_subject2_arms_f30_round_0000_dx+16.437_dy+14.202_dyaw-2.7502_optimized.npz \
+  ~/g1_pmt/dance_mjlab.npz
+~/mjlab-venv/bin/python ~/PMT/scripts/mjlab_smoke_phase_a.py \
+  --motion ~/g1_pmt/dance_mjlab.npz
+
+# M3: baseline eval (E5-style, 1500 steps = 30 s @ 50 Hz)
+cd ~/PMT && ~/mjlab-venv/bin/python scripts/mjlab_eval_pmt_ckpt.py \
+  --ckpt checkpoints/pretrained/multimotionv2_flat.pt \
+  --motion ~/g1_pmt/dance_mjlab.npz --steps 1500 --num-envs 16
+```
+
+
+### M2/M3 results (2026-12-16, laptop RTX 2060 6 GiB)
+
+- **M2 ✅**: `pmt_npz_to_mjlab.py` remapped dance clip (FK-verified);
+  `mjlab_smoke_phase_a.py` PASS (64 steps, anchor max 0.027 m, body max
+  0.289 m, finite). Stock env facts: actor obs 160 / critic 286,
+  control 50 Hz, DR startup events (base_com, encoder_bias,
+  foot_friction), terminations time_out/anchor_pos/ori/ee_body_pos,
+  reward = motion_* (0.5/0.5/1/1/1/1) + action_rate −0.1 +
+  joint_limit/self_collisions −10 (**identical weights to PMT's**).
+- **M3 baseline row** (`multimotionv2_flat` x dance, 1500 steps x16):
+  **30 s survival, joint 1.0253 rad ❌, anchor 0.5178 m, body 0.0598 m
+  ✓** → `PHASE D: DOES NOT TRACK` — survives but joints are OOD (the
+  ckpt never saw this dance clip). D2 gap = joint 1.03 → < 0.3 with
+  body/survival held.
+- Metric definitions (locked for comparability): per-step L2 over
+  joints/bodies per env → mean over envs → mean over steps; verdict
+  joint < 0.3 AND body < 0.3.
+
+### M4: fine-tune (turnkey first, warm-start as fallback)
+
+**M4a — stock mjlab motion-imitation from scratch (zero build risk):**
+
+```bash
+cd ~/PMT && WANDB_MODE=offline ~/mjlab-venv/bin/train \
+  Mjlab-Tracking-Flat-Unitree-G1 \
+  --env.commands.motion.motion-file ~/g1_pmt/dance_mjlab.npz \
+  --env.scene.num-envs 512 \
+  --agent.max-iterations 1000 \
+  --agent.experiment-name d2_dance \
+  --agent.run-name stock512
+```
+
+- RTX 2060 6 GiB: 512 envs expected OK; on OOM drop to 256.
+  `save_interval=50` → stop (Ctrl+C) any time and evaluate the latest
+  `model_*.pt`. Curves via `WANDB_MODE=offline` runs (or
+  `--agent.logger tensorboard` if tensorboard is installed).
+- Acceptance eval (same metrics as M3; tool committed):
+  `tools/whole_body_control/mjlab_eval_local.py` (rsl_rl local ckpt,
+  MJCF order, no BFS bridge).
+
+**M4b — warm-start fallback (if M4a under-converges):** PMT-layout
+env (286 obs, PMT reward) + rsl_rl load of `multimotionv2_flat.pt`
+actor+normalizer + mjlab runner (PMT ckpt is rsl_rl format —
+`model_state_dict` with `actor.{0,2,4,6}` + `actor_obs_normalizer`;
+stock task obs 160 ≠ 286 so the ckpt CANNOT warm-start the stock task
+— a PMT-layout training wrapper is required; build only if needed).
+
+
+### Acceptance clip correction (2026-12-16, user)
+
+> "you'd have clarified that before, our focus is on human walk style"
+
+**D2 acceptance reference = `walk1_subject1.npz` (human walk), not the
+walk-dance clip.** The M3 dance row (joint 1.025 / body 0.060) stays on
+record as a side measurement; M4 trains and is judged on walk1:
+
+- Walk1 baseline in mjlab (E5): 30.00 s survival, **joint 0.6851 ❌**
+  (body not recorded → re-run M3-style eval to fill the row).
+- M4a `--env.commands.motion.motion-file` = `~/g1_pmt/walk1_mjlab.npz`
+  (reconvert from `~/PMT/TCRS/assets/motions/walk1_subject1.npz` if the
+  E5-era file is gone).
+- Acceptance: joint < 0.3, body < 0.3, ≥ 10 s, no fall — on **walk1**.
+
+
+### M3 walk1 baseline + M4a launch fix (2026-12-16)
+
+- **Walk1 baseline row (fills E5):** `multimotionv2_flat` x walk1,
+  1500 steps x16: **joint 0.6869 rad ❌, anchor 0.4155 m, body 0.0376 m
+  ✓, 30 s survival** (E5 joint 0.6851 ✓ reproduced). D2 gap on the
+  human-walk clip: joint 0.687 → < 0.3, body held < 0.3.
+- **M4a crash #1 — rsl_rl wandb writer vs installed wandb:**
+  `wandb.Settings(start_method="thread")` → pydantic
+  `ValidationError: Extra inputs are not permitted` at
+  `runner.learn()` (WANDB_MODE=offline does NOT help — the Settings
+  object is rejected at construction). Fix: **`--agent.logger
+  tensorboard`** (+ `pip install tensorboard` in mjlab-venv); the
+  wandb writer is then never constructed.
+
+
+### M4a run-1 verdict: undertrained (2026-12-16)
+
+Eval `model_999.pt`: joint 1.122 ❌, anchor 0.023, body 0.060,
+**dones=2936 / timeouts=0 → a termination every ~8 steps (0.16 s)**.
+Metrics are reset-dominated (anchor tiny = re-placed on motion, joint
+1.122 = default pose vs walking ref). Diagnosis:
+
+- **Budget:** task `rl_cfg.py` ships `max_iterations=30_000`;
+  run-1 used 1000 → **12.3M samples (512 envs × 24 steps)**, far
+  under the tens of millions humanoid tracking needs. Their hyperparams
+  (lr 1e-3 adaptive KL, 5 epochs, 4 minibatches, entropy 0.005,
+  gamma 0.99 / lam 0.95) were used as-is — only iters/envs were set.
+- **Kill terms:** `ee_body_pos` = **ankles + wrists** within 0.25 m of
+  ref (G1 cfg), `anchor_pos` = z within 0.25 m; `episode_length_s=1e9`
+  in play → every done = real failure → an unpolished policy death-
+  loops and the metrics measure fresh resets instead of tracking.
+- Wall clock: 1000 iters ≈ 14 min on the RTX 2060 → 8000 iters ≈ 1.5–2 h.
+- Note: G1 tracking `save_interval=500` (not 50).
+
+**Run-2 = resume from model_999 to 8000 iters** (`--agent.resume
+--agent.load-run 2026-12-16_17-47-12_stock512 --agent.load-checkpoint
+model_999.pt`), then re-eval; watch tensorboard `motion_body_pos` and
+the termination rate falling (rising effective episode length).
+
+### M4a run-2 + M4c joint-reward lever (2026-12-16)
+
+Run-2 (`--agent.resume True` — tyro bools need an explicit value —
+`--agent.max-iterations 8000` counts ADDITIONAL iters: 999+8000 →
+model_8998, ~2 h): **joint 0.849 (0.855/0.888 across evals, ~0.02
+noise), body 0.047–0.050 ✓, dones 6–12 ✓**. Death loop gone (2936→~10);
+body passes with huge margin; joint fails. Diagnostics:
+
+- **Per-joint breakdown FLAT:** top-8 all 0.15–0.20 rad (right_wrist_roll
+  0.204, right_elbow 0.195, shoulders/wrists worst, hips/knee ~0.16),
+  mean ~0.16 over all 29. Body 0.05 m is the same phenomenon (9° × limb
+  length) — the whole pose is uniformly ~9° off, not a few drifted joints.
+- **Phase-lag scan FLAT:** joint L2 = 0.888 at every robot offset
+  k=−3…+3 (best k=+1: 0.8879) — lag REFUTED, no frame mispairing.
+- **mjlab's tracking reward has NO joint-angle term** (9 terms: root/body
+  pos/ori/lin_vel/ang_vel, action_rate_l2, joint_limit, self_collisions).
+  PPO optimizes body tracking only — joint precision is unweighted.
+- **Stock PMT baseline scores joint 0.687** on walk1 with no mjlab
+  training — the fine-tune (0.85–0.89) is WORSE on the acceptance joint
+  metric than the un-fine-tuned checkpoint. PMT pre-trained joint
+  precision; mjlab's reward does not preserve it.
+
+**Lever (M4c):** `tools/whole_body_control/mjlab_train_joint.py` —
+drop-in `train` replacement (same two-stage tyro parse, same
+`launch_training`) injecting `motion_joint_pos =
+exp(−‖q−q_ref‖²/std²)`, **weight 1.0, std 0.5** (same weight as
+motion_body_pos; std keeps the kernel gradient alive at L2≈0.9 and
+responsive at the 0.3 target). Resume from model_8998 with
+`--agent.run-name jointrw`. **Gate:** joint < 0.89 (lever works) →
+< 0.687 (beats baseline) → < 0.3 (acceptance), body stays < 0.3,
+terminations ~0.
+
+### M4c results: joint-reward runs jointrw → jointrw4 (2026-12-17)
+
+| ckpt | iters | joint mean | joint final | body | dones |
+|---|---|---|---|---|---|
+| 8998 (no joint term) | 9k | 0.888 | 0.789 | 0.050 | 12 |
+| 12997 jointrw | 13k | 0.602 | 0.449 | 0.039 | 0 |
+| 16996 jointrw2 | 17k | 0.501 | 0.342 | 0.035 | 0 |
+| 22995 jointrw3 | 23k | 0.425 | 0.294 | 0.033 | 0 |
+| 28994 jointrw4 (entropy 0.001) | 29k | 0.391 | 0.315 | 0.029 | 0 |
+
+Lever verified: joint 0.888 → 0.391 with body improving (0.050 → 0.029),
+dones 0 throughout, baseline 0.687 beaten since jointrw. Entropy 0.005 →
+0.001 (`--agent.algorithm.entropy-coef`, tyro nests it under
+`agent.algorithm`). Mean improvement is decaying (0.076 → 0.034 per 6k),
+so jointrw5 raises the joint-reward **weight 1.0 → 2.0** (body has a 10x
+margin to its 0.3 gate; revert if dones rise or body > ~0.1). Gates:
+mean joint < 0.3 = acceptance.
+
+### M4c jointrw5: weight 2.0 trial — precision ✓, stability ✗ (2026-12-17)
+
+model_34993 (w=2.0, 35k iters): joint mean 0.463 (worse), **final
+window 0.2365 (< 0.3!)**, body 0.035 ✓, but **dones 30** (was 0) and
+anchor 0.61 (was 0.36). Mechanism: the w=2.0 joint term outcompeted the
+0.5-weight anchor term → anchor drift → z/ee terminations → each reset
+injects a high-error acquisition segment that pollutes the mean (gap
+mean−final ballooned 0.077 → 0.227). Verdict: the policy is precise
+enough in steady state; it needs the w=1.0 balance back. Wrapper
+reverted to weight 1.0; jointrw6 resumes model_34993 at w=1.0 — target:
+dones → 0 while final stays < 0.3, then mean ≈ final < 0.3 = acceptance.
+
+### M4c jointrw6: stability restored, weight nudged to 1.5 (2026-12-17)
+
+model_40992 (w=1.0, 41k iters): **dones 0** ✓, anchor 0.286 (best),
+body 0.028 ✓, joint mean **0.356** / final **0.280** (<0.3 steady
+state). w=1.0 holds balance but drops mean only ~0.035/6k (~2 rounds to
+gate); jointrw7 uses **weight 1.5** (3:1 joint:anchor, between stable
+2:1 and broken 4:1) — gate: dones stay 0 while mean falls faster than
+0.035/6k; revert to 1.0 if terminations return.
+
+### ✅ M4/M5: PHASE D ACCEPTANCE — jointrw9 (2026-12-21)
+
+`2026-12-21_14-22-34_jointrw9/model_58989.pt` (59k iters total,
+w=1.5 joint reward, entropy 0.001, eval-matched sampling):
+
+| gate | target | result | |
+|---|---|---|---|
+| joint L2 mean | < 0.3 rad | **0.2207** | ✅ |
+| body pos mean | < 0.3 m | **0.0206** | ✅ |
+| falls (dones) | ≈ 0 | **0** / 1500 steps (30 s) | ✅ |
+| clip / env | walk1 / mjlab | walk1_subject1 / mjlab warp | ✅ |
+
+`[seg]` block 0 collapsed 0.765 → **0.209** (cold-start starvation fixed
+by start-sampling + 30 s episodes); all blocks 0.17–0.27; worst joint
+right_knee 0.046 rad; anchor 0.123 m (campaign best). Baseline stock PMT
+ckpt was joint 0.687 ❌ → trained policy 0.221 ✅, body 0.038 → 0.021.
+
+**Campaign path (D2, mjlab GPU fine-tune):** run-1 undertrained (1.122,
+death loop) → resume 9k (0.888, no joint term) → joint-reward injection
+jointrw1-4 (→0.391) → w2.0 trial (precision 0.2365 but 30 dones) →
+revert w1.0 (stable) → w1.5 (0.322) → [seg] cold-start diagnosis →
+eval-matched sampling → **0.221 ✅**. Levers that mattered: joint reward
+term (mjlab ships none), weight balance vs anchor (1.5 = 3:1), entropy
+0.001, train/eval sampling match.
+
+M4 (fine-tune) and M5 (acceptance) CLOSED. D2 tracks walk1 in mjlab.
+Next per plan: D3 (measurement tool + first recorded measurement), then
+D4 perceptive input build; D5 stays parked.
+
+### D3 — measurement tool (2026-12-21, sandbox)
+
+`tools/whole_body_diagnostics/` extends the `glim_diagnostics` /
+`evaluate_*` JSON lineage to whole-body control:
+
+- **`mjlab_tracking_report.py`** — runner that mirrors
+  `mjlab_eval_local.py`'s construction EXACTLY (play cfg, corruption
+  off, reference read after `env.step` = PMT off-by-one convention), so
+  numbers stay comparable with the D2 acceptance row, then emits one
+  JSON report (stdout + `--out`).
+- **`metrics.py`** — pure-numpy kernels: joint err (mean/max-step/
+  final), anchor XY+Z position, wrapped yaw heading, anchor lin-vel,
+  body skeleton shape (mjlab relative-frame convention), foot slide
+  (robot foot speed during reference stance), contact timing (mismatch
+  rate + best lag ±10 steps). **Stance = kinematic proxy (foot |v_xy| <
+  0.25 m/s), not contact forces** — stated in every report.
+- **`tests/test_body_diagnostics.py`** — 8 tests (yaw wrap, stats,
+  slide, lag recovery, honesty-parameter enforcement); suite subset
+  14/14 green (full-suite collection needs scipy/open3d — pre-existing
+  sandbox gap, CI covers).
+
+Honesty rules enforced in code: `build_report` refuses to emit without
+the full parameter set (engine/task/ckpt/clip/rate/dt/decimation/
+envs/steps/duration/sampling/gains/caveats) and at least one caveat;
+caveats carry vs-reference-not-GT, cross-engine non-comparability, no
+paper-number comparison, single-run re-measure, stance-proxy disclosure.
+Gains read from the MJCF at runtime (`gainprm[0]`/`dampingprm[0]` per
+joint).
+
+**First measurement:** pending — run on the laptop against the accepted
+checkpoint (jointrw9 / model_58989, walk1, 1500 steps, 16 envs) and
+paste the JSON; it gets recorded verbatim here with all parameters.
+
+### D3 first recorded measurement (2026-12-21, laptop RTX 2060)
+
+Tool: `tools/whole_body_diagnostics/mjlab_tracking_report.py` (tests
+8/8). Artifact: `~/g1_pmt/d3_walk1_jointrw9.json`. Summary line:
+**joint mean=0.2218 rad, body mean=0.0205 m, terminations=0 → TRACKS**;
+heading 0.0356 rad, foot slide 0.0601 m/s (stance fraction 0.716),
+contact mismatch 0.0683 @ lag 0 steps (corr 0.821).
+
+```json
+{
+  "tool": "whole_body_diagnostics.mjlab_tracking_report",
+  "schema_version": 1,
+  "parameters": {
+    "engine": "mjlab 1.6.1 (mujoco_warp via warp 1.20.1), torch 2.15.0+cu132, device NVIDIA GeForce RTX 2060",
+    "task": "Mjlab-Tracking-Flat-Unitree-G1 (play cfg: corruption off, pose_range={}, episode_length 1e9)",
+    "checkpoint": "/home/alhemdani/PMT/logs/rsl_rl/d2_walk/2026-12-21_14-22-34_jointrw9/model_58989.pt",
+    "motion_clip": "/home/alhemdani/g1_pmt/walk1_mjlab.npz",
+    "control_rate_hz": 50, "sim_dt_s": 0.005, "decimation": 4,
+    "num_envs": 16, "steps": 1500, "duration_s": 30.0,
+    "sampling": "frame-0 start (time_steps=zeros), no reset within the rollout, startup DR active (base_com, encoder_bias, foot_friction), reference read after env.step (PMT eval off-by-one convention)",
+    "gains_source": "compiled <position> actuators of the live env model: kp = gainprm[0], kd = -biasprm[2] (mjlab BuiltinPositionActuatorCfg stiffness/damping)",
+    "gains": {
+      "arms (shoulders x6, elbows x2, wrist_roll x2)": {"kp": 14.2506, "kd": 0.9072},
+      "hips (pitch/yaw x4), waist_yaw": {"kp": 40.1792, "kd": 2.5579},
+      "hip_roll x2, knees x2": {"kp": 99.0984, "kd": 6.3088},
+      "waist_roll/pitch, ankles x4": {"kp": 28.5012, "kd": 1.8144},
+      "wrist_pitch/yaw x4": {"kp": 16.7783, "kd": 1.0681}
+    },
+    "stance_rule": "kinematic proxy: foot horizontal speed < 0.25 m/s (not contact forces)",
+    "caveats": [
+      "All metrics are vs the command reference, not ground truth.",
+      "Cross-engine sim2sim divergence is documented in whole-body-control-phase.md section 5; numbers are engine-stamped and not comparable across engines.",
+      "No comparison to paper numbers (different physics, assets, and clips).",
+      "Single run - re-measure before reusing.",
+      "Foot contact is a kinematic stance proxy, not measured contact forces."
+    ]
+  },
+  "metrics": {
+    "joint_pos_err_rad": {"mean": 0.2218, "max_step_mean": 0.4335, "final_step_mean": 0.2258},
+    "anchor_pos_err_m": {"mean": 0.1218, "max_step_mean": 0.1795, "final_step_mean": 0.0668, "z_mean": 0.0094, "z_max": 0.0333},
+    "anchor_heading_err_rad": {"mean": 0.0356, "max_step_mean": 0.1445, "final_step_mean": 0.0379},
+    "anchor_lin_vel_err_mps": {"mean": 0.1548, "max_step_mean": 0.3969, "final_step_mean": 0.1230},
+    "body_shape_err_m": {"mean": 0.0205, "max_step_mean": 0.0380, "final_step_mean": 0.0224},
+    "foot_slide_mps_during_ref_stance": {"per_foot_mps": [0.0503, 0.0699], "mean_mps": 0.0601, "stance_fraction": 0.716},
+    "contact_timing": {"stance_mismatch_rate": 0.0683, "best_lag_steps": 0, "lag_corr": 0.8212},
+    "falls": {"dones": 0, "timeouts": 0, "terminations": 0}
+  }
+}
+```
+
+(Full-precision JSON with all 29 per-joint gain entries:
+`~/g1_pmt/d3_walk1_jointrw9.json` on the laptop; gains grouped above by
+motor class - each class shares one stiffness/damping pair.)
+
+**D3 CLOSED:** tool + tests + JSON sample + first measurement recorded
+with all parameters stated (engine/asset/clip/rate/gains/caveats).
+
+### D4 vision contract (pinned 2026-12-21, dual-sourced)
+
+Export: `tools/whole_body_control/export_pmt_vision_onnx.py` →
+`~/g1_pmt/pmt_vision.onnx` **GREEN** — parity max|torch-ort| = 2.146e-06,
+3.6M params, `G1_PMT_VISION_ONNX_SHA256=2269cd26a49707d0e2baf5dc549b146339127b73bda33e085186a1f708fb1589`
+(fallback ckpt `distill_bigmap_walkdance.pt` shares the class; its
+`student.`-prefixed state dict is handled by the overridden load).
+
+Six ONNX inputs (dims = ckpt `policy_metadata.obs_schema` + normalizer
+shapes; term orders = PMT source):
+
+| input | shape | order / source |
+|---|---|---|
+| `policy` | (1, 2060) | cmd 580, robot_motion 580, base_ang_vel 30, jp 290, jv 290, act 290 (hist 10; `TransformerDistillSteppingStoneObservationsCfg.PolicyCfg`, `student_motion` = raw clip) |
+| `proprio` | (1, 93) | gravity 3, ang_vel 3, jp_rel 29, jv_rel 29, last_action 29 |
+| `proprio_history` | (1, 10, 93) | oldest-first |
+| `command_window` | (1, 21, 38) | v3, w3, g3, q29 per frame t−10..t+10 |
+| `motion_anchor_delta_window` | (1, 21, 3) | R_anchor^T (p(t+k) − p(t)) |
+| `vision` | (1, 374) | 187 heights + 187 validity mask |
+
+Vision scan (adapter MUST reproduce):
+
+- Grid: `GridPatternCfg(resolution=0.1, size=(1.6, 1.0))` yaw-aligned on
+  `torso_link` → xs = (arange(17)−8)·0.1 ∈ [−0.8, 0.8],
+  ys = (arange(11)−5)·0.1 ∈ [−0.5, 0.5].
+- **Flat order = y-major** (IsaacLab `ordering="xy"` default, PMT sets no
+  override): `k = j·17 + i` — outer loop y, inner loop x. The network
+  reshapes `flat → (17, 11)` and pairs cells with its own coord buffers;
+  that fixed sensor-order pairing is what trained, so the adapter feeds
+  sensor order, not the "geometrically obvious" x-major.
+- Ray: origin = (torso_xy + R_yaw·(x_i, y_j), torso_z + 20 m), direction
+  world −z (ray_alignment yaw affects pattern placement only);
+  `rel_h = torso_z − hit_z` (`sensor_height` = prim z — the nan-fill
+  default 0.78 confirms it; +20 is ray-origin only), clip ±3, validity =
+  isfinite before fill (no-hit → fill 30 → clipped, mask 0).
+- Eval determinism: `VisionCfg.enable_corruption=False`; adapter runs
+  dropout 0 / noise 0 (training baked ±0.06 noise + 0.1 dropout into the
+  normalizer stats; deterministic input documented as the deploy mode).
+- Blind probe (paper's zeroed-grid ablation) =
+  `zero_height_scan_for_vision`: heights 0, mask 1 (schema-preserving).
+
+Adapter build (next): extend `src/g1_sim/g1_sim/pmt_policy.py` — switch on
+ONNX input names; group assembly per table above; env guard
+`G1_PMT_VISION_ONNX_SHA256`.
+
+### D4 measurement: BLOCKED - all released perceptive ckpts structurally blind
+
+**Built and validated (2026-12-21, reusable the moment a live ckpt exists):**
+
+- Export `export_pmt_vision_onnx.py` -> `~/g1_pmt/pmt_vision.onnx`,
+  parity max|torch-ort| = 2.146e-06, SHA
+  `2269cd26a49707d0e2baf5dc549b146339127b73bda33e085186a1f708fb1589`.
+- Adapter: `pmt_policy.py` vision branch (6-input dispatch, `_POLICY_TERMS_VISION`
+  = 2060 sum-verified, y-major `vision_scan` with geom-group terrain split,
+  `G1_PMT_VISION_BLIND` zeroed-grid mode) - offline raycast tests (flat/box/
+  yaw/miss) + feed-shape tests pass; container runs execute end-to-end.
+- Terrain probe scene `scene_terrain.xml` (features <= 0.12 m, absolute include).
+- `run_pmt_acceptance.py` reports `policy_kind: vision`.
+
+**Evidence that no released ckpt has a height-scan -> action path:**
+
+| checkpoint | path status | proof |
+|---|---|---|
+| `distill_bigmap_walkdance.pt` | dead | `intent_gate.alpha`/`residual_gate.alpha` all 0 (128/29); `residual_policy.4` + `intent_modulator.4` exactly 0 (zero_init_last_linear) -> ReZero deadlock warned at `vtac.py:252`; `map_transformer` trained only via critic |
+| `ppoft_vision_bigmap_walkdance.pt` ("deployable vision-conditioned" per README, 71.9) | dead | same zero gates/last-layers; **measured `max\|daction\| = 0.0`** for zeroed vs perturbed vision feeds |
+| `perceptive_motion_token_tracker.pt` (80.9) | dead | saved `adapter_mode="no_adapter"`, `adapter_delta_scale=0` -> PMA forward returns zeros (`token_tracker.py` no_adapter branch); scan is "PMA inputs only" per its own `deployed_actor_contract` |
+| `pcrbt_100style.pt` (62.4) | dead | `adapter_mode=no_adapter`, `delta_scale=0`, `gate_bias=-4` |
+
+Empirical consistency: perceptive and `G1_PMT_VISION_BLIND=1` runs are
+**identical to 4 decimals** (walk1 flat: joint 0.2861@0.05s -> FELL 0.60 s;
+walk_dance_raw flat: FELL 1.25 s) - the scan cannot be influencing actions.
+All numbers engine-stamped g1_sim; walk1/walk_dance raw survival there also
+carries the known cross-engine divergence (section 5).
+
+**Consequence:** the D4 perceptive-vs-blind measurement awaits a checkpoint
+whose scan reaches the action (open gates / non-zero-init last layers, or a
+tracker saved with a live adapter). Owner ask to PMT (combines with the
+standing `robot_lafan1` ask): a deployable perceptive checkpoint, or release
+of the `no_identity_gate`/live-adapter ablation saves.
+
+#### D4 deep-dive (2026-12-21): public surface exhausted - 5th artifact also dead
+
+Swept per owner direction ("keep digging for a live ckpt path"):
+
+- **Repo surface:** single branch, no tags/releases; all 14 git-hosted ckpts
+  are the complete set; issues #1-#4 unrelated (assets/LFS/demo bug/version
+  question); no adapter-stage task in `configs/task/`; ablation configs exist
+  (`vision_transformer_no_identity_gate` = PlainResidual, vision always on)
+  but ship no checkpoint.
+- **Paper (arXiv 2606.08059):** their INTERNAL eval model is vision-live -
+  zeroing the grid costs **24.8 pp** (Full PMT 55.1% vs No vision 26.5% in
+  the ablation table); gates + final residual layers are zero-init at
+  insertion and opened by fine-tuning. The live artifact exists only in
+  PMT's internal training storage.
+- **Demo (acodedog.github.io/perceptive-bfm, MuJoCo WASM + ONNX):** mirrored
+  at `ImChong/Robot_Learning_Sim2Sim_Online public/perceptive-bfm/`.
+  `transformer_policy.onnx` (11.5 MB, from internal run
+  `g1_rgmt_vision_teacher_student_latent_anchor_ppo_finetune/model_999999.pt`)
+  has the deploy contract `policy_obs 2153 | history_tokens 10x93 |
+  cmd_tokens 21x41 | vision 374 -> actions 29`, `is_vision_policy: true`,
+  `action_scale: 1.0`, exact mjlab gains - **and is ALSO vision-dead**:
+  measured max|daction| = 0.0 for vision perturbations (vs ~2.0 for the
+  other three inputs); graph contains the same four all-zero tensors
+  (`intent_modulator.4.weight/bias`, `residual_policy.4.weight/bias`)
+  terminating the vision path at depth 31/32.
+- **Also recovered for later use:** repo `assets/` ships 99 raw/optimized
+  terrain clip pairs + `g1_29dof_big_map.stl`; the demo ships
+  `g1_29dof_big_map.xml` + robot meshes + 16 demo motions.
+
+**Conclusion:** every publicly available artifact (4 repo ckpts + the demo
+ONNX) has a structurally dead height-scan -> action path. The perceptive
+measurement needs PMT's internal open-gate checkpoint (owner ask, combines
+with `robot_lafan1`) or a self-rescue fine-tune (open gates + reinit heads,
+train in mjlab - a new milestone). D4 tooling (export, adapter, y-major
+scan, terrain scene, blind mode, sensitivity probe) is complete and reuses
+directly once a live model exists; the demo's 4-input deploy signature is
+recorded above for a drop-in adapter branch.
+
+### D4b self-rescue training plan (approved 2026-12-21: "send ask + D4b training")
+
+Owner ask sent in parallel (open-gate ckpt / no_identity_gate release +
+robot_lafan1). Meanwhile we train a live perceptive policy ourselves in
+mjlab, following the paper's OWN recipe: *"gate vectors alpha initialized
+to zero, while the residual MLPs retain standard initialization"* - the
+released ckpts violate this by zeroing the last layers too, which causes
+the deadlock their code comment warns about. Rescue = reinit the four zero
+tensors (standard init), keep alpha=0 (identity start preserved: output is
+still exactly 0 at init, but alpha gradient is now nonzero), warm-start
+everything else from ppoft, fine-tune on terrain with the scan input.
+
+Recon (mjlab 1.6.1 wheel + rsl-rl-lib 5.4.2, all verified in source):
+
+- **Sensor:** `RayCastSensorCfg(frame=torso, pattern=GridPatternCfg
+  size=(1.6,1.0) res=0.1, ray_alignment="yaw", max_distance=30,
+  include_geom_groups=(terrain,))`; `TerrainHeightSensor` computes
+  `frame_z - hit_z` = PMT formula; miss -> -1.
+- **Obs:** mjlab `height_scan` term exists (`frame_z - hit_z`, miss ->
+  max_distance); per-term AND per-group `history_length` +
+  `flatten_history_dim` with CircularBuffer (Isaac semantics). Stock terms
+  for everything proprio (`base_ang_vel`, `projected_gravity`,
+  `joint_pos_rel`, `joint_vel_rel`, `last_action`, `generated_commands`).
+  **Custom terms needed (3):** `command_window` (21x38),
+  `motion_anchor_delta_window` (21x3), `robot_motion` sonic window (580) -
+  computable from the motion command's clip (same math as g1_sim
+  `_teacher_windows`); plus a vision term (heights clip +-3 + validity
+  mask = 374).
+- **Terrain:** `TerrainEntityCfg(terrain_type="generator", ...)` with
+  primitive/heightfield sub-terrains (BoxRandomGrid, HfWave, stepping
+  stones...); tracking env currently `terrain_type="plane"`.
+- **Network plug:** mjlab runner passes a TensorDict of obs groups to
+  rsl_rl; `resolve_callable("module.path:Class")` accepts dotted paths for
+  `class_name`; PPO's model surface = (get_hidden_state, reset,
+  update_normalization, output_distribution_params, get_output_log_prob,
+  output_entropy, get_kl_divergence, is_recurrent, forward). PMT's
+  `VisionTransformerActorCritic` was built against this family - use
+  directly if the surface matches, else thin wrapper.
+- **Warm start:** mjlab's `runner.load` migrates legacy `actor.*` keys and
+  would mangle PMT keys -> bypass: construct models, load ppoft
+  `model_state_dict` (strip nothing; it is already unprefixed), reinit
+  `residual_policy.4.*` + `intent_modulator.4.*` with standard init
+  (kaiming/orthogonal matching sibling layers), alpha stays 0.
+- **Action contract:** residual `q_ref + a` (action_scale 1.0) - verify
+  mjlab JointPositionAction scale/offset wiring matches during M1.
+
+Milestones (build order, no re-asking):
+
+- **M1 env:** extend `mjlab_train_joint.py` - PMT obs groups
+  (policy 2060 / proprio 93 / proprio_history 10x93 / command_window
+  21x38 / delta 21x3 / vision 374), raycast sensor + 3 custom terms +
+  vision term, generator terrain (LOW amplitude first), D2 reward set
+  (motion_joint_pos w1.5, sampling start, episode 30 s).
+- **M2 network:** model class_name dotted-path to PMT class (or wrapper);
+  critic likewise; warm-start loader + zero-head reinit; smoke 100 iters.
+- **M3 gate check:** after smoke, alpha gradients nonzero / alpha moves;
+  sensitivity probe (daction != 0) on the trained-in model.
+- **M4 train:** D2-proven recipe on terrain (entropy 0.001, tensorboard,
+  512 envs, resume rounds as needed).
+- **M5 verify:** alpha > 0, sensitivity > 0, eval flat + terrain.
+- **M6 D4 measurement:** perceptive vs `G1_PMT_VISION_BLIND` zeroed scan
+  on terrain - joint/body/falls, engine-stamped - the blocked D4 number.
+
+**D4b asset check — qingxin-bfm on HuggingFace (2026-12-21):** org
+`qingxin-bfm` (university, github HHT0003) has **models: 0** and exactly one
+dataset: `qingxin-bfm/all-experts-motion-perceptive-BFM-new` - **gated**
+(accept conditions in browser; sandbox cannot access), 22.9 GB, README
+empty, last updated Aug 31. Contents are **motion clips, no checkpoints**:
+`lafan1_g1_npz/` = **40 LAFAN1 clips retargeted to G1 at 50 Hz npz**
+(dance1/2 multi-subject, fallAndGetUp1-3, fight1, fightAndSports1, jumps1,
+walk3 x5 subjects, walk4, ...) - this is the `robot_lafan1` asset named in
+the owner ask; plus `g1_mimic_npz_50hz_prefix1of3` (BONES-SEED shards),
+`kick`, `box_omnicontact_contact_augmented`, `stage_1_pickup_box` /
+`stage_2_walkwithbox` / `stage_3_placebox`. Consequences: (1) no open-gate
+ckpt here - D4b self-rescue and the owner ask both stand; (2) robot_lafan1
+motions = this folder (user accepts gate, then `hf download ... --repo-type
+dataset --include 'lafan1_g1_npz/*'`); (3) extra training motions available
+but walk1 stays the D4b reference clip unless the user says otherwise
+(clip-focus rule).
+
+### D4b M1-M3 build + smoke (2026-12-21/22, laptop RTX 2060)
+
+- **M1+M2 built** `8de563a`: `mjlab_train_vision.py` + `pmt_vision_models.py`
+  (rsl_rl 5.4.2 wrappers around `VisionTransformerActorCritic`, shared inner,
+  actor/critic param-state split, warm start) + `verify_d4b_term_math.py`
+  (window math bit-exact 0.000e+00 vs `_teacher_windows`; dims policy 2060 /
+  critic 866 / proprio 93 exact).
+- First-execution fixes: scan frame `entity="robot"` (`robot/torso_link`,
+  `f768309`); torch `Normal` uses `.scale` not `.std` (`91018e1`); runner
+  logging surface `output_std`/`output_mean`/`detach_hidden_state`
+  (`c7d13d9`); `as_onnx` export model - flat 4318-dim obs -> group unflatten
+  -> deterministic mean (`3caa9c8`); square terrain patches 16x16
+  (`cdb987f`); ONNX `deepcopy` -> fresh-module rebuild, non-leaf vision
+  tensors (`39dc5e9`).
+- **M2 smoke PASS** (flat, 100 iters): 7 obs groups exact; architecture
+  matches ckpt (trunk 2287 / critic 930 / residual 2217 / Conv2d(2,..)); warm
+  start strict-load + **revived 4/4 zero heads**; full PPO cycle ran.
+- **M3 gate PASS:** `intent_gate.alpha` 3.16e-03, `residual_gate.alpha`
+  3.42e-03 - off zero, ReZero deadlock broken.
+
+### D4b M4 terrain blocks + M5 eval gate (2026-12-22)
+
+- **terrain_a** (+2000, epochs 3, ~4.6 s/iter): reward -0.39 -> 0.58,
+  episodes 3.8 -> 12.1 s, alpha -> 8.5e-03 / 1.80e-02. OOM at minibatch 6144
+  on 6 GiB (reverted to 4x3072; epochs 5->3 for speed).
+- **terrain_b** (+3000): reward 0.58 -> **1.81**, episodes 12 -> 37.5 s,
+  vel errors x4-18 better, ee kills 42 -> 13 - but pose tracking regressed.
+- **M5 eval (`mjlab_eval_vision.py`, D2-comparable protocol) - GATE FAIL:**
+
+  | ckpt | flat joint | flat body | dones | terrain joint |
+  |---|---|---|---|---|
+  | model_2098 | 1.574 | 0.084 | 1896 | 1.579 |
+  | model_5097 | **2.153** | 0.110 | 494 | 2.142 |
+
+  alpha at 5097: intent 1.01e-02 / residual 3.18e-02 (gates open slowly;
+  flat ~ terrain = vision still effectively dark).
+- **Diagnosis (source-verified):** mjlab reward stds == PMT `RewardsCfg`
+  (body_pos 0.3 / anchor 0.3 / vel 1.0 / 3.14) and **neither ships a joint
+  term** (ours added D2-style w1.5/std0.5). At current errors the tight exp
+  kernels are dead (joint e^-9, anchor-on-terrain e^-25): only velocity +
+  survival teach -> reward farms while pose regresses. D2 never hit this -
+  flat training lets errors enter the alive regions early, body terms carry
+  joint error down, the joint term wakes = the 0.888 -> 0.60 -> 0.22
+  compounding. Terrain-first M4 sequencing starved the pose gradient; flat
+  walk1 joint<0.3 is the D4 acceptance gate anyway.
+- **Pivot (ask_user `d4b_pivot` -> user chose "flat-first recovery"):**
+  resume `terrain_b/model_5097` with `G1_PMT_VISION_TERRAIN=0`, w1.5/std0.5
+  unchanged, +3000 (`flat_a`), eval at checkpoint; terrain stage (M6
+  perceptive-vs-blind material) returns after the flat gate passes.
+
+### D4b wiring defects found + warm-start line closed (2026-12-22)
+
+- **flat_a FAILED (2.24)** -> full trend warm start 1.24 -> 1.57 -> 2.15 ->
+  2.24 = fine-tune net-destructive. Base-proxy `model_99` (1.239 / 0 dones
+  6040) beat every fine-tune -> warm-start integrity check opened.
+- **Defect 1 — joint-order permutation (FIXED `0c84a6c`).** The ppoft ckpt
+  operates in Isaac-Lab BFS joint order; mjlab uses menagerie MJCF order
+  (`pmt_npz_to_mjlab.py` proves they differ). The trainer/eval fed MJCF-order
+  joint slices into the network and applied BFS actions as MJCF. Fix =
+  name-mapped `_permute_obs` at the wrapper boundary (training+eval+export),
+  actions/_params kept MJCF for rsl_rl. Body slices unmapped (PMT
+  `TRACKED_BODY_NAMES` == mjlab list). Base re-eval: 1.239 -> **0.900**,
+  deaths 6040 -> 3511.
+- **Defect 2 scare — scan geom filter (MISDIAGNOSIS, reverted `4db4912`).**
+  Static analysis missed our own `regroup_terrain_geoms` (scene spec_fn moves
+  all terrain geoms to group 1 before the sensor filter) => `(1,)` was
+  terrain-only and correct all along. `(0,)` selected leftover robot geoms,
+  dropped terrain from the render-context BVH, and segfaulted mujoco_warp.
+  Evidence: (1,) and None(all-groups) evals identical (0.900/0.901,
+  3510/3511), None vision@t0 mask 1.0. Vision was never broken.
+- **Deterministic step-5/6 death diagnosed** (`ee_body_pos` only, anchor
+  fine): eval ee-diag (added `50b0a21`) showed ankles never cross, wrists
+  cross first in 16/16 envs — arms sag below reference.
+- **Warm-start fine-tune closed by pre-agreed kill criteria:** block1
+  (std0.5) joint 1.23 / absmax 4.76 / deaths 1480; block2 (std1.0, joint
+  kernel lever `881285b`) joint **2.68** / absmax **7.6** / deaths 195 —
+  survival improved every block while tracking diverged (0.90 -> 1.23 ->
+  2.68); training reward-hacks survival with joints pinned (train joint err
+  2.94, kernel dead even at std1.0, action std 0.07). Verdict: warm-start
+  transfer NOT robust -> **pivot to scratch+vision** (user's pre-agreed
+  deal). `G1_PMT_JOINT_STD` env lever added (`6762e02`).
+
+### D4b scratch+vision line: a -> b -> c (2026-12-22, laptop RTX 2060)
+
+- **scratch_a (3000 iters, random init, std2.0, entropy default 0.005):**
+  best-ever tracking for the vision line (joint 0.603 / body 0.041) but
+  `Mean episode length` pinned at exactly **6.00**, `Mean reward` 0.06 —
+  death trap: from-scratch arms sag, 4-body `ee_body_pos` kills every
+  episode at step 5-6, policy never sees past f6, cannot learn arm control.
+- **Curriculum fix (`293efc3`):** training-only `ee_body_pos` keeps ankles
+  (never fired) and drops wrists; `anchor_pos` still kills falls. **Gate
+  eval NOT patched** — keeps PMT's full 4-body termination.
+- **scratch_b (resume + curriculum, +3000):** trap broken — episode length
+  6.00 -> **121.77**, reward 0.06 -> 3.31, eval deaths 3693 -> 144,
+  first honest eval joint = **0.835** (real episodes), body 0.050, joint
+  reward term alive (0.0917).
+- **scratch_c (resume, +3000; total 9000 iters / ~10.5 h):**
+  - training: episode length **1423/1500** (~95% max), ALL episodes end
+    `time_out` (zero terminations of any type), reward **60.55**, train
+    joint err 2.00 -> 1.07, joint reward term 1.26, action std 0.82 -> 0.54.
+  - eval (full 4-body, gate conditions): **dones = 0** (all 4 ee's never
+    cross), **body 0.052** < 0.3 ✅, joint **0.712** (0.835 -> 0.712,
+    descending) ❌ vs 0.3, absmax 7.7 / mean|a| 0.79 (watch item: if joint
+    plateaus while action_rate climbs -> touch lr/clipping, not before).
+  - **Gate status: no-fall ✅, body ✅, joint 2.4x away and stepping down
+    ~0.12/block.** D2's `model_58989` (0.22) remains the flat stopgap.
+- Next: chain `scratch_d+` (same config, load newest scratch_* ckpt);
+  terrain stage + M6 perceptive-vs-blind return after joint < 0.3.
+
+### Scratch+vision line — blocks d–f (2026-12-24)
+
+| run | eval joint | eval body | eval deaths | train reward | train joint err |
+|---|---|---|---|---|---|
+| scratch_d | 0.610 | 0.040 | 0 | 95.4 | 0.799 |
+| scratch_e | 0.492 | 0.032 | 0 | 117.4 | 0.620 |
+| scratch_f | **0.443** | **0.030** | 0 | — | — |
+
+Gate (joint < 0.3): ~2 blocks at the current pace. Eval trajectory
+0.835 → 0.712 → 0.610 → 0.492 → 0.443; body flat ~0.03; zero deaths
+since scratch_c. Action std decays 0.66 → 0.37 (entropy 0.005);
+eval absmax 7.0 → 9.9 → 8.7 (spike receded; watch item).
+
+**Push recovery MEASURED (scratch_f, eval `--push`, `f7da5f1`):**
+push_robot re-enabled at training strength (±0.5 m/s translation,
+±0.52/±0.78 rad angular, kick every 1–3 s) → **0 terminations over
+1500 steps × 16 envs**, joint 0.439 vs 0.443 clean (kicks barely dent
+tracking). Claim: absorbs training-distribution velocity kicks and
+re-stabilizes onto the reference. Boundary: kicks ≤ training
+strength; getting up from a completed fall is a terminal reset, not
+claimed. Earlier 0-done evals were push-free (play cfg pops
+push_robot) — pushes now opt-in via `--push`.
+
+**Recovery envelope (MEASURED, eval `--push-speed`, scratch_f):**
+
+| x/y kick | vs training | total terminations / 1500×16 | real falls (`anchor_pos`) | limb sweeps (`ee_body_pos`) |
+|---|---|---|---|---|
+| 0.5 m/s | 1× | **0** | 0 | 0 |
+| 1.5 m/s | 3× | 30 | 7 | 27 |
+| 2.0 m/s | 4× | 79 | 16 | 66 |
+
+(by-type counts events and slightly exceeds the done count where flags
+overlap.) Interpretation: **most terminations under hard kicks are limb
+sweeps, not pelvis drops** — the robot largely stays upright but its
+stumble-recovery swings a wrist/ankle under 0.25 m; true falls are the
+minority (7 / 16). Visuals agree: 1.5 m/s ≈ almost all kicks survived,
+2.0 m/s ≈ mixed. Robustness margin ≈ 3× above the training
+distribution; widening further = push-augmentation change
+(velocity_range), only if ever needed.
+
+**Reference re-anchor (user decision):** the training line switches to
+`walk1_subject2_mjlab.npz` (LAFAN1 walk1 subject2: mean 0.77 / median
+0.84 m/s, L/R shoulder antiphase corr -0.60 = natural arm swing, clean
+of sub-0.25 body dips; subject1 - our original walk1 - has in-phase
+arms corr +0.55 and is parked at scratch_g: joint 0.416 / body 0.029 /
+0 deaths on the s1 gate eval). **The flat gate is re-measured on
+walk1_subject2 with the same thresholds** (joint < 0.3, body < 0.3, no
+fall). s1 skill will drift during the fine-tune (accepted); mixed-clip
+blocks restore it only if ever needed. Zero-shot s2 baseline: joint
+0.980, 32 ee_body_pos wrist-touches (reference-locked t=13.7 s, no
+falls) - training uses ankles-only ee so these don't kill blocks.
+Showcase window: `walk1s2_walkwin_mjlab.npz` (best-translating 32 s
+cut; s2's opening 30 s is a 0.9 m loop - clip content, not a bug).
+
+**Video tool (`be553ee`):** `tools/whole_body_control/render_d4b_video.py`
+— offscreen mp4 (`render_mode="rgb_array"` → `env.render()`,
+imageio-ffmpeg = hard mjlab dependency; camera tracks env 0;
+1280×720 @ 25 fps; `--terrain` for the M6 material). scratch_e clip
+rendered and reviewed good by the user.
+
+### s2 style line (a–m): segment gate, full-clip generalisation, gate deadlock (2026-12-26/27)
+
+The line resumes `scratch_g` on `walk1_subject2_mjlab.npz`. Two eval
+protocols matter and must not be conflated: **opening** = full-clip
+first 1500 steps from frame 0 (what the D2-style gate measures);
+**window** = `walk1s2_walkwin_mjlab.npz` first 1500 steps (a later,
+translating segment; the honest overall-walk probe). Gate thresholds
+unchanged (joint < 0.3, body < 0.3, no fall). Zero-shot s2 baseline
+(scratch_g): joint 0.980, 32 wrist `ee_body_pos` deaths, 0 falls.
+
+**Opening-segment blocks (sampling=start, eval-matched):**
+
+| run | config delta | opening joint/body | dones | absmax |
+|---|---|---:|---:|---:|
+| style_s2_a (+3000) | resume scratch_g, joint std 2.0 | 0.457 / 0.027 | 0 | 5.118 |
+| style_s2_b (+3000) | resume a, std 2.0 | 0.390 / 0.024 | 0 | 5.580 |
+| style_s2_c (+3000) | resume b, std 2.0 | 0.371 / 0.024 | 0 | 6.172 |
+| style_s2_d_std1 (+2000) | resume c, **std 2.0 -> 1.0** | **0.290 / 0.022** | 0 | 6.606 |
+
+Train finals: a reward 142.25 / ep len 1460 / joint err 0.5780;
+b 149.89 / 1490.5 / 0.3372; c 154.50 / 1500 / 0.3392 (b->c eval
+-0.019 = noise, train flat -> plateau criteria hit); d_std1
+152.14 / 1492.4 / 0.2863. d_std1 **passes the opening-segment gate**
+(margin only 0.010; absmax creeping 5.12 -> 6.61). User video review:
+performing badly overall -> diagnostic eval of d_std1 on the window:
+joint **0.794**, body 0.060, **27 dones** (anchor_pos 7, ee 23),
+anchor 1.379/1.769 m, absmax 8.022; worst joints diffuse (elbows
+0.189, knees 0.183/0.179, ankles 0.164, wrists 0.161); lag negligible
+(k=+1: 0.787 vs k=0: 0.794). **Root cause:** trainer hard-codes
+eval-matched `sampling_mode="start"` + 30 s episodes
+(`mjlab_train_vision.py`), so the line only ever trained/evaluated
+the first 30 s (s2's opening loop). Lever added (`00629e6`):
+`G1_PMT_SAMPLING_MODE` (default `start` = stock behaviour).
+
+**Full-clip generalisation blocks (window eval unless noted):**
+
+| run | config delta | window joint/body | dones | anchor mean/final | opening joint |
+|---|---|---:|---:|---:|---:|
+| e_uniform (+2000) | resume d, uniform, std1.0, entropy 0.01 | 0.599 / 0.044 | 0 | 2.415/10.136 m | — |
+| f_uniform (+3000) | resume e, same | 0.539 / 0.040 | 0 | 2.189/8.090 m | 0.449 |
+| g_anchor (+2000) | resume f, global-anchor w2/std1 + XY-term 1.5 m | 0.671 / 0.047 | 0 | 2.259/7.436 m | 0.540 (1 death) |
+| h_anchorvel (+2000) | resume f, global w1/std1 + **anchor lin-vel reward** w1/std1, no XY-term | 0.549 / 0.039 | 0 | 1.162/3.731 m | 0.466 |
+| i_anchorpos (+2000) | resume h, global **w2/std0.5** | 0.525 / 0.038 | 0 | 1.057/3.464 m | 0.446 |
+| j_adaptive (+2000) | resume i, **adaptive** sampling | 0.516 / 0.036 | 0 | 2.402/9.896 m | 0.458 |
+
+Findings in order: uniform sampling fixed survival (27 -> 0 dones)
+and joint (0.794 -> 0.599 -> 0.539) but exposed gait-in-place root
+drift (train `error_anchor_pos` 4.455, global-root reward 0.044 in
+f). Stock wiring cause: `motion_global_root_pos` w0.5/std0.3
+saturates ~1 m and stock `anchor_pos` termination is **z-only**
+(`bad_anchor_pos_z_only`), so horizontal drift never terminates.
+Levers added (`400a7b9`): `G1_PMT_GLOBAL_ANCHOR_WEIGHT/STD`,
+`G1_PMT_ANCHOR_XY_THRESH` (full-position `bad_anchor_pos`).
+`g_anchor` FAILED/abandoned: XY-term 1.5 m collapsed training
+(ep len 497.5, reward 48.45, joint rewards collapsed) and eval
+joint/anchor did not improve. Dense anchor lin-vel reward added
+(`99b02cc`, opt-in `G1_PMT_ANCHOR_LINVEL_WEIGHT/STD`): `h` improved
+train anchor lin-vel err 0.888 -> 0.555 and eval anchor ~halved
+with ep len 1459 (no collapse); `i` tightening gave only marginal
+gains (plateau). `j_adaptive` FAILED/abandoned: sampling barely
+concentrated (entropy 0.984, top1 prob 0.0156), window anchor
+regressed to 2.402/9.896 m.
+
+**Orientation diagnosis (on i_anchorpos, window):** anchor_rot
+mean/final **0.3935/0.4464 rad** (~23°), anchor_lin_vel
+**0.4901/0.6033 m/s**, anchor_ang_vel **1.0268/1.0240 rad/s**
+(joint 0.5229, anchor 1.0173/3.1495, body 0.0373) — heading/velocity
+mismatch confirmed as the drift driver. Eval diagnostics +
+orientation levers added (`5129a9c`): eval prints `[track]
+anchor_rot/lin_vel/ang_vel`; trainer gains
+`G1_PMT_GLOBAL_ANCHOR_ORI_WEIGHT/STD` and opt-in
+`G1_PMT_ANCHOR_ANGVEL_WEIGHT/STD`.
+
+**Stopped blocks (no final eval; superseded):** `k_orient`
+(resume i, ori w2/std1 + ang-vel w1/std1.5) stopped by user during
+the run — live performance plateaued like prior blocks.
+`l_cleanreset` (k recipe + joint reset range lever `5437f4e`:
+`G1_PMT_JOINT_RESET_RANGE`, default ±0.52 stock) stopped at ~497
+iters per pre-agreed early-stop rule (train joint err 0.6111,
+anchor_rot 1.1154, anchor_lin_vel 0.7354; reward 185.08 inflated
+by new ori/ang-vel terms) — **clean-reset hypothesis falsified**
+(stock MotionCommand adds uniform ±0.52 rad to every joint at
+every reset; eval starts clean).
+
+**Gate deadlock found (decisive):** gate diagnostic on
+`i_anchorpos` (~41k cumulative iters): `intent_gate.alpha` mean
+**-0.0036** / absmax **0.0575**; `residual_gate.alpha` mean
+**-0.0015** / absmax **0.0452**. With GatedResidual, branch grads
+scale with `tanh(alpha)` ≈ 0 (ReZero): the residual/vision pathway
+never opened in the whole scratch/style line — the policy trained
+as a plain proprio MLP, capping tracking at the observed plateau
+and voiding any perceptive (terrain) claim. **Hack prepared:**
+alphas filled to 0.5 in a copy of the i checkpoint
+(`~/PMT/logs/rsl_rl/d4b_vision/hacked_alpha05/model_40985.pt`,
+script output confirmed); `style_s2_m_alpha05` launched (+2000,
+resume hacked ckpt; uniform, reset ±0.05, joint std1.0, global
+w2/std0.5, lin-vel w1/std1, ori w2/std1, ang-vel w1/std1.5) —
+**results pending at recording time**. Fallback if alphas collapse
+back to ~0 or joint stays >0.8: fresh retrain with gate-init fixed
+in the trainer (alpha init ~1.0 from step 0).
+
+**Status:** best checkpoint = `style_s2_i_anchorpos` (window
+0.525, opening 0.446, 0 dones; anchor still 1.057/3.464 m). The
+d_std1 opening-segment pass (0.290) does **not** generalise to the
+full clip — overall s2 acceptance remains open; terrain stage
+paused until full-clip tracking + opened gates are demonstrated.
+All trainer levers default to stock behaviour; eval defaults
+unchanged apart from the added `[track]` anchor lines.
+
+**m_alpha05 result — hack FAILED/abandoned (recorded post-hoc):**
+alphas hacked to 0.5 barely moved in 2000 iters (intent mean
+0.4995/absmax 0.5026; residual mean 0.4917/absmax 0.5015 — pinned,
+not engaged), and the random residual pathway degraded the policy:
+window joint **0.9029** (anchor 1.6593/6.2469 m, rot 0.7557 rad,
+lin-vel 0.7669 m/s, ang-vel 0.8209 rad/s, dones 0, absmax 5.014);
+opening joint **1.334**, **318 dones all `ee_body_pos`** (r_wrist
+crossed median step 128, 16/16 envs); train reward 163.43 /
+ep len 1398 / joint err 0.8552 / anchor_pos err 4.1297. Post-hoc
+alpha hack on a converged gated-off policy does not work (branch
+weights are near-init noise; alpha/branch do not co-adapt in
+2000 iters). **Fallback implemented:** `G1_PMT_GATE_ALPHA_INIT`
+lever in `PmtVisionActor.__init__` (`pmt_vision_models.py`, default
+0.0 = stock; fresh construction only — resume/eval loads overwrite
+from checkpoint, so old checkpoints/eval stay compatible). Fresh
+gated retrain issued as `gated_scratch_a` (alpha init 1.0,
+sampling=start stage-1 recipe mirroring the proven scratch line:
+joint std 2.0, reset ±0.05, epochs 3, +3000) — gates must now
+co-train from step 0; stage-2 (uniform + anchor levers) follows
+only after stage-1 opening eval + gate diagnostic confirm engaged
+alphas. Best checkpoint remains `style_s2_i_anchorpos` until then;
+terrain stage stays paused.
+
+**gated_scratch_a result (fresh, +3000; alpha-init 1.0, start
+sampling, joint std 2.0, reset ±0.05, anchor levers on from step 0:
+global w1/std1, lin-vel w1/std1, ori w2/std1, ang-vel w1/std1.5):**
+train final reward 6.85 / ep len **127.19** / action std 0.81
+(terminations: ee_body_pos 3.042 ankles-only, anchor_pos 1.667;
+train joint err 1.8618, anchor_pos err 0.7439, anchor_rot 0.7338,
+anchor_lin_vel 1.4754, anchor_ang_vel 3.1063). Eval opening:
+joint **0.708** / body 0.036 / dones 160 / absmax 5.069; anchor
+metrics strong on the loop segment (pos 0.0523 m, rot 0.1392 rad,
+lin-vel 0.1021 m/s, ang-vel 0.3287 rad/s). Eval window: joint
+1.468 / body 0.076 / dones 2679 (unseen segment at stage 1;
+anchor_pos 0.0244 m is reset-masked by constant terminations).
+Gate diagnostic: intent alpha mean **1.0083**/absmax 1.0240,
+residual mean **0.9988**/absmax 1.0043 — alphas moved only ±0.02
+(alpha learning is slow everywhere; engagement is via branch
+gradients ∝ tanh(1.0) = 0.76 from step 0, vs ≈0.0 previously).
+Read: **ahead of the old scratch trajectory** at equal iters
+(old scratch_a @3000: ep len 6.00 death trap pre-curriculum;
+scratch_b @6000 cumulative: ep 121.77, eval joint 0.835 / 144
+dones) — ankles-only training + clean resets + anchor-from-step-0
+avoid the death trap. Continuation: `gated_scratch_b` (+3000,
+same recipe) until ep len >>1000 and opening deaths -> 0
+(scratch_c analogue), then joint-std polish and uniform stage-2.
+Best checkpoint remains `style_s2_i_anchorpos` until gated line
+surpasses it; terrain stays paused.
+
+**gated_scratch_b result (+3000, same recipe; 6000 cumulative):**
+train final reward **110.48** / ep len **1428.29** / action std
+0.66 (all terminations time_out; ee/anchor 0.0); train joint err
+**0.7740** (from 1.8618), anchor_pos err 1.4774, anchor_rot
+0.8794, anchor_lin_vel 0.4266, anchor_ang_vel 1.9290; rewards:
+body_pos 0.9443, joint_pos 1.2150, global lin-vel 0.8313, global
+ori 1.2684, global pos 0.4866, ang-vel 0.3413; **action_rate_l2
+-2.5469 (jitter watch)**. Eval opening: joint **0.7680** / body
+0.0525 / **dones 0** / absmax 6.031, mean|a| 0.841; anchor pos
+0.3710/0.4502 m, **rot 1.6730/2.6372 rad** (heading diverges on
+the loop segment), lin-vel 0.2144/0.0525 m/s, ang-vel
+0.4857/0.2668 rad/s. Read: survival breakthrough at scratch_c
+level by 6000 cumulative (old line needed 9000: ep 1423, dones 0,
+joint 0.712; gated_b joint 0.768 is comparable/slightly worse),
+but deterministic joint did not improve vs gated_a (0.708) —
+high action std (0.66, entropy loss 29.2) + jittery actions +
+loop-segment heading error are the watch items. Continuation:
+`gated_scratch_c` (+3000, same recipe) to consolidate (old ladder
+improved c->d 0.712 -> 0.610); if action_rate stays ~-2.5 with
+joint plateaued, next levers are entropy-jitter reduction and
+joint-std polish (2.0 -> 1.0, cf. d_std1). Best checkpoint
+remains `style_s2_i_anchorpos` (opening 0.446) until the gated
+line surpasses it; terrain stays paused.
+
+**gated_scratch_c result (+3000, same recipe; 9000 cumulative;
+eval only pasted):** opening joint **0.6640** (final 0.5292) /
+body 0.0471 / dones 0 / absmax 7.391, mean|a| 0.874; anchor pos
+0.2893/0.2186 m, **rot 0.2192/0.3567 rad** (from b's 1.6730 —
+loop-segment heading fixed), lin-vel 0.1936/0.0564 m/s, ang-vel
+0.3193/0.2289 rad/s. Segments uniform 0.55–0.80 (no blowup block);
+worst joints now leg pitch (L ankle_pitch 0.197, R hip_pitch
+0.160, L hip_pitch 0.145, R ankle_pitch 0.138); lag negligible
+(k=+1 0.6629 ≈ k=0 0.6640). Read: descent resumed (b->c -0.104,
+beyond noise; ahead of old scratch_c 0.712 @9000 cumulative) —
+not a plateau, so the pre-agreed lever switch does not trigger
+yet. Continuation: `gated_scratch_d` (+3000, identical recipe);
+joint-std 2.0 -> 1.0 polish after d if joint stalls in the
+0.55–0.60 band (cf. d_std1 on the old line). Best checkpoint
+remains `style_s2_i_anchorpos` (opening 0.446) until the gated
+line surpasses it; terrain stays paused.
+
+**Full evaluation of gated_scratch_c (new protocol: identical
+ladder block d cancelled by user; full eval after every run):**
+window joint **1.1091** / body 0.0780 / dones 22 / absmax 7.393;
+anchor pos 1.9074/2.2885 m, rot 1.2768/0.7948 rad, lin-vel
+0.9556/1.0822 m/s, ang-vel 1.3691/1.1719 rad/s — unseen-segment
+failure expected at stage 1 (survival vs gated_a window's 2679
+dones greatly improved). Gates @c: intent mean 1.0107/absmax
+1.0284, residual mean 0.9935/absmax 1.0180 (alpha movement is
+always slow; engagement is via branch gradients ∝ tanh(1.0)
+from step 0). Next single targeted block `gated_uniform_a`
+(+3000, resume c): **uniform sampling + joint std 1.0 polish +
+i/k anchor settings** (global w2/std0.5, lin-vel w1/std1, ori
+w2/std1, ang-vel w1/std1.5), reset ±0.05 — combined changes
+(time-efficient; each lever proven on the old line), with full
+evaluation (opening + window + anchor) mandatory after it before
+any continuation. Best checkpoint remains
+`style_s2_i_anchorpos` until the gated line surpasses it on both
+segments; terrain stays paused.
+
+**gated_uniform_a full eval (+3000 resume c; combined changes) —
+split result:** window joint **0.7306** / body 0.0543 / **dones 0**
+(vs c window 1.1091 / 22 dones: uniform generalisation works);
+anchor 1.6493/5.8049 m, rot 0.5946/1.0555 rad, lin-vel
+0.7826/0.9826 m/s, ang-vel 0.8252/0.9820 rad/s, absmax 6.217.
+Opening joint 0.6782 / body 0.0423 (vs c 0.6640; reset-masked),
+anchor 0.1075/0.1659 m, rot 0.2354 rad, lin-vel 0.1654 m/s —
+but **dones 1179** (survival collapsed on the opening segment;
+user video of uniform_a shows mesh+robot stuttering = repeated
+episode resets). Earlier user video of gated_scratch_c: tracks +
+survives the opening loop but no sustained forward translation
+(expected pre-uniform; opening segment content is a tight loop).
+Combined-change shock suspected (std1.0 polish + anchor
+w2/std0.5 stacked on uniform). Next: opening terminations-by-type
+rerun to confirm the failing term, then a gentle uniform-only
+block from gated_scratch_c (stage-1 std2.0/anchor settings kept,
+single-variable change) — gated_uniform_a checkpoint not
+continued unless the type diagnostic says otherwise. Best
+opening-survival gated checkpoint remains gated_scratch_c
+(opening dones 0); best overall remains `style_s2_i_anchorpos`;
+terrain stays paused.
+
+**uniform_a opening termination type (rerun):** dones 1307, all
+`ee_body_pos`; first-death median step 12 (min 11, max 14 — every
+env); `l_wrist_yaw` crossed first at median step 35 (12/16 envs),
+all other ee never crossed. Left-wrist dip in the opening
+transient under the combined-change policy — confirms the shock
+diagnosis. Next block `gated_uniform_b` (+2000, resume
+gated_scratch_c): **uniform-only** change from stage-1 settings
+(joint std 2.0, global anchor w1/std1, lin-vel w1/std1, ori
+w2/std1, ang-vel w1/std1.5, reset ±0.05); full evaluation
+(opening + window) mandatory after it. gated_uniform_a checkpoint
+abandoned.
+
+**gated_uniform_b full eval (+2000 resume c, uniform-only):**
+window joint **0.9123** / body 0.0642 / **dones 0** (vs c window
+1.1091 / 22 dones); anchor 1.8079/7.2412 m, rot 0.6585/1.6756 rad,
+lin-vel 0.9077/1.3071 m/s, ang-vel 0.8002/0.6852 rad/s, absmax
+6.811. Opening joint 0.718 / body 0.047 / **dones 82, all
+`ee_body_pos`** (first-death median step 12; `l_wrist_yaw`
+crossed median step 24 in 5/16 envs; lag k=0 best) — the
+left-wrist initial-transient dip persists under uniform training
+even with stage-1 settings (c: 0 dones; uniform_a: 1307), though
+vastly reduced. Training final block not pasted. Read: uniform
+alone fixes window survival and improves window joint -0.197,
+but opening wrist holding needs the polish lever. Next single
+block `gated_uniform_c` (+2000 resume b): **joint std 2.0 -> 1.0
+only** (uniform + stage-1 anchor settings kept; cf. d_std1 held
+wrists at dones 0 on the old line); full evaluation mandatory
+after it. Best overall remains `style_s2_i_anchorpos` (opening
+0.446 / window 0.525, dones 0 both); terrain stays paused.
+
+**gated_uniform_c full eval (+2000 resume b; joint std 1.0 only)
+— frontier confirmed:** window joint **0.7359** / body 0.0538 /
+dones 0 (vs b 0.9123/0: joint -0.176, survival kept); anchor
+1.9485/4.6340 m, rot 1.4525/0.7791 rad, lin-vel 0.9492/0.9008 m/s,
+ang-vel 0.8181/0.7764 rad/s, absmax 7.136. Opening joint 0.704 /
+body 0.046 (reset-masked, ~b's 0.718) but **dones 1978, all
+`ee_body_pos`** (first-death median step 11, range 10–12 — every
+env; `l_wrist_yaw` median 48 and `r_wrist_yaw` median 124, both
+16/16 envs; ankles never); lag k=0 now strictly best. Training
+final block not pasted. Read: std1.0 polish trades window joint
+for opening wrist survival (cf. uniform_a 1307 dones); the
+opening initial-transient wrist dip (~0.22 s) is the blocker for
+the std1.0 line, while std2.0 `gated_uniform_b` (82 dones) is the
+safer base. Next single-variable block `gated_uniform_d`
+(+2000 resume b): **episode length 30 s -> 15 s only** (uniform,
+std2.0, stage-1 anchor settings, reset ±0.05) — more resets/start
+diversity per hour = more spawn-transient practice; judged on
+unchanged 30 s opening+window evals. gated_uniform_c checkpoint
+abandoned as a base (kept as window-joint reference 0.736).
+Best overall remains `style_s2_i_anchorpos`; terrain paused.
+
+**gated_uniform_d full eval (+2000 resume b; episode length
+30 s -> 15 s only) — hypothesis failed:** opening joint **0.839**
+/ body 0.049 / **dones 1396, all `ee_body_pos`** (first-death
+median step 11; `l_wrist_yaw` median 131, 16/16 envs;
+`r_wrist_yaw` median 213, 4/16; lag k=0 best) — worse than b
+(0.718 / 82 dones) on both joint and survival. Window joint
+0.8183 / body 0.0569 / dones 0 (vs b 0.9123/0: modest gain, still
+behind uniform_c 0.7359); anchor 1.7064/6.7080 m, rot
+0.7433/1.3279 rad, lin-vel 0.8638/1.1352 m/s, ang-vel
+0.7598/0.5097 rad/s, absmax 7.034. Training final block not
+pasted. Read: 15 s episodes hurt opening-transient wrist holding
+(more resets did not translate to spawn-transient competence at
+frame 0); gated_uniform_d checkpoint abandoned. Frontier across
+uniform variants from b: std2.0/30 s (b: opening 82 dones,
+window 0.912) is the safest gated base; std1.0 (c) and ep15 (d)
+both trade opening wrist survival for window joint. Next:
+reference wrist-margin diagnostic (min l/r wrist z over opening
+first 150 frames vs window) to decide between adaptive-focus vs
+smoothing levers — no new training block until that lands.
+Best overall remains `style_s2_i_anchorpos` (opening 0.446 /
+window 0.525, dones 0 both); terrain stays paused.
+
+**Reference wrist-margin diagnostic (user-run, decisive):**
+opening (full s2 frames 0–150) l_wrist_yaw min **0.735** / mean
+1.014 (z0 1.131, z12 1.098), r_wrist min 0.732 / mean 1.048;
+window (walkwin frames 0–150) l_wrist min **0.669** / mean 0.722,
+r_wrist min 0.693 / mean 0.717. Margins over the 0.25 m ee
+threshold are ~0.42–0.49 m — **knife-edge ruled out**; the
+step-11 wrist dips under uniform-trained policies are policy
+action error (deterministic actions are spiky: absmax ~7,
+mean|a| ~0.9, gated-line training action_rate_l2 -2.55 at
+gated_scratch_b), not reference geometry. Next single block
+`gated_uniform_e` (+2000 resume gated_uniform_b): **entropy
+coef 0.005 -> 0.001 only** (uniform, std2.0, stage-1 anchor
+settings, ep30, reset ±0.05) to smooth actions / decay action
+std; judged on unchanged 30 s opening+window full evals
+(targets: opening dones -> 0, first-death >> step 12, window
+joint <= 0.912 kept). Best overall remains
+`style_s2_i_anchorpos`; terrain stays paused.
+
+**gated_uniform_e full eval (+2000 resume b; entropy 0.001
+only) — smoothing hypothesis failed:** opening joint 0.721 /
+body 0.042 but **dones 1867, all `ee_body_pos`** (first-death
+median step 12, range 9–14, every env; `l_wrist_yaw` crossed
+median step 40 in 16/16 envs, r_wrist never; absmax 6.864,
+mean|a| 0.985 — deterministic actions got larger, not smoother;
+lag k=0 best). Window joint 0.8274 / body 0.0581 / dones 0 (vs b
+0.9123/0: modest gain kept); anchor 1.8082/6.5640 m, rot
+0.8737/1.3885 rad, lin-vel 0.8940/1.3080 m/s, ang-vel
+0.8003/0.5253 rad/s, absmax 6.636. Training final block not
+pasted. Read across uniform variants (b: 82 dones, c: 1978,
+d/ep15: 1396, e: 1867 — all first-death ~step 11–12): the
+opening failure is **frame-0 standing-start forgetting** under
+uniform sampling (frame-0 starts ~0.1% of episodes; the
+zero-history, arms-high initial transient at ~1.1 m wrist height
+is rehearsed every episode only in start mode, cf.
+gated_scratch_c opening dones 0), not exploration jitter and not
+reference geometry (margins ~0.45 m). Next block
+`gated_startpolish_a` (+1500 resume e): **sampling uniform ->
+start only** (entropy 0.001, std2.0, stage-1 anchor settings,
+ep30, reset ±0.05 kept) to re-specialize the transient in a
+short block; full evaluation after it (targets: opening dones
+-> 0, window joint kept <0.95 with dones 0). Best overall
+remains `style_s2_i_anchorpos`; terrain stays paused.
+
+**Diagnosis (why the gated line feels stuck) — code-verified:**
+(1) *Undertraining + recipe churn is the main cause.* Gated line
+has ~11k cumulative iterations from scratch vs ~41k for the old
+line (s1 prior + s2 blocks); each of the 5 uniform variants
+changed one lever and paid a forgetting cost on the other
+segment (b: opening 82 dones; c/std1: 1978; d/ep15: 1396;
+e/ent: 1867 — all first-death ~step 11-12). The gated line IS
+improving with iterations (opening 0.708->0.768->0.664 over
+scratch a/b/c); it has never had a long frozen run. (2) *Clip is
+harder but trackable:* subject2 is real translating walking
+(0.77-0.84 m/s, p95 1.36, net 7.4 m, large arm swing) vs PMT's
+gentler stock clip — but the dead-gate proprio line reached
+opening 0.446 / window 0.525, dones 0 both, on this exact clip,
+so it is a multiplier, not a wall. (3) *Diagnostics partially
+misleading:* eval `body_pos err` is root-relative
+(`body_pos_relative_w - robot_body_pos_w`), so body 0.05 m
+coexists with anchor 1.8 m / marching-in-place — the PHASE gate
+cannot detect translation failure; `joint_pos err` is L2 over
+29 joints (0.7 L2 ~ 7.5 deg/joint RMS; gate 0.3 ~ 3.2 deg =
+teacher-level), and the [joints] worst-8 / [seg] blocks exist
+but were cut off by tail/grep in every recent eval — the
+joint-level failure distribution on the gated line is still
+unseen; deterministic eval (absmax ~7) vs stochastic training
+also mismatches; opening eval measures the standing-start loop
+segment, not walking. Config notes: joint std2.0 kernel is
+near-flat at current errors (precision plateau; std1.0 worked
+on old line, 0.290 opening, but sudden switch shocks the
+gated transient); gated residual on flat scan is unmeasured
+noise the core must fight (old line had gates dead). Decision:
+**hold `gated_startpolish_a`** (churn from a degraded base);
+next = full untruncated eval of gated_uniform_b (worst joints +
+seg blocks), then ONE frozen long run from b (uniform, std2.0,
+stage-1 anchors, ep30, ent stock, reset 0.05, +6000), judging
+the window first and polishing the standing-start transient
+afterward. Best overall remains `style_s2_i_anchorpos`;
+terrain stays paused.
+
+**Branch merge (owner request):** this branch (176 commits:
+D2-D4 completion, joint-order permutation fix, mjlab trainer/
+eval tooling, s1/s2 scratch lines, gated-residual line through
+uniform_e + this diagnosis) is being PR'd into `main` and
+merged; work resumes from the merged result with the
+untruncated gated_uniform_b eval, then the frozen long run.
+Best overall remains `style_s2_i_anchorpos` (opening 0.446 /
+window 0.525, dones 0 both); terrain stays paused.
