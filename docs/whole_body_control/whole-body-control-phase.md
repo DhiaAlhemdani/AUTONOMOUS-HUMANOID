@@ -2247,3 +2247,12 @@ stage-1 anchors, ep30, ent stock, reset 0.05, +6000), judging
 the window first and polishing the standing-start transient
 afterward. Best overall remains `style_s2_i_anchorpos`;
 terrain stays paused.
+
+**Branch merge (owner request):** this branch (176 commits:
+D2-D4 completion, joint-order permutation fix, mjlab trainer/
+eval tooling, s1/s2 scratch lines, gated-residual line through
+uniform_e + this diagnosis) is being PR'd into `main` and
+merged; work resumes from the merged result with the
+untruncated gated_uniform_b eval, then the frozen long run.
+Best overall remains `style_s2_i_anchorpos` (opening 0.446 /
+window 0.525, dones 0 both); terrain stays paused.
