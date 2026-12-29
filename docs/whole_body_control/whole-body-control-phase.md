@@ -2145,3 +2145,25 @@ diversity per hour = more spawn-transient practice; judged on
 unchanged 30 s opening+window evals. gated_uniform_c checkpoint
 abandoned as a base (kept as window-joint reference 0.736).
 Best overall remains `style_s2_i_anchorpos`; terrain paused.
+
+**gated_uniform_d full eval (+2000 resume b; episode length
+30 s -> 15 s only) — hypothesis failed:** opening joint **0.839**
+/ body 0.049 / **dones 1396, all `ee_body_pos`** (first-death
+median step 11; `l_wrist_yaw` median 131, 16/16 envs;
+`r_wrist_yaw` median 213, 4/16; lag k=0 best) — worse than b
+(0.718 / 82 dones) on both joint and survival. Window joint
+0.8183 / body 0.0569 / dones 0 (vs b 0.9123/0: modest gain, still
+behind uniform_c 0.7359); anchor 1.7064/6.7080 m, rot
+0.7433/1.3279 rad, lin-vel 0.8638/1.1352 m/s, ang-vel
+0.7598/0.5097 rad/s, absmax 7.034. Training final block not
+pasted. Read: 15 s episodes hurt opening-transient wrist holding
+(more resets did not translate to spawn-transient competence at
+frame 0); gated_uniform_d checkpoint abandoned. Frontier across
+uniform variants from b: std2.0/30 s (b: opening 82 dones,
+window 0.912) is the safest gated base; std1.0 (c) and ep15 (d)
+both trade opening wrist survival for window joint. Next:
+reference wrist-margin diagnostic (min l/r wrist z over opening
+first 150 frames vs window) to decide between adaptive-focus vs
+smoothing levers — no new training block until that lands.
+Best overall remains `style_s2_i_anchorpos` (opening 0.446 /
+window 0.525, dones 0 both); terrain stays paused.
