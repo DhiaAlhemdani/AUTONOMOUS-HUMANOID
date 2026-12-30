@@ -2432,3 +2432,32 @@ G1_PMT_JOINT_WEIGHT, G1_PMT_BODY_POS_STD/_ORI_STD (compile
 OK). Targets: window anchor final <4 m, joint <=0.65, dones
 0; opening dones <100. Best overall remains
 `style_s2_i_anchorpos`; terrain paused.
+
+**Workspace verification of literature claims (mjlab source
+cloned + numeric check; sandbox has no GPU/torch/PMT/ckpts so
+training itself cannot be pre-tested here — tests/test_pmt_policy
+fails collection on missing deps, py_compile OK):** (1)
+`sampling_mode` Literal[adaptive, uniform, start], default
+adaptive — valid. (2) Stock mjlab rewards already ARE the
+literature table: global root pos w0.5 sigma0.3, ori w0.5
+sigma0.4, body pos w1.0 sigma0.3, body ori sigma0.4, body
+linvel sigma1.0, body angvel sigma3.14; kernel form identical
+(exp(-mean_sq_err/sigma^2) bodies; exp(-err^2/sigma^2) anchor)
+— sigma semantics transfer directly; our trainer's stage-1
+overrides (global sigma1.0/w1, ori sigma1.0/w2) were the
+deviation, plus added joint term w1.5 (sum over 29 joints,
+non-stock). Body-std env levers are no-ops vs stock (explicit). (3)
+Stock episode_length_s=10.0 (ours 30). (4) Numeric incentive
+audit at long_a window state (~0.13 rad/joint, anchor err
+2.1 m): joint term pays 1.5*exp(-29*0.13^2)=0.92/step for
+posing in place vs global-pos ours 0.012/step (~75:1);
+sigma0.3 at 2.1 m = 5e-22 (dead — package relies on ep10 +
+adaptive + RSI keeping err small, huber0.15 far-field).
+Confidence honest: literature package is a strong prior (3
+labs, sprinting tracked), NOT certainty — PMT obs/arch and
+resume-shock from long_a equilibrium unverified. PROCESS FIX:
+smoke-first — 100-iteration gated_lit_smoke (verify prints:
+adaptive, ep10, body stds, huber; sane rewards; eval runs)
+before any +3000 block; mid-run checkpoint eval ~+1500 with
+kill criteria. Best overall remains `style_s2_i_anchorpos`;
+terrain paused.
