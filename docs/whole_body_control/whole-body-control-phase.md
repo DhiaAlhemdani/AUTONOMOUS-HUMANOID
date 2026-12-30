@@ -2327,3 +2327,27 @@ dones; polish risks window regression). `gated_long_b`
 window joint <0.6, anchor/rot recovery, dones 0 both. Best
 overall remains `style_s2_i_anchorpos` (0.446/0.525) — long_a
 close behind with gates alive; terrain stays paused.
+
+**gated_long_b full eval (+4000 resume long_a, identical
+frozen recipe) — diminishing/negative returns:** window joint
+0.6264 / body 0.0418 (final 0.3968/0.0209) / dones 0 — small
+joint gain over long_a (0.6684) — but global following degraded
+further: anchor 2.6936/11.4488 m (long_a 2.1070/9.3402), rot
+1.5377/2.5664 rad (1.0614/1.9772), lin-vel 1.2053/2.0869 m/s
+(0.9692/1.8421); worst-8 l_wrist_pitch 0.192 top, knees
+0.144/0.124; absmax 9.607. Opening regressed: joint 0.854 /
+body 0.064 / **dones 215, all `ee_body_pos`** (first-death
+median step 101 — survives the standing start now, dies ~2 s
+in; r_wrist crossed median 205, 15/16; phase/tail diag:
+k=0 best; mean|a| 1.014). Training final block again not
+pasted. Read: identical-recipe continuation trades path
+following for local pose precision (translation-invariant
+terms win as precision rises) and re-breaks opening survival;
+long_b checkpoint abandoned, **gated_long_a restored as gated
+base**. Next single-lever block `gated_follow_a` (+3000 resume
+long_a): **global anchor term strengthened only**
+(weight 1.0->2.0, std 1.0->0.5; uniform/std1.0/stage-1 other
+anchors/ep30/reset ±0.05 kept) targeting anchor_pos/rot/
+lin-vel recovery; judge global metrics recovering with joint
+<=0.67 and dones ~0 both segments. Best overall remains
+`style_s2_i_anchorpos`; terrain stays paused.
