@@ -2372,3 +2372,29 @@ improve over the i_anchorpos terrain baseline; else abandon
 graft line and reassess. Sandbox recycled mid-turn; recovered
 from pushed tip b519d6b, nothing lost. Best overall remains
 `style_s2_i_anchorpos`; terrain stage restarts via graft.
+
+**Re-pivot (owner diagnosis): joint/anchor reward balance is
+the blocker; terrain shelved again.** Owner: terrain would
+make it worse — G1 cannot walk properly because joint+anchor
+terms prevent translation. Evidence agrees: pose terms
+saturated (window body-rel final 0.021 m, joint 0.63) while
+anchor final err 9.34-11.45 m, rot 1.06-1.54 rad, lin-vel
+0.97-1.21 m/s — marching-in-place optimum. Mechanism: joint +
+body-relative rewards are translation-invariant and dominant;
+the only global terms are exp kernels exp(-err^2/std^2) that
+die beyond ~2 m (at 2.1 m/std1.0: 0.012), so a fallen-behind
+robot gets no catch-up gradient. Note i_anchorpos (old recipe)
+follows path far better (anchor final 3.46 m) — translation is
+learnable under right balance. Graft/terrain plan SHELVED
+(freeze flag + graft script remain, unused). Fix implemented:
+new pseudo-Huber global-anchor position penalty
+(`motion_global_anchor_pos_huber`, -sqrt(1+err^2), constant
+gradient at range; env G1_PMT_ANCHOR_POS_HUBER_WEIGHT, default
+off). Next block `gated_huber_a` (+3000 resume gated_long_a,
+FLAT terrain=0): huber w0.3 + linvel w1.0->2.5 only (uniform/
+std1.0/global w1std1/ori w2std1/angvel w1std1.5/ep30/reset
+±0.05 kept). Targets: anchor final <5 m, lin-vel err <0.6,
+rot down, window joint <=0.75 dones 0, opening dones <50.
+Kill: if anchor metrics don't move, hypothesis wrong — deeper
+issue (cmd/obs/termination), stop reward iterations. Best
+overall remains `style_s2_i_anchorpos`; terrain paused.

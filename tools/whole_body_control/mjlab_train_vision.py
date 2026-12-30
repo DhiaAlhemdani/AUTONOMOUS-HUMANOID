@@ -575,6 +575,18 @@ def main() -> None:
             weight=_anchor_linvel_weight,
             params={"command_name": "motion", "std": _anchor_linvel_std},
         )
+    # Pseudo-Huber global-anchor position penalty (see func docstring).
+    # G1_PMT_ANCHOR_POS_HUBER_WEIGHT > 0 adds it (default off).
+    _anchor_pos_huber_weight = float(
+        os.environ.get("G1_PMT_ANCHOR_POS_HUBER_WEIGHT", "0.0")
+    )
+    if _anchor_pos_huber_weight > 0.0:
+        args.env.rewards["motion_global_anchor_pos_huber"] = RewardTermCfg(
+            func=motion_global_anchor_pos_huber,
+            weight=_anchor_pos_huber_weight,
+            params={"command_name": "motion"},
+        )
+    print(f"[d4b] anchor_pos_huber weight={_anchor_pos_huber_weight}")
     print(
         f"[d4b] anchor_linvel weight={_anchor_linvel_weight} "
         f"std={_anchor_linvel_std}"
