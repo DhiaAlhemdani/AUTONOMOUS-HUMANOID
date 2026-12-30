@@ -2556,3 +2556,25 @@ list declarations (sandbox edit-sync loss — would have
 NameError'd on laptop), now fixed. Run on gated_uniform_b
 window first. Best overall remains `style_s2_i_anchorpos`;
 terrain paused.
+
+**[ghost] gated_uniform_b window results — stride collapse
+is the mechanism:** pathlen ref 29.91 m / robot 9.59 m
+(ratio 0.321); speed during ref motion ref 0.993 / robot
+0.322 m/s, vel-direction cos 0.264 (confounded: near-
+stationary wandering + ghost turning path ~24 s); stance-slip
+0.217 m/s (secondary); touchdown err median 1.567 m; **stride
+ref 0.941 m / robot 0.270 m (29%)**; **double-support ref
+0.028 / robot 0.401 (shuffle)**. Per-stride table (env0): first
+strides ~0.7 m at t~1.3-1.8 s then collapse to 0.03-0.35 m
+micro-steps; robot touchdown y oscillates ~-4.4+/-0.5 while
+ghost covers -6.8..-1.7 then turns +x at ~24 s; placement err
+grows 0.3->2.5 m by 3 s, oscillates 0.5-2.4, then diverges
+>6 m after ghost turn. Read: NOT slip-dominated, NOT pure
+heading — micro-step shuffle local optimum: small safe steps
+maximize joint/body pose rewards while anchor/progression
+terms pay ~nothing (75:1 incentive ratio). CSV saved laptop
+~/g1_pmt/ghost_b.csv (1500 rows env0). Next: ghost on
+gated_long_a to check if iterations improved stride signature
+before choosing targeted fix (progression/footstep reward vs
+more iterations). Best overall remains
+`style_s2_i_anchorpos`; terrain paused.
