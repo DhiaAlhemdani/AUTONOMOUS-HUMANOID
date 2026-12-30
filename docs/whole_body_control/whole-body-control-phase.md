@@ -2540,3 +2540,19 @@ mechanism (stride/slip/timing/heading), per ghost rows.
 Best overall remains `style_s2_i_anchorpos` (0.446/0.525);
 gated best remains gated_long_a (0.598/2 dones, 0.668/0);
 terrain paused.
+
+**Per-step ghost-vs-real dump implemented (owner clarified
+request: step-by-step movement comparison, not aggregates):**
+`mjlab_eval_vision.py --ghost-dump <path>` records env0 per
+step (38 cols: anchor xyz+vel ref/robot, anchor err, yaws +
+wrapped yaw err, L/R ankle xyz ref/robot, ankle speeds,
+stance flags both, joint L2 env0, done) to CSV + prints
+[ghost-stride] per-touchdown table (foot, t, ghost xy, robot
+xy, placement err, ghost/robot stride lengths, slip during
+following stance). Workspace-verified: py_compile, grep-count
+audit (each block exactly once), synthetic gait math test;
+audit caught that the prior ghost commit (1c2f3da) was missing
+list declarations (sandbox edit-sync loss — would have
+NameError'd on laptop), now fixed. Run on gated_uniform_b
+window first. Best overall remains `style_s2_i_anchorpos`;
+terrain paused.

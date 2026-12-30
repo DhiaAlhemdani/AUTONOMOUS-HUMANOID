@@ -54,6 +54,13 @@ def main() -> int:
         default=None,
         help="x/y kick magnitude in m/s (default: training 0.5); requires --push",
     )
+    ap.add_argument(
+        "--ghost-dump",
+        default="",
+        help="write per-step env0 ghost-vs-real CSV to this path "
+        "(anchor/foot pos+vel, yaw, stance flags, joint err per step); "
+        "also prints a per-touchdown stride table for env0",
+    )
     args = ap.parse_args()
     print(f"[eval] motion: {args.motion}")
 
@@ -148,6 +155,22 @@ def main() -> int:
     jq_acc = torch.zeros(len(joint_names), dtype=torch.float64)
     ref_j_hist: list[torch.Tensor] = []
     rob_j_hist: list[torch.Tensor] = []
+    # [ghost] ghost-vs-real trajectory decomposition (see print block).
+    ghost_ref_anchor: list[torch.Tensor] = []
+    ghost_rob_anchor: list[torch.Tensor] = []
+    ghost_ref_avel: list[torch.Tensor] = []
+    ghost_rob_avel: list[torch.Tensor] = []
+    ghost_ref_ank: list[torch.Tensor] = []
+    ghost_rob_ank: list[torch.Tensor] = []
+    ghost_ref_ankv: list[torch.Tensor] = []
+    ghost_rob_ankv: list[torch.Tensor] = []
+    ghost_dones: list[np.ndarray] = []
+    ghost_rows: list[list[float]] = []
+
+    def _yaw(q: torch.Tensor) -> torch.Tensor:
+        # wxyz quaternion -> yaw (world z rotation), tensor-safe
+        w, x, y, z = q[..., 0], q[..., 1], q[..., 2], q[..., 3]
+        return torch.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
 
     # Same off-by-one convention as the PMT eval (reference read after step):
     # applied identically to baseline and fine-tune rows, so they compare.
@@ -245,8 +268,78 @@ def main() -> int:
                 cmd.robot_body_lin_vel_w[:, [3, 6]].detach().float().cpu()
             )
             ghost_dones.append(d.copy())
+            if args.ghost_dump:
+                _ry_t = _yaw(cmd.anchor_quat_w[0])
+                _py_t = _yaw(cmd.robot_anchor_quat_w[0])
+                _ye_t = torch.atan2(
+                    torch.sin(_py_t - _ry_t), torch.cos(_py_t - _ry_t)
+                )
+                _rs = torch.linalg.norm(cmd.body_lin_vel_w[0, [3, 6], :2], dim=-1)
+                _ps = torch.linalg.norm(
+                    cmd.robot_body_lin_vel_w[0, [3, 6], :2], dim=-1
+                )
+                _rstance = (
+                    (_rs < 0.25) & (cmd.body_pos_w[0, [3, 6], 2] < 0.15)
+                ).float()
+                _pstance = (
+                    (_ps < 0.25) & (cmd.robot_body_pos_w[0, [3, 6], 2] < 0.15)
+                ).float()
+                ghost_rows.append(
+                    [
+                        float(step_i),
+                        step_i * 0.02,
+                        *[float(v) for v in cmd.anchor_pos_w[0]],
+                        *[float(v) for v in cmd.robot_anchor_pos_w[0]],
+                        float(
+                            torch.norm(
+                                cmd.anchor_pos_w[0] - cmd.robot_anchor_pos_w[0]
+                            )
+                        ),
+                        *[float(v) for v in cmd.anchor_lin_vel_w[0, :2]],
+                        *[float(v) for v in cmd.robot_anchor_lin_vel_w[0, :2]],
+                        float(_ry_t),
+                        float(_py_t),
+                        float(_ye_t),
+                        *[float(v) for v in cmd.body_pos_w[0, 3]],
+                        *[float(v) for v in cmd.robot_body_pos_w[0, 3]],
+                        *[float(v) for v in cmd.body_pos_w[0, 6]],
+                        *[float(v) for v in cmd.robot_body_pos_w[0, 6]],
+                        float(_rs[0]),
+                        float(_ps[0]),
+                        float(_rs[1]),
+                        float(_ps[1]),
+                        float(_rstance[0]),
+                        float(_pstance[0]),
+                        float(_rstance[1]),
+                        float(_pstance[1]),
+                        float(
+                            torch.norm(cmd.joint_pos[0] - cmd.robot_joint_pos[0])
+                        ),
+                        float(d[0]),
+                    ]
+                )
 
     env.close()
+    if args.ghost_dump and ghost_rows:
+        import csv as _csv
+
+        _hdr = (
+            "step,t_s,ref_ax,ref_ay,ref_az,rob_ax,rob_ay,rob_az,anchor_err,"
+            "ref_avx,ref_avy,rob_avx,rob_avy,ref_yaw,rob_yaw,yaw_err,"
+            "ref_lx,ref_ly,ref_lz,rob_lx,rob_ly,rob_lz,"
+            "ref_rx,ref_ry,ref_rz,rob_rx,rob_ry,rob_rz,"
+            "ref_lspd,rob_lspd,ref_rspd,rob_rspd,"
+            "ref_lstance,rob_lstance,ref_rstance,rob_rstance,"
+            "joint_l2_env0,done_env0"
+        ).split(",")
+        with open(args.ghost_dump, "w", newline="") as _f:
+            _w = _csv.writer(_f)
+            _w.writerow(_hdr)
+            _w.writerows(ghost_rows)
+        print(
+            f"[ghost] wrote per-step CSV: {args.ghost_dump} "
+            f"({len(ghost_rows)} rows, env0)"
+        )
 
     je_a, ae_a, be_a = np.array(je), np.array(ae), np.array(be)
     are_a, alve_a, aave_a = np.array(are), np.array(alve), np.array(aave)
@@ -339,6 +432,49 @@ def main() -> int:
             f"[ghost] stride ref={ref_stride:.3f} m robot={rob_stride:.3f} m  "
             f"double-support ref={ds_ref:.3f} robot={ds_rob:.3f}"
         )
+        if args.ghost_dump:
+            print(
+                "[ghost-stride] env0 per-touchdown: foot t_s ghost(x,y) "
+                "robot(x,y) err gstride rstride slip"
+            )
+            for f in range(2):
+                idx = np.where(onset[:, 0, f])[0]
+                prev = None
+                for j in idx:
+                    k = int(j)
+                    while k + 1 < len(ref_stance) and ref_stance[k + 1, 0, f]:
+                        k += 1
+                    seg = PKV[j : k + 1, 0, f, :2]
+                    sl = (
+                        float(np.linalg.norm(seg, axis=-1).mean())
+                        if len(seg)
+                        else float("nan")
+                    )
+                    gs = (
+                        float(
+                            np.linalg.norm(RK[j, 0, f, :2] - RK[prev, 0, f, :2])
+                        )
+                        if prev is not None
+                        else float("nan")
+                    )
+                    rs_ = (
+                        float(
+                            np.linalg.norm(PK[j, 0, f, :2] - PK[prev, 0, f, :2])
+                        )
+                        if prev is not None
+                        else float("nan")
+                    )
+                    err = float(
+                        np.linalg.norm(PK[j, 0, f, :2] - RK[j, 0, f, :2])
+                    )
+                    print(
+                        f"[ghost-stride] {'L' if f == 0 else 'R'} t={j * 0.02:6.2f} "
+                        f"ghost=({RK[j, 0, f, 0]:6.2f},{RK[j, 0, f, 1]:6.2f}) "
+                        f"robot=({PK[j, 0, f, 0]:6.2f},{PK[j, 0, f, 1]:6.2f}) "
+                        f"err={err:.3f} gstride={gs:.3f} rstride={rs_:.3f} "
+                        f"slip={sl:.3f}"
+                    )
+                    prev = int(j)
     except Exception as e:
         print(f"[ghost] analysis failed: {e!r}")
     n = len(je_a)
