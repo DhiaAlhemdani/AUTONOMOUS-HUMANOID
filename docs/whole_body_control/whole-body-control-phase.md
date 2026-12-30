@@ -2578,3 +2578,34 @@ gated_long_a to check if iterations improved stride signature
 before choosing targeted fix (progression/footstep reward vs
 more iterations). Best overall remains
 `style_s2_i_anchorpos`; terrain paused.
+
+**[ghost] gated_long_a vs b + CSV windowed analysis (owner
+video + attached ghost_longa.csv) — root cause = TURN
+FOLLOWING:** long_a vs b: stride 0.549 vs 0.270 m (2x, 58% of
+ref 0.941), path ratio 0.628 vs 0.321, speed 0.628 vs 0.322
+m/s, slip 0.114 vs 0.217, double-support 0.240 vs 0.401,
+touchdown err ~same (1.53 vs 1.57, dominated by turn
+divergence), cos 0.409 vs 0.264; rot err mean worse (0.965 vs
+0.668) because robot now walks wrong-way instead of standing.
+CSV 5 s windows: 0-5 s yaw err 0.114 rad, cos 0.925,
+progression ratio 0.83 (straight walking essentially solved);
+first sustained |yaw err|>0.5 rad at **t=4.86 s** = ghost's
+first 180-degree reversal (window clip pacing pattern);
+thereafter yaw err grows 0.66->1.64 rad, cos ->-0.257,
+progression ->-0.19 (walking away), anchor err 5.87 m in
+final window after ghost's ~24 s turn to +x that robot never
+follows (late strides 0.9 m, slip ~0.05 — confident wrong-way
+walking). Read: stride/slip mechanisms largely fixed by
+iterations (long_a resume recipe); heading-through-turns
+broken — loose ori kernel (w2 sigma1.0) + uniform sampling
+(turns are brief clip fraction) never learned reversals.
+Next block `gated_turn_a` (+3000 resume long_a): **anchor ori
+sigma 1.0->0.4 (w2.0 kept) + adaptive sampling** (failure-
+biased oversampling of turn segments), ep30 and all else
+long_a recipe kept (uniform->adaptive is the sampling change;
+joint w1.5/std1.0, global w1/std1.0, linvel w1/std1.0, angvel
+w1/std1.5, reset ±0.05, huber off). Kill/continue at +1500
+checkpoint via [ghost] window eval: continue if first
+sustained yaw divergence >10 s (vs 4.86) or 5-10 s cos >0.85
+(vs 0.703); else kill. Best gated remains gated_long_a;
+best overall `style_s2_i_anchorpos`; terrain paused.
