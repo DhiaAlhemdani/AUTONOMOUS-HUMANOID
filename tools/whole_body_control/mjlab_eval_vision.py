@@ -227,6 +227,24 @@ def main() -> int:
             ).abs().mean(dim=0).double().cpu()
             ref_j_hist.append(cmd.joint_pos.detach().float().cpu())
             rob_j_hist.append(cmd.robot_joint_pos.detach().float().cpu())
+            ghost_ref_anchor.append(cmd.anchor_pos_w[:, :2].detach().float().cpu())
+            ghost_rob_anchor.append(
+                cmd.robot_anchor_pos_w[:, :2].detach().float().cpu()
+            )
+            ghost_ref_avel.append(cmd.anchor_lin_vel_w[:, :2].detach().float().cpu())
+            ghost_rob_avel.append(
+                cmd.robot_anchor_lin_vel_w[:, :2].detach().float().cpu()
+            )
+            # ankle_roll bodies at tracked-body indices 3 (L) and 6 (R)
+            ghost_ref_ank.append(cmd.body_pos_w[:, [3, 6]].detach().float().cpu())
+            ghost_rob_ank.append(
+                cmd.robot_body_pos_w[:, [3, 6]].detach().float().cpu()
+            )
+            ghost_ref_ankv.append(cmd.body_lin_vel_w[:, [3, 6]].detach().float().cpu())
+            ghost_rob_ankv.append(
+                cmd.robot_body_lin_vel_w[:, [3, 6]].detach().float().cpu()
+            )
+            ghost_dones.append(d.copy())
 
     env.close()
 
@@ -238,6 +256,91 @@ def main() -> int:
     print(f"[track] anchor_rot err mean={are_a.mean():.4f} rad  final={are_a[-1]:.4f}")
     print(f"[track] anchor_lin_vel err mean={alve_a.mean():.4f} m/s  final={alve_a[-1]:.4f}")
     print(f"[track] anchor_ang_vel err mean={aave_a.mean():.4f} rad/s  final={aave_a[-1]:.4f}")
+    # [ghost] ghost-vs-real decomposition: the policy can pose-match
+    # (joint/body small) yet not translate. These signals discriminate
+    # short stride (placement/stride err), stance slip (foot slides
+    # during ref stance), timing (double-support fraction), and
+    # heading (velocity-direction agreement) as the cause.
+    try:
+        RA = torch.stack(ghost_ref_anchor).numpy()  # (T,B,2) anchor xy
+        PA = torch.stack(ghost_rob_anchor).numpy()
+        RV = torch.stack(ghost_ref_avel).numpy()
+        PV = torch.stack(ghost_rob_avel).numpy()
+        RK = torch.stack(ghost_ref_ank).numpy()  # (T,B,2feet,3)
+        PK = torch.stack(ghost_rob_ank).numpy()
+        RKV = torch.stack(ghost_ref_ankv).numpy()
+        PKV = torch.stack(ghost_rob_ankv).numpy()
+        DN = np.stack(ghost_dones)  # (T,B) bool
+
+        def _path(P):
+            dd = np.linalg.norm(np.diff(P, axis=0), axis=-1)
+            dd[DN[1:]] = 0.0  # reset jumps are not travel
+            return float(dd.sum(axis=0).mean())
+
+        ref_path, rob_path = _path(RA), _path(PA)
+        rs = np.linalg.norm(RV, axis=-1)
+        ps = np.linalg.norm(PV, axis=-1)
+        m = (rs > 0.1) & ~DN
+        cosang = np.sum(RV * PV, axis=-1) / np.maximum(rs * ps, 1e-9)
+        cos_mean = float(cosang[m].mean()) if m.any() else float("nan")
+        spd_ref = float(rs[m].mean()) if m.any() else float("nan")
+        spd_rob = float(ps[m].mean()) if m.any() else float("nan")
+        r_ank_spd = np.linalg.norm(RKV[..., :2], axis=-1)  # (T,B,2)
+        p_ank_spd = np.linalg.norm(PKV[..., :2], axis=-1)
+        ref_stance = (r_ank_spd < 0.25) & (RK[..., 2] < 0.15) & ~DN[..., None]
+        slip = (
+            float(p_ank_spd[ref_stance].mean())
+            if ref_stance.any()
+            else float("nan")
+        )
+        onset = np.zeros_like(ref_stance)
+        onset[1:] = ref_stance[1:] & ~ref_stance[:-1]
+        onset &= ~DN[..., None]
+        if onset.any():
+            terr = np.linalg.norm(PK[..., :2] - RK[..., :2], axis=-1)[onset]
+            touchdown_err = float(np.median(terr))
+        else:
+            touchdown_err = float("nan")
+
+        def _stride(Kpos):
+            vals = []
+            for b in range(Kpos.shape[1]):
+                for f in range(2):
+                    idx = np.where(onset[:, b, f])[0]
+                    for i, j in zip(idx[:-1], idx[1:]):
+                        if DN[i + 1 : j + 1, b].any():
+                            continue
+                        vals.append(
+                            float(
+                                np.linalg.norm(
+                                    Kpos[j, b, f, :2] - Kpos[i, b, f, :2]
+                                )
+                            )
+                        )
+            return float(np.mean(vals)) if vals else float("nan")
+
+        ref_stride, rob_stride = _stride(RK), _stride(PK)
+        rob_stance = (p_ank_spd < 0.25) & (PK[..., 2] < 0.15) & ~DN[..., None]
+        ds_ref = float(ref_stance.all(axis=-1).mean())
+        ds_rob = float(rob_stance.all(axis=-1).mean())
+        print(
+            f"[ghost] pathlen ref={ref_path:.2f} m robot={rob_path:.2f} m "
+            f"ratio={rob_path / max(ref_path, 1e-9):.3f}"
+        )
+        print(
+            f"[ghost] speed(ref-moving) ref={spd_ref:.3f} robot={spd_rob:.3f} "
+            f"m/s  vel-direction cos={cos_mean:.3f}"
+        )
+        print(
+            f"[ghost] stance-slip={slip:.3f} m/s  "
+            f"touchdown-err(median)={touchdown_err:.3f} m"
+        )
+        print(
+            f"[ghost] stride ref={ref_stride:.3f} m robot={rob_stride:.3f} m  "
+            f"double-support ref={ds_ref:.3f} robot={ds_rob:.3f}"
+        )
+    except Exception as e:
+        print(f"[ghost] analysis failed: {e!r}")
     n = len(je_a)
     blocks = 10
     seg = max(1, n // blocks)

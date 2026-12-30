@@ -2507,3 +2507,22 @@ pause, eval newest, resume or kill): targets anchor final
 trending <6 m by +1500 and <4 m at +3000, window joint <=0.65
 dones 0, opening dones <100, [seg] block-0 not dominant.
 Best overall remains `style_s2_i_anchorpos`; terrain paused.
+
+**[ghost] ghost-vs-real decomposition added to eval
+(owner request: video shows real G1 matches ghost pose-by-
+pose except walking).** `mjlab_eval_vision.py` now records
+ref/robot anchor xy+vel and ankle (idx 3/6) pos+vel per step
+and prints: path lengths + ratio, speed during ref motion +
+velocity-direction cos, stance slip (robot ankle speed during
+ref stance, D3 rule speed<0.25 & z<0.15), touchdown placement
+error (median, at ref stance onsets), stride lengths (same-
+foot touchdown spacing), double-support fractions. Synthetic
+marching-in-place test passes (path ratio 0, stride
+0.746->0.334 m). Discriminates: H1 short stride (stride/
+touchdown err), H2 slip (slip high), H3 timing (double-
+support), H4 heading (cos low, speed ratio ~1). To run on
+gated_uniform_b vs gated_long_a (window) — owner judges b
+best by video (metrics: b joint 0.912/rot0.66 vs long_a
+0.668/rot1.06; ghost speed/path adjudicates). Sandbox
+recycled; recovered from pushed tip 6de3b8f, nothing lost.
+Best overall remains `style_s2_i_anchorpos`; terrain paused.
