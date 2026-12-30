@@ -2398,3 +2398,37 @@ rot down, window joint <=0.75 dones 0, opening dones <50.
 Kill: if anchor metrics don't move, hypothesis wrong — deeper
 issue (cmd/obs/termination), stop reward iterations. Best
 overall remains `style_s2_i_anchorpos`; terrain paused.
+
+**Literature check (owner-prompted web search) — our recipe
+deviates from the convergent motion-tracking recipe in 5 ways:**
+BeyondMimic (arXiv 2508.08241), SuperMimic/RLinf, and "Driving
+the Style" (arXiv 2611.20888) use near-identical tables: task-
+space rewards ONLY (anchor/root pos w0.5-1.0 sigma0.3, anchor
+ori sigma0.4, body pos sigma0.3, body ori sigma0.4, body
+linvel sigma1.0, body angvel sigma3.14; errors MEAN over bodies
+then exp kernel) — NO dominant joint-position term (ours:
+w1.5 sum-over-joints, translation-invariant). Tight sigmas
+(0.3-0.4) vs ours loose (1.0-2.0), viable because episodes are
+10 s (ours 30 s) with RSI resets so anchor error stays in the
+kernel's live zone. BeyondMimic ablation: adaptive (failure-
+biased) sampling is decisive — without it 3/4 motions still
+failed at 30k iters; with it easy motion halved 4k->2k (we ran
+only start/uniform on gated line; old-line adaptive test was
+dead-gate context). Standing-start handled by 60-step body-
+weight ramp 0.7->1.0 (Driving Style) — our frame-0 transient
+problem has a known targeted fix. Footstep-planning literature
+names our exact failure (stand/march in place local optimum
+under hard initial tasks; curriculum prescribed). BeyondMimic
+tracks sprinting (translation!) with this recipe, PPO lr1e-3,
+30k-iter cap — translation is solved by recipe, not clip
+selection. Decision: huber_a (loose-sigma philosophy) superseded
+if barely started; `gated_lit_a` (+3000 resume gated_long_a)
+adopts literature package: ep10s, adaptive sampling, anchor
+pos w1/sigma0.3, ori w1/sigma0.4, linvel w1/sigma1.0, angvel
+w1/sigma3.14, body pos/ori sigma0.3/0.4 explicit, joint term
+w1.5->0.3 (new G1_PMT_JOINT_WEIGHT lever; literature=0),
+huber kept small w0.15 as far-field safety. New levers:
+G1_PMT_JOINT_WEIGHT, G1_PMT_BODY_POS_STD/_ORI_STD (compile
+OK). Targets: window anchor final <4 m, joint <=0.65, dones
+0; opening dones <100. Best overall remains
+`style_s2_i_anchorpos`; terrain paused.

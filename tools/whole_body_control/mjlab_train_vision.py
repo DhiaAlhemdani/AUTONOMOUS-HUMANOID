@@ -607,6 +607,16 @@ def main() -> None:
         "command_name", "motion"
     )
     args.env.rewards["motion_global_root_ori"].params["std"] = _g_anchor_ori_std
+    # Body-term sigmas (literature table: BeyondMimic / SuperMimic use
+    # body pos std 0.3, body ori std 0.4). Env-overridable; unset = stock.
+    for _term_name, _env_name in (
+        ("motion_body_pos", "G1_PMT_BODY_POS_STD"),
+        ("motion_body_ori", "G1_PMT_BODY_ORI_STD"),
+    ):
+        _v = os.environ.get(_env_name, "").strip()
+        if _v and _term_name in args.env.rewards:
+            args.env.rewards[_term_name].params["std"] = float(_v)
+            print(f"[d4b] {_term_name} std={_v}")
     _anchor_angvel_weight = float(
         os.environ.get("G1_PMT_ANCHOR_ANGVEL_WEIGHT", "0.0")
     )
