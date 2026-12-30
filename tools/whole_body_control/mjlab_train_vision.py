@@ -397,6 +397,60 @@ def motion_global_anchor_ang_vel_error_exp(
 # ---------------------------------------------------------------------------
 
 
+def _freeze_core_for_graft(runner) -> None:
+    """Graft mode (G1_PMT_FREEZE_CORE=1): freeze the trained proprio core
+    of a resumed checkpoint; train ONLY the vision/residual/gate params
+    (actor) + the whole critic. Used to graft a perceptive residual onto
+    a proven flat tracker (e.g. style_s2_i_anchorpos with gate alphas
+    pre-set small by graft_gate_alpha.py) instead of training the gated
+    architecture from scratch. Trainable tokens overridable via
+    G1_PMT_FREEZE_TRAINABLE (comma-separated substrings matched on the
+    full parameter name). Every decision is printed at startup - verify
+    the vision encoder params landed on the intended side before
+    letting the run proceed."""
+    tokens = [
+        t.strip()
+        for t in os.environ.get(
+            "G1_PMT_FREEZE_TRAINABLE",
+            "residual_policy,intent_modulator,_gate.,critic",
+        ).split(",")
+        if t.strip()
+    ]
+    modules: list[tuple[str, object]] = [("actor", runner.alg.get_policy())]
+    get_critic = getattr(runner.alg, "get_critic", None)
+    if callable(get_critic):
+        try:
+            critic = get_critic()
+        except Exception:
+            critic = None
+        if critic is not None and critic is not modules[0][1]:
+            modules.append(("critic", critic))
+    n_train = n_frozen = 0
+    trainable_names: list[str] = []
+    for prefix, mod in modules:
+        for name, p in mod.named_parameters():
+            full = f"{prefix}.{name}"
+            trainable = prefix == "critic" or any(t in full for t in tokens)
+            p.requires_grad_(trainable)
+            if trainable:
+                n_train += 1
+                trainable_names.append(full)
+            else:
+                n_frozen += 1
+    print(
+        f"[freeze-core] tokens={tokens} trainable={n_train} "
+        f"frozen={n_frozen}; trainable params:"
+    )
+    for n in trainable_names:
+        print(f"[freeze-core]   TRAIN {n}")
+    if n_train == 0:
+        raise RuntimeError(
+            "[freeze-core] zero trainable params - token rule matched "
+            "nothing; set G1_PMT_FREEZE_TRAINABLE from the module "
+            "parameter names (see introspect_vision_ckpt.py)"
+        )
+
+
 class PmtVisionRunner(MotionTrackingOnPolicyRunner):
     def __init__(self, env, train_cfg, log_dir=None, device="cpu", registry_name=None):
         super().__init__(env, train_cfg, log_dir, device, registry_name=registry_name)
@@ -405,6 +459,8 @@ class PmtVisionRunner(MotionTrackingOnPolicyRunner):
             warm_start_pmt(self.alg.get_policy(), warm)
         elif warm:
             print("[pmt-warm-start] resume=True - skipping warm start")
+        if os.environ.get("G1_PMT_FREEZE_CORE", "").strip() in ("1", "true", "True"):
+            _freeze_core_for_graft(self)
 
 
 def main() -> None:

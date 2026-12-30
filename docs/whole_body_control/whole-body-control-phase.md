@@ -2351,3 +2351,24 @@ anchors/ep30/reset ±0.05 kept) targeting anchor_pos/rot/
 lin-vel recovery; judge global metrics recovering with joint
 <=0.67 and dones ~0 both segments. Best overall remains
 `style_s2_i_anchorpos`; terrain stays paused.
+
+**PIVOT (owner decision, ~2 weeks without finishing flat):
+`gated_follow_a` CANCELLED — do not run.** Root mistake: the
+perceptive (gated) architecture was trained from scratch on the
+hardest clip with terrain OFF; the proven flat tracker
+(i_anchorpos 0.446/0.525) meanwhile cannot see terrain (gates
+dead). Inverted approach — **graft**: start from i_anchorpos,
+pre-set gate alphas small (0.1 raw via new
+`graft_gate_alpha.py`; NOT m_alpha05's failed 0.5+full-LR
+recipe), freeze the proprio core (`G1_PMT_FREEZE_CORE=1` in
+trainer: only residual_policy/intent_modulator/*_gate*/critic
+train; tokens overridable via G1_PMT_FREEZE_TRAINABLE; startup
+prints every decision), train residual on generator terrain
+(G1_PMT_VISION_TERRAIN=1) + s2 uniform. Baselines first
+(i_anchorpos and gated_long_a on --terrain window eval).
+Kill criteria for graft_a (+2000): flat opening/window must
+stay ~i levels (<=0.50/<=0.58, dones 0) AND terrain eval must
+improve over the i_anchorpos terrain baseline; else abandon
+graft line and reassess. Sandbox recycled mid-turn; recovered
+from pushed tip b519d6b, nothing lost. Best overall remains
+`style_s2_i_anchorpos`; terrain stage restarts via graft.
