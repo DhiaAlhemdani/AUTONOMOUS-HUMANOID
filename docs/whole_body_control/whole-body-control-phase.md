@@ -2303,3 +2303,27 @@ diagnosis — stiff knees / short stride / treadmill-in-place,
 arms comparatively fine. Legs-dominance confirmed visually and
 numerically; `gated_long_a` launched from b per recipe above.
 Best overall remains `style_s2_i_anchorpos`; terrain paused.
+
+**gated_long_a full eval (+6000 resume b; frozen uniform/
+std1.0/stage-1 anchors/ep30) — breakthrough:** opening joint
+**0.598** / body 0.041 / **dones 2** (first-death step 13; lag
+k=+1 marginal 0.5976; absmax 8.828) — standing-start transient
+essentially fixed WITHOUT start-polish (vs b 82 dones, c 1978,
+d 1396, e 1867). Window joint **0.6684** / body 0.0461 / dones
+0, final-block joint 0.4560 (final < mean: still improving
+within rollout); worst-8 now mixed (l_wrist_pitch 0.168,
+r_knee 0.155, r_wrist_yaw 0.146, r_ankle_pitch 0.138, l_knee
+0.136 — knees -40% from b, legs no longer dominate). Remaining
+weakness: translation/rotation — anchor 2.1070/9.3402 m
+(final worse than b 7.24), rot 1.0614/1.9772 rad (regressed
+like uniform_c), lin-vel 0.9692/1.8421 m/s; pose precision
+improved faster than path following; actions spikier (absmax
+8.334 window). Training final block not pasted. Read: first
+gated model surviving BOTH segments; freeze validated — the
+fix was iterations + std1.0 delivered as one long recipe, not
+lever churn. Decision: NO start-polish (transient already 2
+dones; polish risks window regression). `gated_long_b`
+(+4000 resume long_a, identical frozen recipe) next; judge
+window joint <0.6, anchor/rot recovery, dones 0 both. Best
+overall remains `style_s2_i_anchorpos` (0.446/0.525) — long_a
+close behind with gates alive; terrain stays paused.
