@@ -2491,3 +2491,19 @@ adaptive failure-biased sampling must substitute for block-0
 coverage (guardrail: [seg] block-0 in checkpoint evals; if it
 dominates failure, add start-sampling share). Best overall
 remains `style_s2_i_anchorpos`; terrain paused.
+
+**gated_lit_smoke mechanics PASS (100 iters lit recipe resume
+long_a; startup printout not pasted, but training completed +
+evals clean):** window joint 0.6595 / body 0.0448 / dones 0
+(long_a 0.6684/0.0461/0 — no recipe shock); [seg] block0 0.5219
+best, peak 300-450: 0.8192, late blocks 0.56-0.57 (no starvation,
+no blow-up); anchor 2.6065/11.7991 m, rot 1.4217/2.7277,
+lin-vel 1.1739/2.1407 (still poor, expected at 100 iters);
+absmax 8.748. Opening joint 0.6155 / body 0.044 / dones 2
+(long_a 0.598/2 — survival held); absmax 8.962. Decision:
+launch `gated_lit_a` +3000 resume smoke ckpt, identical lit
+recipe; GO/NO-GO checkpoint eval at ~+1500 (save_interval 500;
+pause, eval newest, resume or kill): targets anchor final
+trending <6 m by +1500 and <4 m at +3000, window joint <=0.65
+dones 0, opening dones <100, [seg] block-0 not dominant.
+Best overall remains `style_s2_i_anchorpos`; terrain paused.
