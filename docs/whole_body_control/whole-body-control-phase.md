@@ -2461,3 +2461,33 @@ adaptive, ep10, body stds, huber; sane rewards; eval runs)
 before any +3000 block; mid-run checkpoint eval ~+1500 with
 kill criteria. Best overall remains `style_s2_i_anchorpos`;
 terrain paused.
+
+**D2 review (owner-prompted) — precedents for current gated
+failures:** (1) *History first-token backfill* (teacher
+integration): zero-padded fresh history vs IsaacLab CircularBuffer
+backfill `[x0 x10]` → 9/10 zero tokens OOD → wild first action →
+fall 0.35 s; fixed by replicating first obs. Current mjlab
+train/eval share the env reset path, so semantics should match —
+but cold-start CONTEXT remains a distinct regime. (2) *[seg]
+block-0 cold-start starvation* (jointrw9 acceptance): first
+time-block joint 0.765 vs 0.17-0.27 for later blocks; fixed by
+eval-matched start-sampling + 30 s episodes → block0 0.209,
+anchor final 0.123 m (campaign best), acceptance 0.221. Direct
+precedent for gated frame-0 step-11 deaths under uniform
+sampling (forgetting) and gated_scratch_c dones-0 under start.
+(3) *Joint-vs-anchor balance:* joint-term w2.0 (4:1 vs anchor)
+gave precision (final 0.2365) but anchor drift → 30 dones;
+w1.0 stable, w1.5 (3:1, sigma0.5 joint vs stock anchor w0.5/
+sigma0.3) accepted at 59k iters — anchor sigma was NEVER
+loosened in D2; our stage-1 sigma1.0 loosening was the deviation
+(effective in-place ratio now ~75:1, far past D2's broken 4:1).
+(4) Anchor-lag signature already at D2 walk1_subject1: lag ~1 m
+by 3 s → collapse — same drift→termination chain as gated.
+(5) Run-1 death loop was undertraining (1k iters; 59k to
+acceptance). Implication for gated_lit_a: direction matches D2
+lessons (anchor sigma0.3 restored, joint weight down); tension
+— D2 cold-start fix used 30 s episodes, lit uses ep10, so
+adaptive failure-biased sampling must substitute for block-0
+coverage (guardrail: [seg] block-0 in checkpoint evals; if it
+dominates failure, add start-sampling share). Best overall
+remains `style_s2_i_anchorpos`; terrain paused.
