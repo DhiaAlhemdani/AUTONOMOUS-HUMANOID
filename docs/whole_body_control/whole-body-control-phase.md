@@ -2526,3 +2526,17 @@ best by video (metrics: b joint 0.912/rot0.66 vs long_a
 0.668/rot1.06; ghost speed/path adjudicates). Sandbox
 recycled; recovered from pushed tip 6de3b8f, nothing lost.
 Best overall remains `style_s2_i_anchorpos`; terrain paused.
+
+**gated_lit_a ABANDONED (owner decision):** killed at ~44 min
+(~600/3000 iters) — live training metrics unchanged from
+long_a/smoke. Not a full falsification of the literature
+package (early, possible resume-shock masking), but flat
+curves + opportunity cost justify the kill; ghost comparison
+on the newest lit checkpoint will show whether tight-sigma/
+adaptive/ep10 changed ANY trajectory signature vs long_a.
+GPU freed for [ghost] root-cause analysis (b vs long_a vs
+lit_a-partial, window). Next fix targets the MEASURED
+mechanism (stride/slip/timing/heading), per ghost rows.
+Best overall remains `style_s2_i_anchorpos` (0.446/0.525);
+gated best remains gated_long_a (0.598/2 dones, 0.668/0);
+terrain paused.
