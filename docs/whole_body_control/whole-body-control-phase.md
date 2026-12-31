@@ -2713,3 +2713,29 @@ terrain@0.15 improvement = dones 357 -> <100, joint
 0.6412 -> <0.60, body down; dual eval (numeric + flat/
 terrain video) per protocol. Best overall remains
 `style_s2_i_anchorpos`.
+
+**grafted_a (+2000 freeze-core from i, alphas 0.1, grid-0.15
+terrain) numeric evals (model_42984; flat-window + videos
+PENDING):** flat opening joint 0.6433 / body 0.0358 /
+dones 0; anchor 0.3416/0.6482 m, rot 0.3589, lin-vel
+0.1499, ang-vel 0.3783; ghost path ratio 0.877, cos 0.616,
+stride 0.170 vs ref 0.280 (slow-start segment), touchdown
+median 0.322 m, slip 0.037. Flat-preservation criterion
+(opening <=0.50) FAILED (i opening 0.446). Terrain@0.15
+window: joint 0.7612 / body 0.0452 / dones **0** (baseline
+357); anchor 1.2563/4.1238 (unmasked now — drifts off
+reference), rot 0.5555, lin-vel 0.6175, ang-vel 0.9598 (vs
+1.6930); ghost path ratio 0.689, cos 0.744, speed 0.690 vs
+ref 0.993, stride 0.621 vs ref 0.941, touchdown median
+1.051 m, slip 0.103, DS 0.118 vs ref 0.028. Provisional
+verdict: residual learned survival-caution (never falls)
+at the cost of tracking (terrain joint criterion <0.60
+FAILED; worse than blind baseline 0.6412) and flat
+corruption — consistent with the frozen never-trained
+vision encoder (residual reads terrain only via fixed
+random projections; no conditional flat-vs-grid behaviour
+available). Owner pasted the opening block twice (both
+ref pathlen 5.33 m); flat walkwin re-run + flat/terrain
+videos pending before next-block decision. Best flat
+remains `style_s2_i_anchorpos`; grafted_a holds best
+terrain survival.
