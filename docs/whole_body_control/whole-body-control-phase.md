@@ -2636,3 +2636,30 @@ verified present by grep + py_compile). Kill/continue at
 ~+1250 checkpoint via ghost CSV windows (divergence time /
 5-10 s cos). Best overall `style_s2_i_anchorpos`; terrain
 paused.
+
+**gated_huberori_a full eval (+2500 resume long_a; ori-Huber
+w0.3 only) — heading failed again, block killed as base:**
+opening joint **0.5804** / body 0.040 / **dones 0** (best gated
+opening; uniform restored frame-0 survival). Window joint
+0.6433 / body 0.0438 / dones 0; stride 0.593, path ratio
+0.672, slip 0.122, double-support 0.187 (all ~long_a or
+slightly better) — but vel-direction **cos -0.189** (long_a
++0.409, turn_a -0.010), rot err 1.7571/2.3220, anchor final
+12.2790 m, lin-vel 1.2794, touchdown err 2.028. Training
+block + ghost CSV not pasted/attached. PATTERN (3 strikes):
+every continuation from long_a degrades heading while
+improving stride/pose — long_b identical recipe (rot
+1.06->1.54), turn_a tight-sigma+adaptive (cos -0.010,
+opening dones 62), huberori (cos -0.189). Continued PPO from
+long_a optimizes pose terms at heading's expense; long_a is
+a local sweet spot, not a base for more of the same.
+DECISION: stop heading reward blocks on gated-from-scratch
+line. gated_long_a remains gated best (opening 0.598/2,
+window 0.668/0, straight-walk cos 0.925 first 5 s). Revive
+GRAFT pivot (implemented, shelved): base = i_anchorpos
+(best flat tracker 0.446/0.525, anchor final 3.46 m — heading
+already good), alpha 0.1 via graft_gate_alpha.py, FREEZE_CORE
+(preserves heading by construction), terrain=1 residual
+training. Baselines first (i_anchorpos --terrain window).
+Best overall remains `style_s2_i_anchorpos`; terrain resumes
+via graft only.
