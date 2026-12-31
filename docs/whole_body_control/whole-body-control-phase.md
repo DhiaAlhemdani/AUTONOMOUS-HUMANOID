@@ -2682,3 +2682,19 @@ dones 0) AND terrain eval beats baseline; per protocol,
 numerical + video eval after it (flat + terrain renders).
 Best overall remains `style_s2_i_anchorpos`; gated_long_a
 parked as gated-from-scratch best.
+
+**i_anchorpos terrain baseline (window, --terrain low
+<=8 cm): joint 0.5493 / body 0.0459 / dones 7; anchor
+1.1666/3.0490 m, rot 0.4610/0.5605, lin-vel 0.5511/0.6593,
+ang-vel 1.1160/1.1726 (flat: 0.525/0 dones, anchor
+1.057/3.464).** Blind proprio core is ROBUST to <=8 cm
+generator terrain (joint +0.024, anchor ~same; only dones
+7 + ang-vel degrade) — little headroom for a residual on
+this terrain. Graft prep DONE by owner: graft_gate_alpha.py
+set 2 alphas (intent_gate, residual_gate) to 0.1 →
+grafted_a/model_40985.pt. Trainer terrain knob added:
+G1_PMT_TERRAIN_GRID_MAX env (default 0.08; shared train/eval
+via make_low_terrain). Plan: re-baseline i at grid 0.15
+(headroom check), then grafted_a +2000 freeze-core on
+grid-0.15 terrain; kill criteria vs the 0.15 baseline +
+flat-preservation. Best overall remains `style_s2_i_anchorpos`.

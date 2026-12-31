@@ -335,7 +335,14 @@ def make_scan_sensor() -> TerrainHeightSensorCfg:
 
 
 def make_low_terrain() -> TerrainEntityCfg:
-    """Low generator terrain: flat 50% + 8 cm random grid 50%."""
+    """Low generator terrain: flat 50% + random grid 50%.
+
+    Grid height cap env-overridable via G1_PMT_TERRAIN_GRID_MAX
+    (default 0.08 m = stock low terrain; graft/hard-terrain runs
+    set 0.15). Shared by trainer and eval (eval imports this fn),
+    so train/eval terrain match when the env var matches.
+    """
+    _grid_max = float(os.environ.get("G1_PMT_TERRAIN_GRID_MAX", "0.08"))
     return TerrainEntityCfg(
         terrain_type="generator",
         terrain_generator=TerrainGeneratorCfg(
@@ -348,7 +355,7 @@ def make_low_terrain() -> TerrainEntityCfg:
             sub_terrains={
                 "flat": flat(proportion=0.5),
                 "grid": box_random_grid(
-                    proportion=0.5, grid_height_range=(0.0, 0.08)
+                    proportion=0.5, grid_height_range=(0.0, _grid_max)
                 ),
             },
         ),
