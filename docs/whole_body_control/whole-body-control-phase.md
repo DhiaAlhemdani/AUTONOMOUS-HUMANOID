@@ -2698,3 +2698,18 @@ via make_low_terrain). Plan: re-baseline i at grid 0.15
 (headroom check), then grafted_a +2000 freeze-core on
 grid-0.15 terrain; kill criteria vs the 0.15 baseline +
 flat-preservation. Best overall remains `style_s2_i_anchorpos`.
+
+**i_anchorpos grid-0.15 terrain baseline (window,
+GRID_MAX=0.15): joint 0.6412 / body 0.0794 / dones 357**
+(mean episode ~67 steps — frequent falls); anchor
+0.6753/1.6552 m + rot 0.4088/0.3530 are RESET-MASKED (357
+resets re-place robot on reference; do not judge graft by
+anchor on this terrain); lin-vel 0.5810/0.5665, ang-vel
+1.6930/1.2184 (degraded vs 0.08 terrain: 1.1160). Headroom
+CONFIRMED on survival/joint/body/ang-vel axes. Graft launch
+criteria (grafted_a +2000, freeze-core, grid0.15): flat
+preservation opening <=0.50 / window <=0.58 / dones ~0;
+terrain@0.15 improvement = dones 357 -> <100, joint
+0.6412 -> <0.60, body down; dual eval (numeric + flat/
+terrain video) per protocol. Best overall remains
+`style_s2_i_anchorpos`.
