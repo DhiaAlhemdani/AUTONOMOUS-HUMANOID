@@ -2663,3 +2663,22 @@ already good), alpha 0.1 via graft_gate_alpha.py, FREEZE_CORE
 training. Baselines first (i_anchorpos --terrain window).
 Best overall remains `style_s2_i_anchorpos`; terrain resumes
 via graft only.
+
+**Owner decision: proceed with graft on i_anchorpos +
+STANDING EVAL PROTOCOL (owner, this turn): after EACH
+training run, evaluate BOTH numerically (full eval:
+opening+window [+terrain/ghost as applicable]) AND virtually
+(rendered ghost+real video review) before deciding the next
+block.** Owner viewed i_anchorpos window video — confirms
+metrics (tracks ghost path incl. reversals/turns, unlike
+long_a). Graft sequence: (1) i_anchorpos --terrain window
+baseline (kill-criteria bar); (2) graft_gate_alpha.py
+--alpha 0.1 → grafted_a dir; (3) grafted_a +2000 resume,
+FREEZE_CORE=1 (startup [freeze-core] print must show TRAIN =
+residual_policy/intent_modulator/*_gate*/critic only),
+VISION_TERRAIN=1, uniform/ep30/stage-1 anchors/reset ±0.05;
+kill criteria: flat stays ~i (opening <=0.50, window <=0.58,
+dones 0) AND terrain eval beats baseline; per protocol,
+numerical + video eval after it (flat + terrain renders).
+Best overall remains `style_s2_i_anchorpos`; gated_long_a
+parked as gated-from-scratch best.
