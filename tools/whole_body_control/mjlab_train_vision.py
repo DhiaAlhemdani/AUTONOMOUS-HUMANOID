@@ -381,6 +381,37 @@ def motion_global_anchor_lin_vel_error_exp(
     return torch.exp(-error / std**2)
 
 
+def motion_global_anchor_pos_huber(env, command_name: str) -> torch.Tensor:
+    # Pseudo-Huber penalty on global anchor POSITION error: gradient
+    # stays O(1) at large error (unlike exp kernels, dead beyond ~2 m),
+    # so a robot behind the reference path keeps pull to catch up
+    # instead of settling into the marching-in-place optimum.
+    # Returns a NEGATIVE reward; weight set by caller.
+    command = env.command_manager.get_term(command_name)
+    error = torch.sum(
+        torch.square(command.anchor_pos_w - command.robot_anchor_pos_w),
+        dim=-1,
+    )
+    return -torch.sqrt(1.0 + error)
+
+
+def motion_global_anchor_ori_huber(env, command_name: str) -> torch.Tensor:
+    # Pseudo-Huber penalty on global anchor ORIENTATION error: exp
+    # kernels give ~zero gradient as yaw error approaches pi
+    # (exp(-pi^2/1.0) ~ 5e-5), so after a missed 180-degree reversal
+    # there is no pull to recover heading (ghost_longa: yaw err
+    # saturates >1.6 rad, vel-direction cos -> -0.26; tight sigma0.4
+    # made it worse, cos -0.01). -sqrt(1+err^2) keeps an O(1) pull
+    # at any heading error. Returns a NEGATIVE reward.
+    from mjlab.utils.lab_api.math import quat_error_magnitude
+
+    command = env.command_manager.get_term(command_name)
+    error = quat_error_magnitude(
+        command.anchor_quat_w, command.robot_anchor_quat_w
+    )
+    return -torch.sqrt(1.0 + error**2)
+
+
 def motion_global_anchor_ang_vel_error_exp(
     env, command_name: str, std: float
 ) -> torch.Tensor:
@@ -520,9 +551,10 @@ def main() -> None:
         "right_ankle_roll_link",
     )
     _joint_std = float(os.environ.get("G1_PMT_JOINT_STD", "1.0"))
+    _joint_weight = float(os.environ.get("G1_PMT_JOINT_WEIGHT", "1.5"))
     args.env.rewards["motion_joint_pos"] = RewardTermCfg(
         func=motion_joint_position_error_exp,
-        weight=1.5,
+        weight=_joint_weight,
         params={"command_name": "motion", "std": _joint_std},
     )
 
@@ -587,6 +619,18 @@ def main() -> None:
             params={"command_name": "motion"},
         )
     print(f"[d4b] anchor_pos_huber weight={_anchor_pos_huber_weight}")
+    # Pseudo-Huber global-anchor ORIENTATION penalty (see func).
+    # G1_PMT_ANCHOR_ORI_HUBER_WEIGHT > 0 adds it (default off).
+    _anchor_ori_huber_weight = float(
+        os.environ.get("G1_PMT_ANCHOR_ORI_HUBER_WEIGHT", "0.0")
+    )
+    if _anchor_ori_huber_weight > 0.0:
+        args.env.rewards["motion_global_anchor_ori_huber"] = RewardTermCfg(
+            func=motion_global_anchor_ori_huber,
+            weight=_anchor_ori_huber_weight,
+            params={"command_name": "motion"},
+        )
+    print(f"[d4b] anchor_ori_huber weight={_anchor_ori_huber_weight}")
     print(
         f"[d4b] anchor_linvel weight={_anchor_linvel_weight} "
         f"std={_anchor_linvel_std}"

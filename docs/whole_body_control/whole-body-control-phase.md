@@ -2609,3 +2609,30 @@ checkpoint via [ghost] window eval: continue if first
 sustained yaw divergence >10 s (vs 4.86) or 5-10 s cos >0.85
 (vs 0.703); else kill. Best gated remains gated_long_a;
 best overall `style_s2_i_anchorpos`; terrain paused.
+
+**gated_turn_a full eval (+3000 resume long_a; ori sigma0.4 +
+adaptive) — heading hypothesis FAILED, killed as base:**
+window joint 0.6589 / body 0.0456 / dones 0 (~long_a), stride
+0.590 (up from 0.549), path ratio 0.666 (up), slip 0.129,
+double-support 0.186 — but vel-direction **cos -0.010**
+(long_a 0.409), rot err 1.5876/2.3602 (long_a 0.9654/1.9772),
+anchor final 11.8551 m, lin-vel 1.1884, touchdown err 2.046.
+Opening joint 0.609 / body 0.038 but **dones 62 all
+ee_body_pos** (long_a 2; first-death median step 13 — adaptive
+sampling starved frame-0 rehearsal, cf. D2 eval-matching).
+Training final block not pasted; ghost CSV (ghost_turna.csv)
+on laptop, not attached. Read: tight ori sigma0.4 kernel is
+DEAD beyond ~1 rad — after a missed reversal there is zero
+recovery gradient (worse than loose sigma1.0); adaptive
+confounded (opening regression). gated_long_a restored as
+gated base. Next block `gated_huberori_a` (+2500 resume
+long_a): **orientation pseudo-Huber term only**
+(-sqrt(1+err^2), constant pull even at pi error; new env
+G1_PMT_ANCHOR_ORI_HUBER_WEIGHT=0.3; ori exp w2/sigma1.0 kept
+for near-path precision; uniform sampling restored; all else
+long_a recipe). Sandbox audit caught + restored sync-lost
+trainer pieces (pos-huber func, JOINT_WEIGHT lever — both
+verified present by grep + py_compile). Kill/continue at
+~+1250 checkpoint via ghost CSV windows (divergence time /
+5-10 s cos). Best overall `style_s2_i_anchorpos`; terrain
+paused.
