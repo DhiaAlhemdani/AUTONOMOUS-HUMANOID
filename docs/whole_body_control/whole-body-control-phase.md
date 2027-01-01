@@ -2742,5 +2742,19 @@ terrain survival. Terrain@0.15 window re-run (same
 seed/layout): joint 0.7630 / body 0.0454 / dones 0
 confirmed; anchor 1.4588/5.4362, rot 0.7040/0.9274,
 lin-vel 0.7091, ang-vel 0.9752 — anchor/rot vary run to
-run, survival stable. Flat walkwin (plane) eval + videos
-STILL pending (terrain block re-pasted).
+run, survival stable. **Flat window (plane, walkwin):
+joint 0.7598 / body 0.0450 / dones 0; anchor 1.2200/4.3661,
+rot 0.5666/0.7334, lin-vel 0.6288, ang-vel 0.9695; ghost
+path ratio 0.691, cos 0.732, speed 0.692 vs ref 0.993,
+stride 0.622 vs 0.941, touchdown median 0.965 m, slip
+0.100.** Flat-window criterion (<=0.58) FAILED (i: 0.525);
+flat metrics ≈ terrain metrics (0.7598 vs 0.7612) — the
+residual's caution is UNCONDITIONAL (frozen random
+`map_transformer` encoder → scan uninformative → proprio
+caution on every surface). Final grafted_a scorecard:
+terrain dones PASS (0 vs 357); flat opening/window +
+terrain joint FAIL. Videos rendered
+(`~/g1_pmt/grafted_a_window.mp4`,
+`grafted_a_terrain.mp4`); owner viewing pending.
+Encoder module name from model print: `map_transformer`
+(unfreeze token for graft v2).
