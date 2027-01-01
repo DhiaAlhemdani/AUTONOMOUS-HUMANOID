@@ -781,6 +781,41 @@ def _freeze_core_for_graft(runner) -> None:
         )
 
 
+def _apply_exclude_freeze(runner, tokens: list[str]) -> None:
+    """Force-freeze actor/critic params whose full name contains any
+    token, independent of G1_PMT_FREEZE_CORE (runs after it; wins on
+    overlap). Blind-teacher use (G1_PMT_FREEZE_EXCLUDE=_gate.,map_cnn,
+    map_transformer,residual_policy,intent_modulator): gates set to
+    alpha=0 by graft_gate_alpha.py would otherwise drift open under
+    PPO (d tanh(alpha)/dalpha = 1 at 0, gradient = upstream x branch
+    output), silently re-activating the vision pathway. Frozen list
+    is printed for startup verification."""
+    modules: list[tuple[str, object]] = [("actor", runner.alg.get_policy())]
+    get_critic = getattr(runner.alg, "get_critic", None)
+    if callable(get_critic):
+        try:
+            critic = get_critic()
+        except Exception:
+            critic = None
+        if critic is not None and critic is not modules[0][1]:
+            modules.append(("critic", critic))
+    frozen: list[str] = []
+    for prefix, mod in modules:
+        for name, p in mod.named_parameters():
+            full = f"{prefix}.{name}"
+            if any(tok in full for tok in tokens):
+                p.requires_grad_(False)
+                frozen.append(full)
+    print(f"[freeze-exclude] tokens={tokens} frozen={len(frozen)} params:")
+    for n in frozen:
+        print(f"[freeze-exclude]   FREEZE {n}")
+    if not frozen:
+        raise RuntimeError(
+            "[freeze-exclude] zero params matched tokens="
+            f"{tokens}; check module names (introspect_vision_ckpt.py)"
+        )
+
+
 class PmtVisionRunner(MotionTrackingOnPolicyRunner):
     def __init__(self, env, train_cfg, log_dir=None, device="cpu", registry_name=None):
         super().__init__(env, train_cfg, log_dir, device, registry_name=registry_name)
@@ -791,6 +826,11 @@ class PmtVisionRunner(MotionTrackingOnPolicyRunner):
             print("[pmt-warm-start] resume=True - skipping warm start")
         if os.environ.get("G1_PMT_FREEZE_CORE", "").strip() in ("1", "true", "True"):
             _freeze_core_for_graft(self)
+        _exclude = os.environ.get("G1_PMT_FREEZE_EXCLUDE", "").strip()
+        if _exclude:
+            _apply_exclude_freeze(
+                self, [t.strip() for t in _exclude.split(",") if t.strip()]
+            )
         # TCRS alignment: pin every env origin to one point so a
         # terrain-conformal reference clip (adapted for the layout at
         # absolute coords, recentered at origin) stays aligned with

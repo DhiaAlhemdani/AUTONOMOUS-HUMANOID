@@ -3039,3 +3039,25 @@ clearance p5 -0.068 -> +0.059. Synthetic biped regression also passes
 p95 <20 mm, frac>20mm <2%, clearance-after p5 ≳0. (Also fixed en
 route: `ELEV_SCAN_NAME` used-before-defined NameError at import,
 `1644390`.)
+
+### 2026-12-09 note (PMT stage 1 PASS; stage 2 blind teacher issued)
+
+Stage 1 attempt 2 (rebuilt solver `b860dea`): ALL gates pass by wide
+margins — ik mean 0.0632 mm / p50 0.0258 / p95 0.0863 / max 4.55 mm /
+frac>20mm 0.0 / bad frames 0; clearance-after p5 +0.0394/+0.0347;
+root raise -0.0015..0.0935. Output `~/g1_pmt/walkwin_tcrs_s1.npz`
+(1600 frames) is the terrain-valid reference for the seed-20270101
+layout. STAGE 1 DONE.
+
+Stage 2 (blind teacher): seed = grafted_a model_42984 with gate
+alphas set 0.0 (`teacher_seed/`); PPO +3000 resume on the TCRS clip,
+identical terrain env vars, `G1_PMT_FORCE_ORIGIN=0,0,0`. New
+`G1_PMT_FREEZE_EXCLUDE` knob force-freezes `_gate.,map_cnn,
+map_transformer,residual_policy,intent_modulator` (actor+critic) so
+alpha=0 cannot drift open under PPO (gradient at alpha=0 is
+upstream x branch output, nonzero) — teacher stays truly blind while
+core+critic train. Mirror-verified (stub-module exec of the real
+function). Startup checks: [terrain] line, [freeze-exclude] list
+contains gate alphas, [force-origin] line. After training: numeric
+eval AND video eval (same terrain vars + TCRS clip + force-origin)
+before any stage-3 work.
