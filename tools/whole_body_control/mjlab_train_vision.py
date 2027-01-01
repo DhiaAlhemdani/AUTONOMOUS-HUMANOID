@@ -485,6 +485,23 @@ def make_pmt_observations() -> dict:
 # ---------------------------------------------------------------------------
 
 
+def apply_sim_contact_budget(env_cfg) -> None:
+    """Raise the contact-constraint budget (stock tracking njmax=250
+    overflows on box-grid terrain — feet on box edges/corners exceed
+    ~270 constraints and mujoco_warp drops them, printed as repeated
+    'nefc overflow' warnings). G1_PMT_NJMAX overrides (default 1024).
+    Guarded: prints a warning instead of crashing if the pinned
+    mjlab's env cfg has no sim.njmax field."""
+    _njmax = int(os.environ.get("G1_PMT_NJMAX", "1024"))
+    _sim = getattr(env_cfg, "sim", None)
+    if _sim is not None and hasattr(_sim, "njmax"):
+        print(f"[sim] njmax {getattr(_sim, 'njmax')} -> {_njmax}")
+        _sim.njmax = _njmax
+    else:
+        print("[sim] WARNING: env cfg has no sim.njmax field; "
+              "contact budget unchanged (watch for nefc overflow)")
+
+
 def regroup_terrain_geoms(spec) -> None:
     """Put every geom under body 'terrain' (plane or generator) into geom
     group 1; robot geoms keep their groups. The scan sensor includes only
@@ -900,6 +917,7 @@ def main() -> None:
     args.env.observations = make_pmt_observations()
 
     # 2) Terrain-only geom groups (spec callback) + torso height scan.
+    apply_sim_contact_budget(args.env)
     args.env.scene.spec_fn = regroup_terrain_geoms
     args.env.scene.sensors = tuple(args.env.scene.sensors) + (make_scan_sensor(),)
     add_elevmap_sensor(args.env)

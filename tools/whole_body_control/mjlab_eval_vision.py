@@ -72,6 +72,7 @@ def main() -> int:
 
     from mjlab_train_vision import (
         add_elevmap_sensor,
+        apply_sim_contact_budget,
         make_low_terrain,
         make_pmt_observations,
         make_scan_sensor,
@@ -85,6 +86,7 @@ def main() -> int:
 
     # D4b obs contract: same patches as mjlab_train_vision.main().
     env_cfg.observations = make_pmt_observations()
+    apply_sim_contact_budget(env_cfg)
     env_cfg.scene.spec_fn = regroup_terrain_geoms
     env_cfg.scene.sensors = tuple(env_cfg.scene.sensors) + (make_scan_sensor(),)
     add_elevmap_sensor(env_cfg)

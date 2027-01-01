@@ -3091,3 +3091,17 @@ iters -> ~model_45984, run-name `teacher_s1` under
 `~/PMT/logs/rsl_rl/d4b_vision/`. On completion: numeric eval AND
 video eval on TCRS clip (same terrain vars + force-origin) before
 stage 3.
+
+### 2026-12-09 note (stage 2 attempt 1 stopped: nefc overflow)
+
+teacher_s1 launched correctly (startup verified) and ran at
+5.99 s/iter (ETA ~4 h 44 m), but printed repeated mujoco_warp
+`nefc overflow - please increase njmax to ~270` warnings: stock
+tracking `sim.njmax=250` is exceeded by feet-on-box-edge contacts
+on the 6x8 grid terrain, so constraints get dropped — the teacher
+would learn footholds from corrupted contact physics. Stopped
+~12 min in (cheap) rather than after ~5 h. Fix:
+`apply_sim_contact_budget` sets `env.sim.njmax=1024`
+(`G1_PMT_NJMAX` override), guarded if the field is absent; wired in
+trainer + eval + render, prints `[sim] njmax 250 -> 1024` at
+startup. Rerun 2B unchanged after pull.
