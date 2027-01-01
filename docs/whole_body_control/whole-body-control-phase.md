@@ -2882,4 +2882,13 @@ model_44983. **Owner verdict: grafted_t1 virtual
 (video) performance is BAD — numeric improvement
 misleading; T1 line NOT accepted, T1b NOT launched.**
 Next: test grafted_a videos @0.15 then @0.20 (centered
-renders) before further tuning decisions.
+renders) before further tuning decisions. Owner then
+spotted G1 NOT at scene center in the centered clip:
+`--center-env` picked the patch nearest the centroid,
+which on the 3x2 grid (patch centers x{-16,0,16},
+y{-8,+8}) ties and lands at (0,-8) — 8 m off-center —
+and placement was never verified. Renderer fixed:
+spawn = exact centroid xy (z from nearest patch),
+write via terrain-entity env_origins tensor, post-reset
+robot-root VERIFIED print + fail-loud exit on >0.25 m
+mismatch. Re-render grafted_a @0.15/@0.20 after pull.

@@ -59,9 +59,9 @@ def main() -> int:
     ap.add_argument(
         "--center-env",
         action="store_true",
-        help="spawn env0 at the generator patch nearest scene center "
-        "(requires --terrain); shifts robot+reference coherently via "
-        "scene.env_origins",
+        help="spawn env0 at the exact terrain-scene center (centroid of "
+        "patch centers; requires --terrain); placement verified against "
+        "the robot root after reset, fails loud on mismatch",
     )
     ap.add_argument(
         "--no-reset",
@@ -108,7 +108,8 @@ def main() -> int:
     env_cfg.scene.sensors = tuple(env_cfg.scene.sensors) + (make_scan_sensor(),)
     if args.terrain:
         env_cfg.scene.terrain = make_low_terrain()
-        print("[video] terrain: generator (flat 50% + grid<=8cm 50%)")
+        _grid_max = os.environ.get("G1_PMT_TERRAIN_GRID_MAX", "0.08")
+        print(f"[video] terrain: generator (flat 50% + grid<={_grid_max}m 50%)")
     else:
         print("[video] terrain: plane")
 
@@ -149,6 +150,7 @@ def main() -> int:
     agent_cfg.critic.class_name = "pmt_vision_models:PmtVisionCritic"
 
     raw_env = ManagerBasedRlEnv(cfg=env_cfg, device=device, render_mode="rgb_array")
+    center_target = None
     if args.center_env:
         if not args.terrain:
             raise SystemExit("--center-env requires --terrain")
@@ -156,14 +158,53 @@ def main() -> int:
         patch_origins = terr.terrain_origins.reshape(-1, 3)
         centroid = patch_origins.mean(dim=0)
         idx = int(torch.argmin(((patch_origins - centroid) ** 2).sum(dim=1)))
-        origins = raw_env.scene.env_origins
-        old = origins[0].clone()
-        origins[0] = patch_origins[idx]
+        # Exact scene center in xy (centroid of patch centers); z from the
+        # nearest patch (its platform height). The old nearest-patch spawn
+        # landed 8 m off-center on this even-column grid (no center patch
+        # exists at 3 rows x 2 cols) — owner-spotted in the grafted_a
+        # @0.15 clip, 2027-01-01.
+        center_target = centroid.clone()
+        center_target[2] = patch_origins[idx][2]
+        old = raw_env.scene.env_origins[0].clone()
+        # Write via the terrain entity tensor (scene.env_origins may be a
+        # copy in some mjlab versions, silently no-oping a property write).
+        terr.env_origins[0] = center_target
+        readback = raw_env.scene.env_origins[0]
         print(
             f"[video] center-env: origin {old.tolist()} -> "
-            f"{origins[0].tolist()} (patch {idx}/{patch_origins.shape[0]})"
+            f"{center_target.tolist()} (scene center xy; nearest patch "
+            f"{idx}/{patch_origins.shape[0]} for z; readback "
+            f"{readback.tolist()})"
         )
+        if not torch.allclose(readback, center_target, atol=1e-4):
+            raise SystemExit(
+                "[video] center-env FAILED: env_origins write did not stick "
+                f"(readback {readback.tolist()} != target "
+                f"{center_target.tolist()}); refusing to render a "
+                "mis-centered clip"
+            )
     env = RslRlVecEnvWrapper(raw_env, clip_actions=agent_cfg.clip_actions)
+    if center_target is not None:
+        # Re-reset after the shift (wrapper-init reset timing varies by
+        # mjlab version), then verify the ROBOT ITSELF sits at the target:
+        # a print of intent is not evidence (cf. grafted_t1 numerics).
+        env.reset()
+        root_data = raw_env.scene["robot"].data
+        root_pos = (
+            root_data.root_link_pos_w[0]
+            if hasattr(root_data, "root_link_pos_w")
+            else root_data.root_link_pose_w[0, :3]
+        )
+        print(
+            f"[video] center-env VERIFIED: robot root at "
+            f"{root_pos.tolist()} (target xy {center_target[:2].tolist()})"
+        )
+        if (root_pos[:2] - center_target[:2]).abs().max().item() > 0.25:
+            raise SystemExit(
+                "[video] center-env FAILED: robot root is not at scene "
+                f"center (root {root_pos.tolist()} vs target "
+                f"{center_target.tolist()}); refusing to render"
+            )
 
     runner = MjlabOnPolicyRunner(env, asdict(agent_cfg), device=device)
     print(f"[video] loading checkpoint: {args.ckpt}")
