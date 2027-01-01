@@ -2766,4 +2766,8 @@ short clip) — terrain evidence rests on numerics/ghost.
 Next: alpha-0.05 diagnostic copy evals (flat window +
 terrain@0.15) to map survival/tracking tradeoff, then
 graft v2 decision (fresh graft + `map_transformer`
-unfrozen).
+unfrozen). Render tool gained `--center-env` (spawn at
+scene-center patch via `scene.env_origins`) + `--no-reset`
+(end clip at first termination) (`c31e047`). Owner verdict
+on centered terrain video: **performance on low terrain
+is good**. Alpha-0.05 diagnostic unparked.
