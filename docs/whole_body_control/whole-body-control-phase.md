@@ -2900,3 +2900,12 @@ empty, deterministic), and walkwin starts ~8 m from its
 own clip origin. `--center-env` v2 now measures the
 spawned root, shifts env_origin by the measured offset,
 re-resets, and verifies root ≈ scene center fail-loud.
+**v2 verified on laptop (grafted_a renders):** both caps
+printed measured-offset correction [7.2822,3.5919] and
+VERIFIED root [0.0,0.0,z]. @0.15: full 1600-step render
+completed (800 f / 32 s, NO termination).
+@0.20: terminated at step 110 (55 f / 2.2 s) — early fall
+in this single-env draw (terrain layout re-randomized per
+run; consistent with baseline median first-death step 137
+@0.20). Owner video verdicts pending: centering, gait
+@0.15, survival @0.20.
