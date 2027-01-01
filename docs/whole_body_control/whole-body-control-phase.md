@@ -2960,3 +2960,20 @@ pending); pmt_vision assert now dynamic. Persistent
 accumulated map = later stage if window enlargement
 insufficient. NOTE scan-offset policies must be evaluated
 with the SAME offset (train/eval contract per policy).
+**CORRECTION (owner): the required elevation map is the
+Layer-0 output** — roadmap Layer 0: "local elevation/
+occupancy map centered on the robot"; D4: "produce a
+torso-centered elevation grid from our LiDAR/GLIM stack";
+Ch.3: GLIM = "the future source". It was never inserted:
+D4b substituted PMT's instantaneous raycast scan for
+checkpoint parity, and the GLIM-sourced persistent grid
+was deferred with no deliverable — g1_sim's pmt_policy
+still raycasts sim terrain directly; GLIM never feeds
+the policy. Now inserted in the mjlab path:
+G1_PMT_VISION_SOURCE=elevmap (default scan unchanged) —
+wide accumulator scan (4 m @0.2) integrated into a
+torso-yaw grid (4 m @0.1, 41x41), ego-warped per step,
+reset-cleared, policy window sampled from accumulated
+heights (same 374 semantics). Smoke-first (100 iters)
+before S1 switches source. Deployment GLIM->grid wiring
+in g1_sim remains the open D4 item.

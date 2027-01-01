@@ -214,6 +214,149 @@ def pmt_vision(env, sensor_name: str = SCAN_NAME) -> torch.Tensor:
     return out
 
 
+def _yaw_from_quat_wxyz(q: torch.Tensor) -> torch.Tensor:
+    w, x, y, z = q.unbind(-1)
+    return torch.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+
+
+def pmt_vision_elevmap(env, sensor_name: str = ELEV_SCAN_NAME) -> torch.Tensor:
+    """Persistent robot-centric elevation map -> policy vision window.
+
+    The Layer-0/D4-required input (roadmap: "local elevation map
+    centered on the robot"; WBC plan D4: "torso-centered elevation
+    grid"): hits from the wide accumulator scan are integrated into a
+    torso-yaw-frame grid (G1_PMT_ELEVMAP_SIZE m @ G1_PMT_ELEVMAP_RES),
+    ego-motion-compensated every step (rotate+shift warp), cleared on
+    episode reset, and the PMT-contract policy window (scan spec:
+    size/offset/res env vars) is sampled from the accumulated grid.
+    Output = (B, 2N) [rel_heights, validity] with the same semantics as
+    pmt_vision (rel = torso_frame_z - hit_z clipped +-3; unknown cells
+    fill frame_z-30 + mask 0). Cells keep their last observed height
+    until re-observed or reset — memory the per-step scan lacks.
+    """
+    _size = float(os.environ.get("G1_PMT_ELEVMAP_SIZE", "4.0"))
+    _res = float(os.environ.get("G1_PMT_ELEVMAP_RES", "0.1"))
+    _n = int(round(_size / _res)) + 1
+    _sent = -1000.0
+    es = env.scene[sensor_name]
+    edata = es.data
+    frame_pos = edata.frame_pos_w[:, 0, :]  # (B,3) torso world pos
+    frame_z = frame_pos[:, 2]
+    B = frame_pos.shape[0]
+    device = frame_pos.device
+    st = getattr(env, "_pmt_elev_state", None)
+    if st is None or st["grid"].shape != (B, _n, _n):
+        st = {
+            "grid": torch.full((B, _n, _n), _sent, device=device),
+            "pos": frame_pos.detach().clone(),
+            "yaw": torch.zeros(B, device=device),
+            "printed": False,
+        }
+        env._pmt_elev_state = st
+    grid = st["grid"]
+    # Torso yaw (fallback: root yaw) for the ego-motion warp.
+    try:
+        robot = env.scene["robot"]
+        _tidx = robot.body_names.index("torso_link")
+        torso_quat = robot.data.body_link_quat_w[:, _tidx]
+    except Exception:
+        torso_quat = robot.data.root_link_quat_w
+    yaw = _yaw_from_quat_wxyz(torso_quat)
+    if not st["printed"]:
+        st["yaw"] = yaw.detach().clone()
+        st["printed"] = True
+    # Warp previous grid into the current torso frame:
+    # p_prev = R(dyaw) p_cur + R(yaw_prev)^T (pos_cur - pos_prev).
+    dyaw = torch.atan2(
+        torch.sin(yaw - st["yaw"]), torch.cos(yaw - st["yaw"])
+    )
+    dpos = frame_pos[:, :2] - st["pos"][:, :2]
+    cp, sp = torch.cos(st["yaw"]), torch.sin(st["yaw"])
+    tx = cp * dpos[:, 0] + sp * dpos[:, 1]
+    ty = -sp * dpos[:, 0] + cp * dpos[:, 1]
+    cd, sd = torch.cos(dyaw), torch.sin(dyaw)
+    theta = torch.zeros(B, 2, 3, device=device)
+    theta[:, 0, 0] = cd
+    theta[:, 0, 1] = -sd
+    theta[:, 0, 2] = tx / (_size / 2.0)
+    theta[:, 1, 0] = sd
+    theta[:, 1, 1] = cd
+    theta[:, 1, 2] = ty / (_size / 2.0)
+    grid = torch.nn.functional.grid_sample(
+        grid.unsqueeze(1),
+        torch.nn.functional.affine_grid(
+            theta, size=(B, 1, _n, _n), align_corners=True
+        ),
+        mode="nearest",
+        padding_mode="constant",
+        align_corners=True,
+        padding_value=_sent,
+    ).squeeze(1)
+    # Clear reset envs (episode_length_buf is zeroed by _reset_idx).
+    _ep_buf = getattr(env, "episode_length_buf", None)
+    if _ep_buf is not None:
+        grid[_ep_buf == 0] = _sent
+    # Splat accumulator hits: pattern points are already in the grid
+    # (torso-yaw) frame; hit_z = frame_z - rel_height.
+    eh = edata.heights.squeeze(1)
+    edist = edata.distances
+    _ssize = float(os.environ.get("G1_PMT_ELEVMAP_SCAN_SIZE", "4.0"))
+    _sres = float(os.environ.get("G1_PMT_ELEVMAP_SCAN_RES", "0.2"))
+    _xs = torch.arange(
+        -_ssize / 2.0, _ssize / 2.0 + _sres * 0.5, _sres, device=device
+    )
+    _gx, _gy = torch.meshgrid(_xs, _xs, indexing="xy")
+    _px = _gx.flatten()
+    _py = _gy.flatten()
+    if _px.numel() != eh.shape[1]:
+        raise RuntimeError(
+            f"[elevmap] pattern points {_px.numel()} != sensor rays "
+            f"{eh.shape[1]} (G1_PMT_ELEVMAP_SCAN_* mismatch vs sensor?)"
+        )
+    _hit_z = frame_z.unsqueeze(1) - eh
+    _valid = edist >= 0
+    _ix = torch.round((_px + _size / 2.0) / _res).long()
+    _iy = torch.round((_py + _size / 2.0) / _res).long()
+    _inb = (_ix >= 0) & (_ix < _n) & (_iy >= 0) & (_iy < _n)
+    _bidx = torch.arange(B, device=device).unsqueeze(1).expand_as(eh)
+    _m = _valid & _inb.unsqueeze(0)
+    grid[_bidx[_m], _iy.unsqueeze(0).expand_as(eh)[_m], _ix.unsqueeze(0).expand_as(eh)[_m]] = _hit_z[_m]
+    st["grid"] = grid
+    st["pos"] = frame_pos.detach().clone()
+    st["yaw"] = yaw.detach().clone()
+    # Sample the policy window from the accumulated grid.
+    _sx, _sy, _wres, _ox = _scan_window_spec()
+    _wx = torch.arange(
+        -_sx / 2.0, _sx / 2.0 + _wres * 0.5, _wres, device=device
+    ) + _ox
+    _wy = torch.arange(
+        -_sy / 2.0, _sy / 2.0 + _wres * 0.5, _wres, device=device
+    )
+    _mx, _my = torch.meshgrid(_wx, _wy, indexing="xy")
+    _oxp = _mx.flatten()
+    _oyp = _my.flatten()
+    _ix2 = torch.round((_oxp + _size / 2.0) / _res).long().clamp(0, _n - 1)
+    _iy2 = torch.round((_oyp + _size / 2.0) / _res).long().clamp(0, _n - 1)
+    _flat_idx = (_iy2 * _n + _ix2).unsqueeze(0).expand(B, -1)
+    _sampled = grid.reshape(B, -1).gather(1, _flat_idx)
+    _inb2 = (
+        (_oxp >= -_size / 2.0) & (_oxp <= _size / 2.0)
+        & (_oyp >= -_size / 2.0) & (_oyp <= _size / 2.0)
+    ).unsqueeze(0)
+    _known = (_sampled > _sent / 2.0) & _inb2
+    if not st.get("printed_stats", False):
+        st["printed_stats"] = True
+        print(
+            f"[elevmap] grid {_size}m@{_res}m ({_n}x{_n}), window "
+            f"{_oxp.numel()} cells, known fraction "
+            f"{_known.float().mean().item():.3f} (first call)"
+        )
+    _rel = (frame_z.unsqueeze(1) - _sampled).clamp(-3.0, 3.0)
+    _fill = (frame_z - 30.0).unsqueeze(1).expand_as(_rel)
+    _rel = torch.where(_known, _rel, _fill)
+    return torch.cat([_rel, _known.to(_rel.dtype)], dim=-1)
+
+
 # ---------------------------------------------------------------------------
 # Observation groups (PMT six-input contract + privileged critic 866)
 # ---------------------------------------------------------------------------
@@ -287,7 +430,13 @@ def make_pmt_observations() -> dict:
             enable_corruption=False,
         ),
         "vision": ObservationGroupCfg(
-            terms={"vision": _term(pmt_vision)},
+            terms={
+                "vision": _term(
+                    pmt_vision_elevmap
+                    if os.environ.get("G1_PMT_VISION_SOURCE", "scan") == "elevmap"
+                    else pmt_vision
+                )
+            },
             concatenate_terms=True,
             enable_corruption=False,
         ),
@@ -318,21 +467,25 @@ def regroup_terrain_geoms(spec) -> None:
     walk(spec.worldbody, False)
 
 
+def _scan_window_spec() -> tuple[float, float, float, float]:
+    """Policy vision-window geometry (size_x, size_y, res, offset_x).
+
+    Defaults = PMT D4 contract exactly: 1.6x1.0 m @0.1 m, torso-centered
+    -> 17x11 = 187 rays -> vision 374. G1_PMT_SCAN_OFFSET_X shifts the
+    window forward (contract-safe: same ray count). G1_PMT_SCAN_SIZE_X/Y
+    + G1_PMT_SCAN_RES enlarge it (vision dim changes; PMT reshape check
+    required). Shared by the scan sensor and the elevmap output window.
+    """
+    return (
+        float(os.environ.get("G1_PMT_SCAN_SIZE_X", "1.6")),
+        float(os.environ.get("G1_PMT_SCAN_SIZE_Y", "1.0")),
+        float(os.environ.get("G1_PMT_SCAN_RES", "0.1")),
+        float(os.environ.get("G1_PMT_SCAN_OFFSET_X", "0.0")),
+    )
+
+
 def make_scan_sensor() -> TerrainHeightSensorCfg:
-    # Scan-window levers (defaults = PMT D4 contract exactly: 1.6x1.0 m
-    # @0.1 m, torso-centered -> 17x11 = 187 rays -> vision 374).
-    # G1_PMT_SCAN_OFFSET_X shifts the window forward in the torso yaw
-    # frame (contract-safe: same ray count; conv encoder is locally
-    # translation-equivariant and map_cnn adapts via step scaling).
-    # G1_PMT_SCAN_SIZE_X/Y + G1_PMT_SCAN_RES enlarge the window
-    # (vision dim 2*N changes -> PMT ViTAC vision reshape in ~/PMT must
-    # tolerate N; smoke before use). Owner-flagged 2027-01-01: the
-    # centered 1.6 m window sees <0.8 m ahead — ee-trip dones dominate
-    # @0.20 (63/67 baseline) on cells the policy cannot yet see.
-    _sx = float(os.environ.get("G1_PMT_SCAN_SIZE_X", "1.6"))
-    _sy = float(os.environ.get("G1_PMT_SCAN_SIZE_Y", "1.0"))
-    _res = float(os.environ.get("G1_PMT_SCAN_RES", "0.1"))
-    _ox = float(os.environ.get("G1_PMT_SCAN_OFFSET_X", "0.0"))
+    _sx, _sy, _res, _ox = _scan_window_spec()
     print(
         f"[scan] size=({_sx},{_sy}) res={_res} offset_x={_ox} "
         "(torso frame, yaw-aligned)"
@@ -356,6 +509,38 @@ def make_scan_sensor() -> TerrainHeightSensorCfg:
         include_geom_groups=(1,),
         reduction="none",
     )
+
+
+ELEV_SCAN_NAME = "elev_scan"
+
+
+def make_elev_scan_sensor() -> TerrainHeightSensorCfg:
+    """Wide raycast used ONLY to feed the accumulated elevation map
+    (G1_PMT_VISION_SOURCE=elevmap; see pmt_vision_elevmap). Larger and
+    coarser than the policy window: the map integrates these hits over
+    time in a robot-centric grid, so per-step ray density can be low.
+    """
+    _size = float(os.environ.get("G1_PMT_ELEVMAP_SCAN_SIZE", "4.0"))
+    _res = float(os.environ.get("G1_PMT_ELEVMAP_SCAN_RES", "0.2"))
+    print(f"[elevmap] accumulator scan size={_size}m res={_res} (torso yaw frame)")
+    return TerrainHeightSensorCfg(
+        name=ELEV_SCAN_NAME,
+        frame=ObjRef(type="body", name="torso_link", entity="robot"),
+        pattern=GridPatternCfg(size=(_size, _size), resolution=_res),
+        ray_alignment="yaw",
+        max_distance=30.0,
+        exclude_parent_body=True,
+        include_geom_groups=(1,),
+        reduction="none",
+    )
+
+
+def add_elevmap_sensor(env_cfg) -> None:
+    """Add the accumulator scan sensor when elevmap vision is selected."""
+    if os.environ.get("G1_PMT_VISION_SOURCE", "scan") == "elevmap":
+        env_cfg.scene.sensors = tuple(env_cfg.scene.sensors) + (
+            make_elev_scan_sensor(),
+        )
 
 
 def make_low_terrain() -> TerrainEntityCfg:
@@ -634,6 +819,7 @@ def main() -> None:
     # 2) Terrain-only geom groups (spec callback) + torso height scan.
     args.env.scene.spec_fn = regroup_terrain_geoms
     args.env.scene.sensors = tuple(args.env.scene.sensors) + (make_scan_sensor(),)
+    add_elevmap_sensor(args.env)
 
     # 3) Terrain: low generator (default) or stock plane.
     if os.environ.get("G1_PMT_VISION_TERRAIN", "1") != "0":

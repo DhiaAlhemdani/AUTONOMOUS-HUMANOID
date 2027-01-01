@@ -71,6 +71,7 @@ def main() -> int:
     from mjlab.tasks.registry import load_env_cfg, load_rl_cfg
 
     from mjlab_train_vision import (
+        add_elevmap_sensor,
         make_low_terrain,
         make_pmt_observations,
         make_scan_sensor,
@@ -86,6 +87,7 @@ def main() -> int:
     env_cfg.observations = make_pmt_observations()
     env_cfg.scene.spec_fn = regroup_terrain_geoms
     env_cfg.scene.sensors = tuple(env_cfg.scene.sensors) + (make_scan_sensor(),)
+    add_elevmap_sensor(env_cfg)
     if args.terrain:
         env_cfg.scene.terrain = make_low_terrain()
         print("[eval] terrain: generator (spec in [terrain] line above)")
