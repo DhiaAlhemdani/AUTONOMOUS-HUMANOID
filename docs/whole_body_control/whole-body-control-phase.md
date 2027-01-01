@@ -3076,3 +3076,18 @@ shifted-in cells, snapped to whole cells, default 0 = identical
 behavior). Elevmap sensor/window unaffected (offset already handled
 in its sampling coords). Numpy mirror of the slicing verified
 (k=+5/-3/0/+99-cap). Seed step (2A) unaffected; rerun 2B only.
+
+### 2026-12-09 note (stage 2 teacher training launched, startup verified)
+
+After cwd fixes (launch from `~/PMT`, full trainer path — mjlab
+`log_root` is cwd-relative `logs/rsl_rl`), training started clean:
+`[freeze-exclude]` froze 34 params incl. `actor.inner.intent_gate.
+alpha` + `actor.inner.residual_gate.alpha` (both exactly 0 — teacher
+provably blind), full `map_transformer`/`map_cnn`/`residual_policy`/
+`intent_modulator` pathway; `[force-origin] all env origins ->
+[0.0, 0.0, 0.0]`. `[terrain]` banner pending user scrollback confirm
+(seed 20270101 spec). Run: resume `teacher_seed/model_42984`, +3000
+iters -> ~model_45984, run-name `teacher_s1` under
+`~/PMT/logs/rsl_rl/d4b_vision/`. On completion: numeric eval AND
+video eval on TCRS clip (same terrain vars + force-origin) before
+stage 3.
