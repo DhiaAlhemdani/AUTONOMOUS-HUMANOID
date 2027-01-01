@@ -2817,3 +2817,15 @@ files untouched), unfreeze `map_transformer` only-change
 ~halfway checkpoint as kill check (abort line if encoder
 drift again destroys caution). Owner grafted_b video verdict: heading got WORSE on
 both flat and terrain (flat ghost cos 0.595 vs v1 0.732).
+**grafted_c (v3) MID-RUN kill check** (model_44000,
++1016, terrain@0.15 walkwin): joint 0.8066 / body 0.0798 /
+dones **119** (ee_body_pos 117, first-death median step
+128); anchor 1.2308/1.7612, rot 0.4918, ang-vel 1.4703,
+slip 0.251, stride 0.569, cos 0.720, path ratio 0.714.
+Issued kill lines were >150 abort / <50 resume — 119 is
+GREY, but all secondary metrics degraded vs v1 (joint
+0.7612, body 0.0452, ang-vel 0.9598, slip 0.103, dones 0):
+encoder drift eroding caution at halfway, slower than
+v2. Decision pending owner: abort v3 (v1 final) vs resume
++1000 with encoder FROZEN at its 1000-iter state
+(residual re-learns caution around trained features).
