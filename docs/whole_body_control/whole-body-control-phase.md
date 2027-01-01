@@ -2770,4 +2770,22 @@ unfrozen). Render tool gained `--center-env` (spawn at
 scene-center patch via `scene.env_origins`) + `--no-reset`
 (end clip at first termination) (`c31e047`). Owner verdict
 on centered terrain video: **performance on low terrain
-is good**. Alpha-0.05 diagnostic unparked.
+is good**. Alpha-0.05 diagnostic unparked. **Alpha
+diagnostic executed** (copy of model_42984, both gates set
+raw 0.05): flat window joint 0.6607 / body 0.0426 /
+dones 0 (anchor 1.2763/4.4526, rot 0.4813, path ratio
+0.735, stride 0.664) — partial recovery from 0.7598, still
+FAIL vs <=0.58 (i: 0.525). Terrain@0.15: joint 0.6822
+(reset-masked) / body 0.0607 / dones **158** (ee_body_pos
+152, anchor_pos 64; first-death median step 31), ang-vel
+1.2514 — survival mostly lost (trained-alpha: dones 0).
+Verdict: alpha is a single survival↔precision knob with
+no passing point; caution is load-bearing. Graft v2 =
+FRESH graft from `grafted_a/model_40985.pt` (i + alpha
+0.1) with `map_transformer` UNFROZEN
+(G1_PMT_FREEZE_TRAINABLE += map_transformer), freeze-core
+elsewhere, grid 0.15, +2000; same criteria (flat
+opening <=0.50 / window <=0.58 / dones 0; terrain dones
+<100, joint <0.60; dual eval). Note: final trained alpha
+values unknown (drifted from 0.1 in v1), so the 0.05 step
+may be >2x in tanh terms — conclusion unchanged.
