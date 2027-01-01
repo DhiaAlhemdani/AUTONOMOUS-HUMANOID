@@ -2804,4 +2804,16 @@ better than v1 (0.6433/0.7598) but still fails <=0.50/
 (v1) remains best terrain policy (dones 0, owner-approved
 videos). Next decision pending owner video + gate-alpha
 readout of v1 vs v2 checkpoints (mechanism: did trained
-alphas collapse in v2?).
+alphas collapse in v2?). **Alpha readout done: NO gate
+collapse.** Alphas are per-feature vectors (intent_gate
+128-d, residual_gate 29-d); means ≈0.09 in both ckpts
+(v1 resid range 0.053–0.120, v2 resid 0.057–0.115). v2
+failure = residual-weight drift under the moving encoder
+(leaned on scan features that did not transfer to the
+eval terrain draw), not gate closure. **Graft v3**:
+warm-start from v1 `model_42984` (proven dones-0 caution,
+files untouched), unfreeze `map_transformer` only-change
+(tokens as v2), +2000, grid 0.15; mid-run terrain eval at
+~halfway checkpoint as kill check (abort line if encoder
+drift again destroys caution). Owner grafted_b video
+verdict still pending.
