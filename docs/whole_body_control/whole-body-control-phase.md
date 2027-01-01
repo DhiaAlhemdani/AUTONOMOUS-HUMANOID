@@ -2844,3 +2844,8 @@ stopped drift (terrain dones 119 mid-run -> 76 final);
 flat best-of-grafts but still short of i (0.446/0.525).
 Videos rendered (center-env verified); owner verdict
 pending. v1 grafted_a unchanged (terrain dones 0).
+**Owner decision: grafted_a is our best so far** —
+graft line closed at v1 (v2/v3/c2 never beat dones-0 +
+owner-approved flat/terrain videos); no c3 continuation.
+`grafted_a/model_42984` = current terrain-capable
+policy; `style_s2_i_anchorpos` remains best flat-only.
