@@ -2858,3 +2858,10 @@ new cap, +2000 train, dual eval (flat preservation +
 terrain dones/joint at new cap + previous cap regression),
 raise cap only when stage passes. Later stages may add
 sub-terrain types (needs make_low_terrain extension).
+**T1 baseline (grafted_a @ GRID_MAX=0.20, terrain
+window): joint 0.8061 / body 0.0655 / dones 67**
+(ee_body_pos 63, anchor_pos 7; first-death median step
+137); anchor 1.1461/3.1209, rot 0.5234, ang-vel 1.3345,
+slip 0.244, stride 0.603 vs ref 0.982, cos 0.705, path
+ratio 0.668. Headroom confirmed (0.15: dones 0). T1 =
++2000 @0.20 resume model_42984, v1 tokens.
