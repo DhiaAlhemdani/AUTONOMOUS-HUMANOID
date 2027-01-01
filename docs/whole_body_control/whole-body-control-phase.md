@@ -2757,4 +2757,13 @@ terrain joint FAIL. Videos rendered
 (`~/g1_pmt/grafted_a_window.mp4`,
 `grafted_a_terrain.mp4`); owner viewing pending.
 Encoder module name from model print: `map_transformer`
-(unfreeze token for graft v2).
+(unfreeze token for graft v2). Owner video verdict: flat
+looks SAME as i_anchorpos (tracking camera — hides the
+path/speed shortfall: ratio 0.691, speed 0.692 vs 0.993;
+gait/turns qualitatively intact, precision degraded).
+Terrain video INCONCLUSIVE (G1 at terrain-scene edge,
+short clip) — terrain evidence rests on numerics/ghost.
+Next: alpha-0.05 diagnostic copy evals (flat window +
+terrain@0.15) to map survival/tracking tradeoff, then
+graft v2 decision (fresh graft + `map_transformer`
+unfrozen).
