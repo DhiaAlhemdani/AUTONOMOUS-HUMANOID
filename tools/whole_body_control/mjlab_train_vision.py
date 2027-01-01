@@ -793,6 +793,19 @@ class PmtVisionRunner(MotionTrackingOnPolicyRunner):
             print("[pmt-warm-start] resume=True - skipping warm start")
         if os.environ.get("G1_PMT_FREEZE_CORE", "").strip() in ("1", "true", "True"):
             _freeze_core_for_graft(self)
+        # TCRS alignment: pin every env origin to one point so a
+        # terrain-conformal reference clip (adapted for the layout at
+        # absolute coords, recentered at origin) stays aligned with
+        # the seeded terrain instead of being shifted per-patch.
+        _force_origin = os.environ.get("G1_PMT_FORCE_ORIGIN", "").strip()
+        if _force_origin:
+            _xyz = [float(v) for v in _force_origin.split(",")]
+            _raw = getattr(self.env, "env", self.env)
+            _raw.scene.env_origins[:] = torch.tensor(
+                _xyz, device=_raw.device, dtype=torch.float32
+            )
+            self.env.reset()
+            print(f"[force-origin] all env origins -> {_xyz} (TCRS alignment)")
 
 
 def main() -> None:

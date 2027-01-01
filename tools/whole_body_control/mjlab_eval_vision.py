@@ -122,6 +122,13 @@ def main() -> int:
     agent_cfg.critic.class_name = "pmt_vision_models:PmtVisionCritic"
 
     env = ManagerBasedRlEnv(cfg=env_cfg, device=device)
+    _force_origin = os.environ.get("G1_PMT_FORCE_ORIGIN", "").strip()
+    if _force_origin:
+        _xyz = [float(v) for v in _force_origin.split(",")]
+        env.scene.env_origins[:] = torch.tensor(
+            _xyz, device=device, dtype=torch.float32
+        )
+        print(f"[eval] force-origin -> {_xyz} (TCRS alignment)")
     env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
 
     runner = MjlabOnPolicyRunner(env, asdict(agent_cfg), device=device)

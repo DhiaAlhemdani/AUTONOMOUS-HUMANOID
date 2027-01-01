@@ -2976,4 +2976,23 @@ torso-yaw grid (4 m @0.1, 41x41), ego-warped per step,
 reset-cleared, policy window sampled from accumulated
 heights (same 374 semantics). Smoke-first (100 iters)
 before S1 switches source. Deployment GLIM->grid wiring
-in g1_sim remains the open D4 item.
+in g1_sim remains the open D4 item. **PMT STAGED PIPELINE
+ADOPTED (owner-supplied canonical description):** our graft
+line skipped stages 1-3 for new terrain heights and PPO'd
+directly against the RAW reference — whose footholds are
+terrain-invalid, so tracking rewards fight the deviations
+terrain requires (t1 bad-video mechanism). Stage status:
+(1) TCRS-lite implemented (tcrs_adapt_clip.py: seeded-layout
+heightfield, stance-weighted root lift, ankle clearance
+profiles, leg IK + root-lowering, full FK rewrite;
+synthetic-biped verified: clearance p5 -0.187->+0.006 m,
+IK mean 1.3 mm, FK-consistent output). Needs
+G1_PMT_FORCE_ORIGIN (trainer+eval wired) with identical
+seed/spec vars at generation and training. (2) Blind
+teacher = alpha=0 grafted_a (graft_gate_alpha), existing
+trainer vs TCRS clip, core trains. (3) Distill = new mjlab
+BC tool next (D2 tools are g1_sim flat-only): teacher drives
+seeded terrain; student (elevmap) BCs on teacher actions.
+(4) PPO FT = graft recipe from distilled ckpt on raw clip.
+Direct-PPO S1 demoted to stage-4-after-distill; elev_smoke
+retained as elevmap input-path validation.
