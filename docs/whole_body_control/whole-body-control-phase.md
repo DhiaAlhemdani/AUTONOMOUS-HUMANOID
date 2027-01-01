@@ -2937,3 +2937,26 @@ opening ≤0.67 / window ≤0.76; terrain stride ratio ≥0.70;
 video gait approved. S2 hi band →0.28, S3 →0.35, same
 gates. Frequent checkpoints (save_interval 50): eval
 mid+final, pick VIDEO-best, not final-by-default.
+**Elevation-map audit (owner question 2027-01-01):** the
+model DOES receive a heightmap — torso-yaw-aligned raycast
+scan 1.6x1.0 m @0.1 (17x11=187 rays, vision 374 =
+rel-heights+validity, heights relative torso frame_z,
+memoryless per-step). No persistent/larger elevation map
+was ever inserted because (a) D4b founding constraint =
+exact PMT feed contract: the lineage descends from PMT's
+pretrained ViTAC (~/PMT) consuming exactly (…,374) reshaped
+2x17x11 — strict-load parity was the D4 gate; (b) mjlab
+has no persistent-map sensor (custom stateful term needed).
+Owner hypothesis assessed LARGELY RIGHT for complex
+terrain: window sees only ±0.8 m (≈0.7 s, 2 grid cells
+ahead at walk speed) and ee-trip dones dominate @0.20
+(63/67 baseline, 34/36 t1) — the policy trips on cells it
+barely sees. Fixes wired: G1_PMT_SCAN_OFFSET_X shifts the
+window forward (contract-safe, ray count unchanged;
+S1 carries +0.5 -> sees 1.3 m ahead); G1_PMT_SCAN_SIZE_X/Y
++ RES enlarge the window (3.2x2.0 -> vision 1386) —
+BLOCKED on PMT ViTAC reshape tolerating N≠187 (~/PMT grep
+pending); pmt_vision assert now dynamic. Persistent
+accumulated map = later stage if window enlargement
+insufficient. NOTE scan-offset policies must be evaluated
+with the SAME offset (train/eval contract per policy).

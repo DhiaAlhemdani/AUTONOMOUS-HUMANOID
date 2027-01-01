@@ -191,22 +191,26 @@ def pmt_proprio(env) -> torch.Tensor:
 
 
 def pmt_vision(env, sensor_name: str = SCAN_NAME) -> torch.Tensor:
-    """Height-map vision -> (B, 374) = [rel_heights187, validity_mask187].
+    """Height-map vision -> (B, 2N) = [rel_heightsN, validity_maskN].
 
     rel = clip(frame_z - hit_z, -3, 3) on hit, fill frame_z - max_distance
     (= torso_z - 30) on miss, mask = hit within max_distance. Grid order is
-    the sensor's y-major flatten (k = j*17 + i) - the D4 feed contract.
+    the sensor's y-major flatten (k = j*nx + i) - the D4 feed contract.
+    Default scan: N=187 (17x11) -> 374, the PMT checkpoint contract.
+    Enlarged scans (G1_PMT_SCAN_SIZE_*) change N: PMT's ViTAC vision
+    reshape in ~/PMT must derive spatial dims from the tensor (verify
+    before use; see phase doc 2027-01-01 elevation audit).
     """
     sensor = env.scene[sensor_name]
     data = sensor.data
-    h = data.heights.squeeze(1)  # (B, 1, 187) -> (B, 187), reduction="none"
-    dist = data.distances  # (B, 187), -1 on miss
+    h = data.heights.squeeze(1)  # (B, 1, N) -> (B, N), reduction="none"
+    dist = data.distances  # (B, N), -1 on miss
     frame_z = data.frame_pos_w[:, 0, 2]  # (B,)
     mask = (dist >= 0).to(h.dtype)
     fill = (frame_z - sensor.cfg.max_distance).unsqueeze(-1)
     rel = torch.where(mask > 0, h, fill).clamp(-3.0, 3.0)
     out = torch.cat([rel, mask], dim=-1)
-    assert out.shape[1] == 374, out.shape
+    assert out.shape[1] % 2 == 0, out.shape
     return out
 
 
@@ -315,10 +319,30 @@ def regroup_terrain_geoms(spec) -> None:
 
 
 def make_scan_sensor() -> TerrainHeightSensorCfg:
+    # Scan-window levers (defaults = PMT D4 contract exactly: 1.6x1.0 m
+    # @0.1 m, torso-centered -> 17x11 = 187 rays -> vision 374).
+    # G1_PMT_SCAN_OFFSET_X shifts the window forward in the torso yaw
+    # frame (contract-safe: same ray count; conv encoder is locally
+    # translation-equivariant and map_cnn adapts via step scaling).
+    # G1_PMT_SCAN_SIZE_X/Y + G1_PMT_SCAN_RES enlarge the window
+    # (vision dim 2*N changes -> PMT ViTAC vision reshape in ~/PMT must
+    # tolerate N; smoke before use). Owner-flagged 2027-01-01: the
+    # centered 1.6 m window sees <0.8 m ahead — ee-trip dones dominate
+    # @0.20 (63/67 baseline) on cells the policy cannot yet see.
+    _sx = float(os.environ.get("G1_PMT_SCAN_SIZE_X", "1.6"))
+    _sy = float(os.environ.get("G1_PMT_SCAN_SIZE_Y", "1.0"))
+    _res = float(os.environ.get("G1_PMT_SCAN_RES", "0.1"))
+    _ox = float(os.environ.get("G1_PMT_SCAN_OFFSET_X", "0.0"))
+    print(
+        f"[scan] size=({_sx},{_sy}) res={_res} offset_x={_ox} "
+        "(torso frame, yaw-aligned)"
+    )
     return TerrainHeightSensorCfg(
         name=SCAN_NAME,
         frame=ObjRef(type="body", name="torso_link", entity="robot"),
-        pattern=GridPatternCfg(size=(1.6, 1.0), resolution=0.1),
+        pattern=GridPatternCfg(
+            size=(_sx, _sy), resolution=_res, offset=(_ox, 0.0)
+        ),
         ray_alignment="yaw",
         max_distance=30.0,
         exclude_parent_body=True,
