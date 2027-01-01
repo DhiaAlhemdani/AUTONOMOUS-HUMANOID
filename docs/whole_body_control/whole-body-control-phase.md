@@ -2829,3 +2829,18 @@ encoder drift eroding caution at halfway, slower than
 v2. Decision pending owner: abort v3 (v1 final) vs resume
 +1000 with encoder FROZEN at its 1000-iter state
 (residual re-learns caution around trained features).
+**grafted_c2 (v3 frozen-encoder finish, model_44999)
+evals:** flat opening joint 0.5528 / body 0.0339 /
+dones 0 (anchor 0.3556/0.6815, rot 0.3826, ghost ratio
+0.826, cos 0.601, stride 0.163 vs 0.280); flat window
+0.6940 / 0.0450 / dones 0 (anchor 1.7202/4.8151, rot
+0.7931, ratio 0.713, cos 0.546, stride 0.639, touchdown
+1.407); terrain@0.15 0.7475 / 0.0778 / dones **76**
+(ee_body_pos 75, first-death median 100; ang-vel 1.3018,
+slip 0.179, stride 0.613). Vs bars: terrain dones PASS
+(<100), flat opening FAIL narrow (0.5528 > 0.50), flat
+window + terrain joint FAIL. Trend: freezing encoder
+stopped drift (terrain dones 119 mid-run -> 76 final);
+flat best-of-grafts but still short of i (0.446/0.525).
+Videos rendered (center-env verified); owner verdict
+pending. v1 grafted_a unchanged (terrain dones 0).
