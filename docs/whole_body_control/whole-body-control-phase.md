@@ -2789,3 +2789,19 @@ opening <=0.50 / window <=0.58 / dones 0; terrain dones
 <100, joint <0.60; dual eval). Note: final trained alpha
 values unknown (drifted from 0.1 in v1), so the 0.05 step
 may be >2x in tanh terms — conclusion unchanged.
+**grafted_b (v2: fresh graft + map_transformer unfrozen,
++2000) evals — ALL criteria FAIL:** flat opening joint
+0.5930 / body 0.0362 / dones 0 (anchor 0.7459/1.3429, rot
+0.3645/0.8200, ghost ratio 1.021, cos 0.490, stride 0.227
+vs 0.280); flat window 0.7009 / 0.0435 / dones 0 (anchor
+1.8028/6.5353, rot 0.6802, ratio 0.670, cos 0.595, stride
+0.601, touchdown 1.418); terrain@0.15 0.7086 / 0.0646 /
+dones **380** (ee_body_pos 380, first-death median step
+84; ang-vel 1.1059, slip 0.170) — terrain survival LOST
+(≈ blind i 357; v1 grafted_a: dones 0). Flat modestly
+better than v1 (0.6433/0.7598) but still fails <=0.50/
+<=0.58. Videos rendered; owner viewing pending. grafted_a
+(v1) remains best terrain policy (dones 0, owner-approved
+videos). Next decision pending owner video + gate-alpha
+readout of v1 vs v2 checkpoints (mechanism: did trained
+alphas collapse in v2?).
