@@ -2849,3 +2849,12 @@ graft line closed at v1 (v2/v3/c2 never beat dones-0 +
 owner-approved flat/terrain videos); no c3 continuation.
 `grafted_a/model_42984` = current terrain-capable
 policy; `style_s2_i_anchorpos` remains best flat-only.
+**Owner direction: keep tuning grafted_a on gradually
+complex terrain** (curriculum by `G1_PMT_TERRAIN_GRID_MAX`
+stages 0.15 -> 0.20 -> 0.25...; v1 recipe unchanged:
+freeze-core, encoder frozen, residual/intent/gates/critic
+train). Per stage: baseline eval of current best at the
+new cap, +2000 train, dual eval (flat preservation +
+terrain dones/joint at new cap + previous cap regression),
+raise cap only when stage passes. Later stages may add
+sub-terrain types (needs make_low_terrain extension).
