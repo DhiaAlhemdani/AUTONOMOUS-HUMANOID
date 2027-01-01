@@ -3017,3 +3017,25 @@ GPU-safe default). Caveats unchanged: GLIM/RViz shows the g1_sim Mars
 world (not the mjlab training terrain), and the policy vision there
 still raycasts the sim terrain — feeding it the GLIM map remains the
 open Layer-0 deployment item (D4).
+
+### 2026-12-09 note (PMT stage 1, real-clip attempt 1: IK fail -> solver rebuild)
+
+Real-clip TCRS run (seed 20270101 spec, 1600 frames): clearance fixed
+(before p5 -0.0017/+0.0063 -> after +0.0394/+0.0350; root raise
+0..0.0935; terrain top 0.213) but IK residuals failed the gate:
+mean 53.8 mm, max 1104 mm (synthetic biped was 1.3 mm). Causes in the
+v1 solver: fixed 10 iterations, single warm-start seed (bad-branch
+lock-in across frames), root adjustment that could only move DOWN.
+Rebuilt (`1644390`+ follows): dual seeds per leg (prev-frame + raw
+clip pose, best wins), bidirectional bounded root-z reconstruction
+([-0.18, +0.30] rel. raw pelvis) with re-solve, adaptive iterations
+(default 40, early-stop), median-3 root-z smoothing + final re-solve,
+distribution diagnostics (p50/p95, frac>20mm, bad-frame count).
+Verified locally on the real G1 model (vendored mjlab xml, synthetic
+gait clip): flat identity mean 0.018 mm; step terrain (+0.15 / pit
+-0.12) mean 0.116 mm, p95 0.096 mm, max 13.5 mm, 0 bad frames,
+clearance p5 -0.068 -> +0.059. Synthetic biped regression also passes
+(mean 0.62 mm, max 13.3 mm). Stage 1 gate for the rerun: mean <5 mm,
+p95 <20 mm, frac>20mm <2%, clearance-after p5 ≳0. (Also fixed en
+route: `ELEV_SCAN_NAME` used-before-defined NameError at import,
+`1644390`.)

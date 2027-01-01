@@ -137,7 +137,7 @@ def _quat_diff_angvel(body_quat: np.ndarray, fps: float) -> np.ndarray:
 
 def adapt_clip(mujoco, model, clip: dict, hfun, fps: float,
                root_gain: float = 0.85, clearance_scale: float = 1.0,
-               ik_iters: int = 10) -> tuple[dict, dict]:
+               ik_iters: int = 40) -> tuple[dict, dict]:
     """clip: npz dict with joint_pos/body_pos_w/body_quat_w (+fps).
     hfun(x, y) -> terrain height. Returns (new_clip, diagnostics)."""
     joint_pos = np.asarray(clip["joint_pos"], dtype=np.float64)
@@ -221,14 +221,16 @@ def adapt_clip(mujoco, model, clip: dict, hfun, fps: float,
         target_z = np.asarray(hfun(ankle_xy[:, 0], ankle_xy[:, 1])) + stance_z + clearance
         leg_targets[side] = np.column_stack([ankle_xy, target_z])
 
-    def _solve_leg(side: str, tgt: np.ndarray, leg_q: np.ndarray) -> float:
+    def _solve_leg(side: str, tgt: np.ndarray, seed_q: np.ndarray):
+        """Damped-Jacobian IK for one leg from seed_q (caller arrays are
+        not mutated). Returns (resid_m, ankle_pos_after, q_out)."""
         leg = legs[side]
         q_adrs = np.array([a[1] for a in leg])
         d_adrs = np.array([a[2] for a in leg])
         ankle_bid = body_names.index(
             "left_ankle_roll_link" if side == "left" else "right_ankle_roll_link"
         )
-        data.qpos[q_adrs] = leg_q
+        data.qpos[q_adrs] = seed_q
         mujoco.mj_forward(model, data)
         for _ in range(ik_iters):
             err = tgt - data.xpos[ankle_bid]
@@ -247,36 +249,96 @@ def adapt_clip(mujoco, model, clip: dict, hfun, fps: float,
                 if hi > lo:
                     data.qpos[qadr] = np.clip(data.qpos[qadr], lo, hi)
             mujoco.mj_forward(model, data)
-        leg_q[:] = data.qpos[q_adrs]
-        return float(np.linalg.norm(tgt - data.xpos[ankle_bid]))
+        q_out = data.qpos[q_adrs].copy()
+        ankle_after = data.xpos[ankle_bid].copy()
+        return float(np.linalg.norm(tgt - ankle_after)), ankle_after, q_out
 
-    # Frame-major solve with warm-started legs. Root lowering (lite
-    # support-aware root reconstruction): if either ankle target is
-    # unreachable (feet straddling a step), lower the root toward the
-    # targets and re-solve once — recorded via ik residuals.
-    leg_q = {
+    def _frame_setup(t: int, root_z: float) -> None:
+        data.qpos[:] = 0.0
+        data.qpos[free_qadr:free_qadr + 3] = (root_pos[t, 0], root_pos[t, 1], root_z)
+        data.qpos[free_qadr + 3:free_qadr + 7] = root_quat[t]
+        for _name, qadr, _dadr, col in actuated:
+            data.qpos[qadr] = joint_pos[t, col]
+
+    def _best_leg(side: str, tgt: np.ndarray, seed_a: np.ndarray,
+                  seed_b: np.ndarray):
+        r_a, p_a, q_a = _solve_leg(side, tgt, seed_a)
+        if r_a <= 0.003:
+            return r_a, p_a, q_a
+        r_b, p_b, q_b = _solve_leg(side, tgt, seed_b)
+        return (r_a, p_a, q_a) if r_a <= r_b else (r_b, p_b, q_b)
+
+    # Frame-major solve with per-frame root-z reconstruction: when a
+    # leg target is unreachable from the current root (feet straddling
+    # a step, or the smoothed support lift lagging a terrain change),
+    # shift the root toward the ankle targets (mean z error, either
+    # direction, bounded) and re-solve. Each leg is solved from TWO
+    # seeds (previous frame's solution and this frame's raw clip pose)
+    # and the better result kept, so a warm start locked onto a bad
+    # branch cannot poison later frames. The reconstructed root-z
+    # series is smoothed afterwards and legs re-solved at the smoothed
+    # root; reported residuals are from that final pass.
+    root_raw_z = body_pos[:, pelvis_row, 2].copy()
+    leg_warm = {
         side: np.array([joint_pos[0, a[3]] for a in legs[side]], dtype=np.float64)
         for side in ("left", "right")
     }
-    root_floor = body_pos[:, pelvis_row, 2] - 0.18
+    root_lo = root_raw_z - 0.18
+    root_hi = root_raw_z + 0.30
+    pass1_q = np.zeros_like(joint_pos)
     for t in range(T):
-        res = {}
-        for _attempt in range(2):
-            data.qpos[:] = 0.0
-            data.qpos[free_qadr:free_qadr + 3] = root_pos[t]
-            data.qpos[free_qadr + 3:free_qadr + 7] = root_quat[t]
-            for _name, qadr, _dadr, col in actuated:
-                data.qpos[qadr] = joint_pos[t, col]
-            for side in ("left", "right"):
-                res[side] = _solve_leg(side, leg_targets[side][t], leg_q[side])
-            worst = max(res.values())
-            if worst <= 0.01 or _attempt == 1:
+        raw_seed = {
+            side: np.array([joint_pos[t, a[3]] for a in legs[side]], dtype=np.float64)
+            for side in ("left", "right")
+        }
+        best = {}
+        for _root_try in range(5):
+            _frame_setup(t, root_pos[t, 2])
+            best = {
+                side: _best_leg(side, leg_targets[side][t], leg_warm[side],
+                                raw_seed[side])
+                for side in ("left", "right")
+            }
+            if max(v[0] for v in best.values()) <= 0.003:
                 break
-            root_pos[t, 2] = max(root_pos[t, 2] - worst * 0.9, root_floor[t])
-        residuals.extend(res.values())
+            dz = float(np.mean([
+                leg_targets[side][t, 2] - best[side][1][2]
+                for side in ("left", "right")
+            ]))
+            dz = float(np.clip(dz, -0.08, 0.08))
+            new_z = float(np.clip(root_pos[t, 2] + dz, root_lo[t], root_hi[t]))
+            if abs(new_z - root_pos[t, 2]) < 1e-4:
+                break
+            root_pos[t, 2] = new_z
         for side in ("left", "right"):
-            for name, qadr, _dadr, col in legs[side]:
-                new_joint[t, col] = data.qpos[qadr]
+            leg_warm[side] = best[side][2]
+            for a, qv in zip(legs[side], best[side][2]):
+                pass1_q[t, a[3]] = qv
+
+    # Smooth the reconstructed root z (per-frame search can jitter) and
+    # re-solve legs at the smoothed root (seeds: pass-1 per-frame
+    # solution, then previous final frame).
+    root_pos[:, 2] = _smooth(root_pos[:, 2], fps, 0.02)
+    residuals = []
+    frame_worst = np.zeros(T)
+    leg_warm = {
+        side: np.array([pass1_q[0, a[3]] for a in legs[side]], dtype=np.float64)
+        for side in ("left", "right")
+    }
+    for t in range(T):
+        _frame_setup(t, root_pos[t, 2])
+        seed_prev_pass = {
+            side: np.array([pass1_q[t, a[3]] for a in legs[side]], dtype=np.float64)
+            for side in ("left", "right")
+        }
+        for side in ("left", "right"):
+            r, _p, q = _best_leg(side, leg_targets[side][t],
+                                 seed_prev_pass[side], leg_warm[side])
+            residuals.append(r)
+            frame_worst[t] = max(frame_worst[t], r)
+            leg_warm[side] = q
+            for a, qv in zip(legs[side], q):
+                new_joint[t, a[3]] = qv
 
     # Re-FK everything with adapted joints + lifted root.
     new_body_pos = np.zeros_like(body_pos)
@@ -308,10 +370,16 @@ def adapt_clip(mujoco, model, clip: dict, hfun, fps: float,
             clr = bp[:, arow, 2] - np.asarray(hfun(xy[:, 0], xy[:, 1]))
             diag[f"{side}_clear_{tag}_p5"] = float(np.percentile(clr, 5))
             diag[f"{side}_clear_{tag}_p50"] = float(np.percentile(clr, 50))
-    diag["root_raise_min"] = float(raise_series.min())
-    diag["root_raise_max"] = float(raise_series.max())
-    diag["ik_resid_mean_mm"] = float(np.mean(residuals) * 1000.0)
-    diag["ik_resid_max_mm"] = float(np.max(residuals) * 1000.0)
+    _root_raise = root_pos[:, 2] - root_raw_z
+    diag["root_raise_min"] = float(_root_raise.min())
+    diag["root_raise_max"] = float(_root_raise.max())
+    _res = np.asarray(residuals) * 1000.0
+    diag["ik_resid_mean_mm"] = float(np.mean(_res))
+    diag["ik_resid_p50_mm"] = float(np.percentile(_res, 50))
+    diag["ik_resid_p95_mm"] = float(np.percentile(_res, 95))
+    diag["ik_resid_max_mm"] = float(np.max(_res))
+    diag["ik_frac_gt20mm"] = float(np.mean(_res > 20.0))
+    diag["ik_frames_bad_gt20mm"] = float(np.sum(frame_worst > 0.02))
     return out, diag
 
 
@@ -331,7 +399,7 @@ def main() -> int:
                     help="Menagerie g1.xml (default: mjlab asset-zoo spec)")
     ap.add_argument("--root-gain", type=float, default=0.85)
     ap.add_argument("--clearance-scale", type=float, default=1.0)
-    ap.add_argument("--ik-iters", type=int, default=10)
+    ap.add_argument("--ik-iters", type=int, default=40)
     ap.add_argument("--hf-res", type=float, default=0.05)
     ap.add_argument("--frames", type=int, default=0, help="limit frames (smoke)")
     args = ap.parse_args()
