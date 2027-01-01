@@ -2878,4 +2878,8 @@ at step 33 (single-draw unrepresentative vs eval median
 398) — re-render advised. Verdict: dones halved @0.20
 but not near-0; cap raise to 0.25 premature. Owner video
 pending. Proposed T1b: +2000 more @0.20 resume
-model_44983.
+model_44983. **Owner verdict: grafted_t1 virtual
+(video) performance is BAD — numeric improvement
+misleading; T1 line NOT accepted, T1b NOT launched.**
+Next: test grafted_a videos @0.15 then @0.20 (centered
+renders) before further tuning decisions.
