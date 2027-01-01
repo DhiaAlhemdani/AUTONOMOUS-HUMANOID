@@ -2865,3 +2865,17 @@ window): joint 0.8061 / body 0.0655 / dones 67**
 slip 0.244, stride 0.603 vs ref 0.982, cos 0.705, path
 ratio 0.668. Headroom confirmed (0.15: dones 0). T1 =
 +2000 @0.20 resume model_42984, v1 tokens.
+**grafted_t1 (+2000 @0.20, model_44983) evals —
+PARTIAL:** flat opening 0.6489 / body 0.0346 / dones 0
+(≈v1 0.6433, preserved); flat window 0.7339 / 0.0430 /
+dones 0 (v1 0.7598; anchor 1.4492/5.6299, rot 0.5801,
+cos 0.740); terrain@0.20 0.7663 / 0.0588 / dones **36**
+(baseline 67; ee 34, first-death median 398 vs 137;
+ang-vel 1.1289, slip 0.169); terrain@0.15 regression
+0.7565 / 0.0485 / dones **14** (v1: 0 — mild forgetting;
+ee 10, anchor_pos 6). Centered terrain render env0 fell
+at step 33 (single-draw unrepresentative vs eval median
+398) — re-render advised. Verdict: dones halved @0.20
+but not near-0; cap raise to 0.25 premature. Owner video
+pending. Proposed T1b: +2000 more @0.20 resume
+model_44983.
