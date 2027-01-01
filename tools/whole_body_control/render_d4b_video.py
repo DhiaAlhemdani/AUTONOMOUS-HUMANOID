@@ -57,6 +57,19 @@ def main() -> int:
         help="static camera lookat point (default 0 0 1)",
     )
     ap.add_argument(
+        "--center-env",
+        action="store_true",
+        help="spawn env0 at the generator patch nearest scene center "
+        "(requires --terrain); shifts robot+reference coherently via "
+        "scene.env_origins",
+    )
+    ap.add_argument(
+        "--no-reset",
+        action="store_true",
+        help="end the clip at the first termination instead of letting "
+        "the wrapper auto-reset (teleport cut in frame)",
+    )
+    ap.add_argument(
         "--push",
         action="store_true",
         help="re-enable push_robot at TRAINING strength (kicks every 1-3 s); "
@@ -136,6 +149,20 @@ def main() -> int:
     agent_cfg.critic.class_name = "pmt_vision_models:PmtVisionCritic"
 
     raw_env = ManagerBasedRlEnv(cfg=env_cfg, device=device, render_mode="rgb_array")
+    if args.center_env:
+        if not args.terrain:
+            raise SystemExit("--center-env requires --terrain")
+        terr = raw_env.scene.terrain
+        patch_origins = terr.terrain_origins.reshape(-1, 3)
+        centroid = patch_origins.mean(dim=0)
+        idx = int(torch.argmin(((patch_origins - centroid) ** 2).sum(dim=1)))
+        origins = raw_env.scene.env_origins
+        old = origins[0].clone()
+        origins[0] = patch_origins[idx]
+        print(
+            f"[video] center-env: origin {old.tolist()} -> "
+            f"{origins[0].tolist()} (patch {idx}/{patch_origins.shape[0]})"
+        )
     env = RslRlVecEnvWrapper(raw_env, clip_actions=agent_cfg.clip_actions)
 
     runner = MjlabOnPolicyRunner(env, asdict(agent_cfg), device=device)
@@ -157,7 +184,10 @@ def main() -> int:
     with torch.no_grad():
         for step_i in range(args.steps):
             actions = policy(obs)
-            obs, _, _, _ = env.step(actions)
+            obs, _, dones, _ = env.step(actions)
+            if args.no_reset and dones.any().item():
+                print(f"[video] terminated at step {step_i + 1}; stopping (no reset)")
+                break
             if step_i % args.stride == 0:
                 frame = raw_env.render()
                 if frame is None:
