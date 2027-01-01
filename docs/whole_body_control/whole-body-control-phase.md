@@ -2815,5 +2815,5 @@ warm-start from v1 `model_42984` (proven dones-0 caution,
 files untouched), unfreeze `map_transformer` only-change
 (tokens as v2), +2000, grid 0.15; mid-run terrain eval at
 ~halfway checkpoint as kill check (abort line if encoder
-drift again destroys caution). Owner grafted_b video
-verdict still pending.
+drift again destroys caution). Owner grafted_b video verdict: heading got WORSE on
+both flat and terrain (flat ghost cos 0.595 vs v1 0.732).
