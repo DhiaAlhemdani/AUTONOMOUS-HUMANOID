@@ -2892,3 +2892,11 @@ spawn = exact centroid xy (z from nearest patch),
 write via terrain-entity env_origins tensor, post-reset
 robot-root VERIFIED print + fail-loud exit on >0.25 m
 mismatch. Re-render grafted_a @0.15/@0.20 after pull.
+**Verification caught layer 2 immediately:** with origin
+at (0,0) the robot root measured (-7.28,-3.59) — the
+tracking command spawns the robot at motion-start
+body_pos + env_origin (play sampling=start, pose ranges
+empty, deterministic), and walkwin starts ~8 m from its
+own clip origin. `--center-env` v2 now measures the
+spawned root, shifts env_origin by the measured offset,
+re-resets, and verifies root ≈ scene center fail-loud.
