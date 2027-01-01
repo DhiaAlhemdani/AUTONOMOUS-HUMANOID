@@ -3061,3 +3061,18 @@ function). Startup checks: [terrain] line, [freeze-exclude] list
 contains gate alphas, [force-origin] line. After training: numeric
 eval AND video eval (same terrain vars + TCRS clip + force-origin)
 before any stage-3 work.
+
+### 2026-12-09 note (stage 2 attempt 1 crash: GridPatternCfg.offset)
+
+Stage-2 training crashed at startup on the laptop:
+`GridPatternCfg.__init__() got an unexpected keyword argument
+'offset'` — the scan-lever code (scan audit) passed `offset=` which
+exists in newer mjlab but not the laptop's pinned version. Never
+caught earlier because no run had launched since the scan levers
+landed (compile-only checks). Fix: pattern built centered (no
+offset kwarg); `G1_PMT_SCAN_OFFSET_X` now applied in `pmt_vision`
+by shifting the (ny, nx) y-major grid along x (miss semantics for
+shifted-in cells, snapped to whole cells, default 0 = identical
+behavior). Elevmap sensor/window unaffected (offset already handled
+in its sampling coords). Numpy mirror of the slicing verified
+(k=+5/-3/0/+99-cap). Seed step (2A) unaffected; rerun 2B only.

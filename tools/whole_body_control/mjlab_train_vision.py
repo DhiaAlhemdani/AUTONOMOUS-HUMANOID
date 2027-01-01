@@ -210,6 +210,39 @@ def pmt_vision(env, sensor_name: str = SCAN_NAME) -> torch.Tensor:
     mask = (dist >= 0).to(h.dtype)
     fill = (frame_z - sensor.cfg.max_distance).unsqueeze(-1)
     rel = torch.where(mask > 0, h, fill).clamp(-3.0, 3.0)
+    # Forward window shift (G1_PMT_SCAN_OFFSET_X): the pinned mjlab's
+    # GridPatternCfg has no offset field, so shift the (ny, nx) grid
+    # (y-major flatten k = j*nx + i; x = last dim) here instead.
+    # Shifted-in cells take miss semantics (rel = clamped fill, mask 0).
+    # Offset snapped to whole cells; default 0 = exact old behavior.
+    _sx, _sy, _sres, _ox = _scan_window_spec()
+    _k = int(round(_ox / _sres)) if _ox else 0
+    if _k:
+        _nx = int(round(_sx / _sres)) + 1
+        _ny = int(round(_sy / _sres)) + 1
+        if rel.shape[1] != _nx * _ny:
+            raise RuntimeError(
+                f"[scan] spec {_nx}x{_ny}={_nx * _ny} != sensor N={rel.shape[1]}"
+            )
+        _B = rel.shape[0]
+        _rg = rel.view(_B, _ny, _nx)
+        _mg = mask.view(_B, _ny, _nx)
+        _a = min(abs(_k), _nx)
+        _fill = fill.clamp(-3.0, 3.0).view(_B, 1, 1)
+        if _k > 0:
+            _rg = torch.cat([_rg[..., _a:], _fill.expand(_B, _ny, _a)], dim=-1)
+            _mg = torch.cat(
+                [_mg[..., _a:], _mg.new_zeros(_B, _ny, _a)], dim=-1
+            )
+        else:
+            _rg = torch.cat(
+                [_fill.expand(_B, _ny, _a), _rg[..., : _nx - _a]], dim=-1
+            )
+            _mg = torch.cat(
+                [_mg.new_zeros(_B, _ny, _a), _mg[..., : _nx - _a]], dim=-1
+            )
+        rel = _rg.reshape(_B, -1)
+        mask = _mg.reshape(_B, -1)
     out = torch.cat([rel, mask], dim=-1)
     assert out.shape[1] % 2 == 0, out.shape
     return out
@@ -489,14 +522,13 @@ def make_scan_sensor() -> TerrainHeightSensorCfg:
     _sx, _sy, _res, _ox = _scan_window_spec()
     print(
         f"[scan] size=({_sx},{_sy}) res={_res} offset_x={_ox} "
-        "(torso frame, yaw-aligned)"
+        "(torso frame, yaw-aligned; offset applied in pmt_vision - "
+        "pinned mjlab GridPatternCfg has no offset field)"
     )
     return TerrainHeightSensorCfg(
         name=SCAN_NAME,
         frame=ObjRef(type="body", name="torso_link", entity="robot"),
-        pattern=GridPatternCfg(
-            size=(_sx, _sy), resolution=_res, offset=(_ox, 0.0)
-        ),
+        pattern=GridPatternCfg(size=(_sx, _sy), resolution=_res),
         ray_alignment="yaw",
         max_distance=30.0,
         exclude_parent_body=True,
