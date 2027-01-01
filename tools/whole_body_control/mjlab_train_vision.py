@@ -73,6 +73,7 @@ from mjlab.terrains.terrain_generator import TerrainGeneratorCfg
 from pmt_vision_models import PmtVisionActor, PmtVisionCritic, warm_start_pmt
 
 SCAN_NAME = "terrain_scan"
+ELEV_SCAN_NAME = "elev_scan"
 
 
 # ---------------------------------------------------------------------------
@@ -509,9 +510,6 @@ def make_scan_sensor() -> TerrainHeightSensorCfg:
         include_geom_groups=(1,),
         reduction="none",
     )
-
-
-ELEV_SCAN_NAME = "elev_scan"
 
 
 def make_elev_scan_sensor() -> TerrainHeightSensorCfg:
