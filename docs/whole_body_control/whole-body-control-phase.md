@@ -2996,3 +2996,24 @@ seeded terrain; student (elevmap) BCs on teacher actions.
 (4) PPO FT = graft recipe from distilled ckpt on raw clip.
 Direct-PPO S1 demoted to stage-4-after-distill; elev_smoke
 retained as elevmap input-path validation.
+
+### 2026-12-09 note (visual training + GLIM/RViz path)
+
+Owner request: see training visually together with the GLIM map (RViz).
+Implemented the PMT-playback wiring for the g1_sim GLIM stack
+(`src/g1_sim/launch/glim_slam.launch.py`, `docker/run-pmt-glim-viz.sh`):
+the launch now takes a `locomotion` argument (default `true`; `false`
+when the env-driven PMT tracker is on, since locomotion and PMT are
+mutually exclusive in `simulation.py`), and the new Mars runner mounts
+a trained-checkpoint ONNX + BFS-order clip as `G1_PMT_POLICY` /
+`G1_PMT_CLIP` with `locomotion:=false`. Two gotchas encoded: our
+mjlab clips are in model order while the g1_sim adapter expects PMT
+BFS order (shape-check only, would silently scramble) —
+`convert_clip_to_bfs.py` reorders by name with fail-loud checks,
+constants extracted verbatim from `pmt_policy.py`; and the trainer
+has no live viewer, so progress visuals during mjlab blocks come from
+`watch_training_render.py` (CPU-only renders of each new checkpoint,
+GPU-safe default). Caveats unchanged: GLIM/RViz shows the g1_sim Mars
+world (not the mjlab training terrain), and the policy vision there
+still raycasts the sim terrain — feeding it the GLIM map remains the
+open Layer-0 deployment item (D4).
