@@ -335,29 +335,71 @@ def make_scan_sensor() -> TerrainHeightSensorCfg:
 
 
 def make_low_terrain() -> TerrainEntityCfg:
-    """Low generator terrain: flat 50% + random grid 50%.
+    """Generator terrain: flat + random grid (+ optional high band).
 
-    Grid height cap env-overridable via G1_PMT_TERRAIN_GRID_MAX
-    (default 0.08 m = stock low terrain; graft/hard-terrain runs
-    set 0.15). Shared by trainer and eval (eval imports this fn),
-    so train/eval terrain match when the env var matches.
+    Defaults reproduce the stock low terrain exactly (16 m patches,
+    3x2 grid, flat 50% + grid 50%, heights in [0, G1_PMT_TERRAIN_GRID_MAX]
+    with cap default 0.08 m). Env overrides (all optional):
+      G1_PMT_TERRAIN_GRID_MIN      main-grid lower height bound (0.0)
+      G1_PMT_TERRAIN_FLAT_PROP     flat proportion (0.5)
+      G1_PMT_TERRAIN_GRID_PROP     main-grid proportion (0.5)
+      G1_PMT_TERRAIN_GRIDHI_PROP   high-band grid proportion (0.0 = off)
+      G1_PMT_TERRAIN_GRIDHI_MIN/MAX  high-band height bounds
+                                     (defaults: main cap / main cap)
+      G1_PMT_TERRAIN_PATCH_SIZE    square patch size in m (16.0)
+      G1_PMT_TERRAIN_ROWS/COLS     patch grid (3x2)
+      G1_PMT_TERRAIN_SEED          generator seed (unset = fresh random
+                                   layout per run; set for paired-policy
+                                   evals on an identical layout)
+    Proportions are normalized by the generator. Per-patch difficulty
+    interpolates each band's bound within its range; cell heights
+    sample U[-bound, bound]. Shared by trainer/eval/render — training
+    may widen rows/cols/patch-size for layout diversity while eval
+    keeps the standard benchmark spec by simply not setting them.
     """
-    _grid_max = float(os.environ.get("G1_PMT_TERRAIN_GRID_MAX", "0.08"))
+    def _f(name: str, default: float) -> float:
+        return float(os.environ.get(name, str(default)))
+
+    _grid_min = _f("G1_PMT_TERRAIN_GRID_MIN", 0.0)
+    _grid_max = _f("G1_PMT_TERRAIN_GRID_MAX", 0.08)
+    _flat_prop = _f("G1_PMT_TERRAIN_FLAT_PROP", 0.5)
+    _grid_prop = _f("G1_PMT_TERRAIN_GRID_PROP", 0.5)
+    _hi_prop = _f("G1_PMT_TERRAIN_GRIDHI_PROP", 0.0)
+    _hi_min = _f("G1_PMT_TERRAIN_GRIDHI_MIN", _grid_max)
+    _hi_max = _f("G1_PMT_TERRAIN_GRIDHI_MAX", _grid_max)
+    _patch = _f("G1_PMT_TERRAIN_PATCH_SIZE", 16.0)
+    _rows = int(float(os.environ.get("G1_PMT_TERRAIN_ROWS", "3")))
+    _cols = int(float(os.environ.get("G1_PMT_TERRAIN_COLS", "2")))
+    _seed_raw = os.environ.get("G1_PMT_TERRAIN_SEED", "").strip()
+    _seed = int(_seed_raw) if _seed_raw else None
+    _subs = {
+        "flat": flat(proportion=_flat_prop),
+        "grid": box_random_grid(
+            proportion=_grid_prop, grid_height_range=(_grid_min, _grid_max)
+        ),
+    }
+    if _hi_prop > 0.0:
+        _subs["grid_hi"] = box_random_grid(
+            proportion=_hi_prop, grid_height_range=(_hi_min, _hi_max)
+        )
+    _spec = (
+        f"[terrain] patch={_patch}m rows={_rows} cols={_cols} seed={_seed} "
+        f"flat={_flat_prop} grid=[{_grid_min},{_grid_max}]x{_grid_prop}"
+    )
+    if _hi_prop > 0.0:
+        _spec += f" grid_hi=[{_hi_min},{_hi_max}]x{_hi_prop}"
+    print(_spec)
     return TerrainEntityCfg(
         terrain_type="generator",
         terrain_generator=TerrainGeneratorCfg(
-            size=(16.0, 16.0),  # box_random_grid requires square patches
+            size=(_patch, _patch),  # box_random_grid requires square patches
             border_width=2.0,
-            num_rows=3,
-            num_cols=2,
+            num_rows=_rows,
+            num_cols=_cols,
             curriculum=False,
             add_lights=True,
-            sub_terrains={
-                "flat": flat(proportion=0.5),
-                "grid": box_random_grid(
-                    proportion=0.5, grid_height_range=(0.0, _grid_max)
-                ),
-            },
+            seed=_seed,
+            sub_terrains=_subs,
         ),
     )
 
@@ -487,6 +529,49 @@ def _freeze_core_for_graft(runner) -> None:
             "nothing; set G1_PMT_FREEZE_TRAINABLE from the module "
             "parameter names (see introspect_vision_ckpt.py)"
         )
+    # map_cnn step scaling (G1_PMT_MAPCNN_STEP_SCALE, default 1.0 = off):
+    # shrink the actor heightmap-CNN's per-step displacement WITHOUT
+    # touching the proven residual/critic dynamics. Two naive mechanisms
+    # fail silently under the pinned rsl_rl 5.5.2 + Adam stack (verified
+    # in ppo.py): param-group LR splits are overwritten every minibatch
+    # by the adaptive schedule (sets ALL groups to self.learning_rate),
+    # and grad scaling is a no-op because Adam normalizes it away.
+    # Snapshot -> step -> interpolate is exactly LR scaling under Adam
+    # and survives both. Only the CNN (4 tensors) is scaled; the rest of
+    # map_transformer stays frozen unless its token is listed.
+    _step_scale = float(os.environ.get("G1_PMT_MAPCNN_STEP_SCALE", "1.0"))
+    if _step_scale != 1.0:
+        _seen: set[int] = set()
+        _map_params = []
+        for _n, _p in modules[0][1].named_parameters():
+            if "map_cnn" in _n and _p.requires_grad and id(_p) not in _seen:
+                _seen.add(id(_p))
+                _map_params.append(_p)
+        if not _map_params:
+            raise RuntimeError(
+                "[freeze-core] G1_PMT_MAPCNN_STEP_SCALE set but no "
+                "trainable actor map_cnn params matched; add 'map_cnn' "
+                "to G1_PMT_FREEZE_TRAINABLE"
+            )
+        _opt = runner.alg.optimizer
+        _orig_step = _opt.step
+
+        def _scaled_step(
+            *args, _orig=_orig_step, _params=_map_params, _s=_step_scale, **kwargs
+        ):
+            _saved = [p.data.clone() for p in _params]
+            _out = _orig(*args, **kwargs)
+            with torch.no_grad():
+                for _p, _before in zip(_params, _saved):
+                    _p.data.sub_(_before).mul_(_s).add_(_before)
+            return _out
+
+        _opt.step = _scaled_step
+        print(
+            f"[freeze-core] map_cnn step scale={_step_scale} on "
+            f"{len(_map_params)} actor params (snapshot->step->"
+            "interpolate; Adam-safe LR scaling)"
+        )
 
 
 class PmtVisionRunner(MotionTrackingOnPolicyRunner):
@@ -529,7 +614,7 @@ def main() -> None:
     # 3) Terrain: low generator (default) or stock plane.
     if os.environ.get("G1_PMT_VISION_TERRAIN", "1") != "0":
         args.env.scene.terrain = make_low_terrain()
-        print("[d4b] terrain: generator (flat 50% + grid<=8cm 50%)")
+        print("[d4b] terrain: generator (spec in [terrain] line above)")
     else:
         print("[d4b] terrain: plane (G1_PMT_VISION_TERRAIN=0)")
 

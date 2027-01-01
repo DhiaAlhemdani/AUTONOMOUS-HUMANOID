@@ -88,7 +88,7 @@ def main() -> int:
     env_cfg.scene.sensors = tuple(env_cfg.scene.sensors) + (make_scan_sensor(),)
     if args.terrain:
         env_cfg.scene.terrain = make_low_terrain()
-        print("[eval] terrain: generator (16x16 patches, flat 50% + grid<=8cm 50%)")
+        print("[eval] terrain: generator (spec in [terrain] line above)")
     else:
         print("[eval] terrain: plane")
 

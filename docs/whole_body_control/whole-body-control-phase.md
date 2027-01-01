@@ -2908,4 +2908,32 @@ completed (800 f / 32 s, NO termination).
 in this single-env draw (terrain layout re-randomized per
 run; consistent with baseline median first-death step 137
 @0.20). Owner video verdicts pending: centering, gait
-@0.15, survival @0.20.
+@0.15, survival @0.20. **OWNER VERDICT: current
+performance NOT approved — the model must excel at
+complex terrains. X-terrain program adopted** (grafted_x
+line resumes grafted_a, best-so-far). Diagnosis of why
+v1@0.15 + t1@0.20 cannot get there: (1) perception frozen
+— in the grafted_a lineage map_cnn last trained at ≤0.08 m
+cap (i_anchorpos) and was frozen through every graft;
+(2) layout overfit — only 6 patches (3x2x16 m) per run;
+(3) fixed-cap training forgets lower bands (t1: @0.15
+dones 0->14); (4) evidence noise — fresh random layout
+per eval/run made t1 numerics misleading. Trainer fixes
+(defaults unchanged): make_low_terrain levers GRID_MIN,
+FLAT/GRID/GRIDHI proportions+bands, PATCH_SIZE/ROWS/COLS,
+SEED for paired fixed-layout evals, [terrain] spec printed
+every run; G1_PMT_MAPCNN_STEP_SCALE snapshot->step->
+interpolate displacement scaling for actor map_cnn
+(Adam-safe: grad scaling is Adam-invariant and param-
+group LR splits are overwritten by rsl_rl 5.5.2's adaptive
+schedule — both verified in pinned source). Stages
+(advance only on paired-seed dual eval + owner video):
+S1 bands ≤0.22 — flat .25 / low (0,.15) .35 / hi
+(.15,.22) .40, train-only 6x6x8 m patches (36 layouts),
+tokens v1+map_cnn, step-scale 0.1, +2000 from grafted_a
+(grafted_x1). Gates: paired-seed @0.22 dones ≤5 and
+joint < paired grafted_a baseline; @0.15 dones ≤5; flat
+opening ≤0.67 / window ≤0.76; terrain stride ratio ≥0.70;
+video gait approved. S2 hi band →0.28, S3 →0.35, same
+gates. Frequent checkpoints (save_interval 50): eval
+mid+final, pick VIDEO-best, not final-by-default.
