@@ -2738,4 +2738,9 @@ available). Owner pasted the opening block twice (both
 ref pathlen 5.33 m); flat walkwin re-run + flat/terrain
 videos pending before next-block decision. Best flat
 remains `style_s2_i_anchorpos`; grafted_a holds best
-terrain survival.
+terrain survival. Terrain@0.15 window re-run (same
+seed/layout): joint 0.7630 / body 0.0454 / dones 0
+confirmed; anchor 1.4588/5.4362, rot 0.7040/0.9274,
+lin-vel 0.7091, ang-vel 0.9752 — anchor/rot vary run to
+run, survival stable. Flat walkwin (plane) eval + videos
+STILL pending (terrain block re-pasted).
