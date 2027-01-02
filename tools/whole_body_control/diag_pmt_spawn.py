@@ -24,9 +24,15 @@ import numpy as np
 
 
 def _pitch_roll_deg(quat_wxyz):
+    # Proper ZYX Euler decomposition (yaw-pitch-roll, wxyz quat):
+    # pitch = asin(-R31), roll = atan2(R32, R33). The previous
+    # atan2(R13, R33) / atan2(R32, R22) forms are not yaw-invariant and
+    # produced spurious +/-170 deg "roll" (and false DIAG_FALL) whenever
+    # the heading yawed away from world X.
     w, x, y, z = [float(v) for v in quat_wxyz]
-    pitch = np.degrees(np.arctan2(2 * (w * y + x * z), 1 - 2 * (x * x + y * y)))
-    roll = np.degrees(np.arctan2(2 * (w * x + y * z), 1 - 2 * (y * y + z * z)))
+    pitch = np.degrees(np.arcsin(np.clip(2.0 * (w * y - x * z), -1.0, 1.0)))
+    roll = np.degrees(np.arctan2(2.0 * (w * x + y * z),
+                                 1.0 - 2.0 * (x * x + y * y)))
     up_z = 1.0 - 2.0 * (x * x + y * y)
     return pitch, roll, up_z
 

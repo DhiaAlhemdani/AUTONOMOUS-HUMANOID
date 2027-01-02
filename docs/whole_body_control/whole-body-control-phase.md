@@ -3422,3 +3422,15 @@ port `G1_PMT_COLLISION_PORT=1` in simulation.py (disable group-3
 robot geoms, add the 33 mjlab collision geoms + contact excludes;
 33 active geoms, stand contacts feet-only locally) and diag
 runner flag `--collision-port`. Next: flat diag with the port.
+
+### 2026-12-09 note (D4 diag pitch/roll extraction was not yaw-invariant -- false DIAG_FALL)
+
+First collision-port flat run stopped at 1.0 s on
+`|roll|>50` while root z=0.801 m, up_z=0.90, ncon=7: the diag
+(and mjlab parity script) pitch/roll formulas used
+`atan2(R13,R33)` / `atan2(R32,R22)`, which are not ZYX Euler
+angles and blow up at yawed headings (also behind mjlab ONNX
+rollout's spurious +/-170 deg "roll" prints with up_z~1). Fixed
+to pitch=`asin(-R31)`, roll=`atan2(R32,R33)` (verified on known
+yaw/pitch/roll quaternions). The 1.0 s stop was a detector
+artifact, not a fall; rerun with corrected angles.

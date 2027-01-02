@@ -58,9 +58,13 @@ def _neutralize(cfg) -> None:
 
 
 def _pitch_roll(quat_wxyz):
+    # Proper ZYX Euler decomposition (see diag_pmt_spawn._pitch_roll_deg):
+    # the previous atan2 forms were not yaw-invariant and printed
+    # spurious +/-170 deg "roll" at yawed headings.
     w, x, y, z = [float(v) for v in quat_wxyz]
-    pitch = np.degrees(np.arctan2(2 * (w * y + x * z), 1 - 2 * (x * x + y * y)))
-    roll = np.degrees(np.arctan2(2 * (w * x + y * z), 1 - 2 * (y * y + z * z)))
+    pitch = np.degrees(np.arcsin(np.clip(2.0 * (w * y - x * z), -1.0, 1.0)))
+    roll = np.degrees(np.arctan2(2.0 * (w * x + y * z),
+                                 1.0 - 2.0 * (x * x + y * y)))
     return pitch, roll, 1.0 - 2.0 * (x * x + y * y)
 
 
