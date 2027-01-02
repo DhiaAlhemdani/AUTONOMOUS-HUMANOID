@@ -6,9 +6,15 @@ MuJoCo viewer. This node never feeds estimation:
 
 * broadcasts ``map -> ground_truth_world`` recomputed per GLIM pose
   from the stamp-matched GT/GLIM IMU pair
-  (``T_map_imu o inv(T_gtworld_imu)``), so the simulator's truth
-  frame joins the RViz tree exactly where GLIM's map expects the
-  robot, and
+  (``T_map_imu o inv(T_gtworld_imu)``), lightly smoothed against
+  per-frame estimation jitter, so the simulator's truth frame joins
+  the RViz tree exactly where GLIM's map expects the robot. The GLIM
+  side is sourced from the TF tree (``map -> imu_link``: GLIM's
+  ``map -> odom -> g1_tracking_link`` plus the simulator's exact
+  tracking->IMU edge) so it is in the map frame by construction,
+  whatever frame the ``/glim_ros/pose`` topic happens to carry in the
+  pinned GLIM build; the pose topic (composed through TF when its
+  frame is not ``map``) is the fallback, and
 * recomposes ``/g1/visual_markers`` (articulation relative to the
   estimated tracking frame) with ``/g1/ground_truth/tracking_pose`` into
   ``/g1/visual_markers_gt`` framed and stamped in ``ground_truth_world``.
@@ -85,6 +91,38 @@ def anchor_from_pairs(glim_pose, gt_pose):
     return compose_gt(gp, gq, ip, iq)
 
 
+def quat_angle_between(a, b):
+    """Unsigned angle (rad) between two quaternions."""
+    qa, qb = quat_normalize(a), quat_normalize(b)
+    dot = abs(sum(x * y for x, y in zip(qa, qb)))
+    return 2.0 * math.acos(min(1.0, dot))
+
+
+def smooth_anchor(previous, new, alpha=0.35, jump_dist=0.5, jump_angle=0.35):
+    """Low-pass an anchor update; snap on genuine frame corrections.
+
+    Per-frame GLIM poses carry estimation jitter that a raw per-pose
+    anchor passes straight into the rendered robot. Exponential
+    smoothing (normalized-lerp rotation) suppresses it; a large step
+    means the map frame itself was corrected (loop closure), so the
+    new anchor is adopted immediately instead of slewing. Returns
+    (anchor, translation_jump_m, rotation_jump_rad, snapped).
+    """
+    if previous is None:
+        return new, 0.0, 0.0, False
+    dist = math.sqrt(sum((a - b) ** 2 for a, b in zip(new[0], previous[0])))
+    angle = quat_angle_between(new[1], previous[1])
+    if dist > jump_dist or angle > jump_angle:
+        return new, dist, angle, True
+    position = tuple(p + alpha * (n - p) for p, n in zip(previous[0], new[0]))
+    qp, qn = quat_normalize(previous[1]), quat_normalize(new[1])
+    if sum(a * b for a, b in zip(qp, qn)) < 0:
+        qn = tuple(-c for c in qn)
+    orientation = quat_normalize(
+        tuple(p + alpha * (n - p) for p, n in zip(qp, qn)))
+    return (position, orientation), dist, angle, False
+
+
 def compose_gt(p_parent, q_parent, p_child, q_child):
     """Return parent ∘ child: the child pose expressed in the parent frame."""
     rotated = quat_rotate(q_parent, p_child)
@@ -119,6 +157,22 @@ def main():
             self.articulation = None
             marker_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                                     durability=DurabilityPolicy.TRANSIENT_LOCAL)
+            self.anchor_updates = 0
+            self.anchor_max_jump = 0.0
+            self.anchor_src_counts = {}
+            self.anchor_last_src = None
+            self.anchor_skew_warned = 0
+            self.tf_buffer = None
+            try:
+                from rclpy.duration import Duration
+                from tf2_ros import Buffer, TransformListener
+                try:
+                    self.tf_buffer = Buffer(cache_time=Duration(seconds=30.0))
+                except TypeError:
+                    self.tf_buffer = Buffer()
+                TransformListener(self.tf_buffer, self)
+            except Exception as exc:  # TF unavailable: pose-topic fallback only
+                self.get_logger().warning(f'GT anchor TF listener unavailable: {exc}')
             self.marker_pub = self.create_publisher(MarkerArray, '/g1/visual_markers_gt', marker_qos)
             self.create_subscription(MarkerArray, '/g1/visual_markers', self.on_markers, marker_qos)
             self.create_subscription(PoseStamped, '/g1/ground_truth/tracking_pose', self.on_tracking_gt, 10)
@@ -163,21 +217,82 @@ def main():
             while self.gt_imu_history and self.gt_imu_history[0][0] < cutoff:
                 self.gt_imu_history.pop(0)
 
+        def _glim_pose_in_map(self, msg):
+            """GLIM IMU pose expressed in map, plus which path produced it.
+
+            Preferred: the TF tree at the pose stamp (map -> imu_link),
+            which is map-frame by construction regardless of the pose
+            topic's frame semantics in the pinned GLIM build. Next: the
+            pose topic composed through TF when its frame is not map.
+            Last resort: the pose topic taken at face value.
+            """
+            pose = self._pose_tuple(msg)
+            frame = (msg.header.frame_id or '').lstrip('/')
+            if self.tf_buffer is not None:
+                from rclpy.duration import Duration
+                from rclpy.time import Time
+                from tf2_ros import TransformException
+                stamp_ns = self._stamp_ns(msg)
+                # GLIM stamps TF at scan_stamp + tf_time_offset (1 us), so
+                # an exact-stamp lookup can extrapolation-fail; retry 1 ms
+                # later (negligible against the simulator-edge interp).
+                whens = [Time(nanoseconds=stamp_ns),
+                         Time(nanoseconds=stamp_ns + 1_000_000)]
+                for source in dict.fromkeys(('imu_link', frame)):
+                    if not source or source == 'map':
+                        continue
+                    tf = None
+                    for when in whens:
+                        try:
+                            tf = self.tf_buffer.lookup_transform(
+                                'map', source, when,
+                                timeout=Duration(seconds=0.0))
+                            break
+                        except TransformException:
+                            continue
+                    if tf is None:
+                        continue
+                    t, r = tf.transform.translation, tf.transform.rotation
+                    tf_pose = ((t.x, t.y, t.z), (r.w, r.x, r.y, r.z))
+                    if source == 'imu_link':
+                        return tf_pose, 'tf-imu'
+                    return (compose_gt(tf_pose[0], tf_pose[1],
+                                       pose[0], pose[1]),
+                            f'tf-frame:{frame}')
+            return pose, f'pose:{frame}'
+
         def on_glim_pose(self, msg):
             gt_pose, skew_ns = nearest_pose(self.gt_imu_history,
                                             self._stamp_ns(msg))
             if gt_pose is None:
                 return  # GT IMU buffer empty yet; retry on the next pose
-            new_anchor = anchor_from_pairs(self._pose_tuple(msg), gt_pose)
-            jumped = (self.anchor is not None and
-                      sum((a - b) ** 2 for a, b in
-                          zip(new_anchor[0], self.anchor[0])) > 0.25)
+            if skew_ns > 2_000_000_000:
+                # Stamps not comparable (clock mismatch or empty window):
+                # a stale anchor beats a garbage one. Throttled warning.
+                self.anchor_skew_warned += 1
+                if self.anchor_skew_warned == 1 or self.anchor_skew_warned % 200 == 0:
+                    self.get_logger().warning(
+                        f'GT display anchor: GLIM pose stamp has no GT IMU '
+                        f'partner within 2 s (skew={skew_ns / 1e6:.0f} ms); '
+                        f'keeping last anchor')
+                return
+            glim_pose, src = self._glim_pose_in_map(msg)
+            raw_anchor = anchor_from_pairs(glim_pose, gt_pose)
+            new_anchor, jump_m, jump_rad, snapped = smooth_anchor(
+                self.anchor, raw_anchor)
             self.anchor = new_anchor
+            self.anchor_updates += 1
+            self.anchor_max_jump = max(self.anchor_max_jump, jump_m)
+            self.anchor_src_counts[src] = self.anchor_src_counts.get(src, 0) + 1
             self.relay_anchor()
-            if not self.anchor_logged or jumped:
+            src_changed = src != self.anchor_last_src
+            self.anchor_last_src = src
+            if (not self.anchor_logged or snapped or src_changed
+                    or self.anchor_updates % 200 == 0):
                 self.anchor_logged = True
                 self.get_logger().info(
-                    f'GT display anchor set (skew={skew_ns / 1e6:.1f} ms, '
+                    f'GT display anchor set (src={src}, skew={skew_ns / 1e6:.1f} ms, '
+                    f'jump={jump_m:.3f} m/{jump_rad:.3f} rad, snapped={snapped}, '
                     f'map<-gt_world t=({new_anchor[0][0]:.3f}, '
                     f'{new_anchor[0][1]:.3f}, {new_anchor[0][2]:.3f}))')
 

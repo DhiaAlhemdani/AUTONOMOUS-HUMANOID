@@ -3655,3 +3655,21 @@ export ONNX. Validation: fallen spawns all classes stand + hand back
 to grafted_a; non-fall disturbances do NOT trigger handover (no
 walking regression); GLIM-vision walking unchanged (grafted_a path
 untouched).
+
+### 2026-12-09 note (D4 anchor v2: TF-sourced, frame-aware, smoothed)
+
+Owner: RViz anchoring still bad after ce62cb7 (continuous stamp-matched
+IMU-pair anchor). Audit: pose math exact (unit tests), GT/GLIM frames
+consistent on paper (MuJoCo imu site is axis-aligned with torso; GLIM
+T_lidar_imu matches site pos; glim_ros master publishes /glim_ros/pose
+as map-frame IMU pose at scan stamp). Suspect: pinned image's pose-topic
+frame semantics differ (odom vs map) -- poisons latch and continuous
+versions identically -- plus per-frame GLIM pose jitter passed straight
+through. Fix in gt_display_anchor: source the GLIM side from the TF
+tree (map->imu_link at pose stamp: GLIM map->odom->tracking + sim's
+exact tracking->imu edge; publish_imu2lidar=false so no edge conflict),
+fall back to pose-topic-through-TF then pose-as-is; exponential anchor
+smoothing with snap-on-frame-correction; >2 s stamp-skew guard keeps
+last anchor; log line now carries src=/skew=/jump=/snapped= for laptop
+diagnosis. Tests: 21 anchor tests pass. Laptop verification pending:
+expect src=tf-imu, small jumps after settle, robot grounded on cloud.

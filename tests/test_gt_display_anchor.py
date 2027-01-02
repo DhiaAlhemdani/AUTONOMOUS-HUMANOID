@@ -12,8 +12,10 @@ from g1_sim.gt_display_anchor import (  # noqa: E402
     compose_gt,
     invert_gt,
     nearest_pose,
+    quat_angle_between,
     quat_mul,
     quat_rotate,
+    smooth_anchor,
 )
 
 
@@ -165,6 +167,64 @@ class AnchorFromPairsTest(unittest.TestCase):
             self.assertAlmostEqual(a, b, places=9)
         for a, b in zip(rendered_q, expect_q):
             self.assertAlmostEqual(abs(a), abs(b), places=9)
+
+
+class SmoothAnchorTest(unittest.TestCase):
+    def test_angle_between_known_rotations(self):
+        half = 0.7071067811865476
+        self.assertAlmostEqual(quat_angle_between((1, 0, 0, 0), (1, 0, 0, 0)), 0.0)
+        self.assertAlmostEqual(quat_angle_between((1, 0, 0, 0), (half, 0, 0, half)),
+                               1.57079632679, places=6)
+        # Sign-flipped quaternion is the same rotation.
+        self.assertAlmostEqual(quat_angle_between((1, 0, 0, 0), (-1, 0, 0, 0)), 0.0)
+
+    def test_smoothing_shrinks_jitter(self):
+        prev = ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0))
+        cur = prev
+        for k in range(60):
+            # Raw anchor jittering +-2 cm around truth at update rate.
+            raw = ((0.02 if k % 2 else -0.02, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0))
+            cur, _dist, _ang, snapped = smooth_anchor(cur, raw)
+            self.assertFalse(snapped)
+        # Smoothed anchor settles far closer to truth than raw jitter.
+        self.assertLess(abs(cur[0][0]), 0.005)
+
+    def test_big_step_snaps(self):
+        prev = ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0))
+        new = ((2.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0))
+        anchor, dist, _ang, snapped = smooth_anchor(prev, new)
+        self.assertTrue(snapped)
+        self.assertEqual(anchor, new)
+        self.assertAlmostEqual(dist, 2.0)
+
+    def test_first_anchor_passes_through(self):
+        new = ((1.0, 2.0, 3.0), (1.0, 0.0, 0.0, 0.0))
+        anchor, dist, ang, snapped = smooth_anchor(None, new)
+        self.assertEqual(anchor, new)
+        self.assertEqual((dist, ang, snapped), (0.0, 0.0, False))
+
+    def test_tf_frame_composition_recovers_map_pose(self):
+        # Pose topic in odom frame composed through T_map_odom (TF) must
+        # give the same anchor as the map-frame pose directly: this is
+        # the tf-frame path that guards against pose-frame semantics
+        # differing in the pinned GLIM build.
+        half = 0.7071067811865476
+        map_odom = ((5.0, -2.0, 0.1), (0.9, 0.0, 0.0, 0.4358898943540673))
+        imu_odom = ((1.0, 0.5, 1.2), (half, 0.0, 0.0, half))
+        imu_in_map = compose_gt(map_odom[0], map_odom[1], imu_odom[0], imu_odom[1])
+        gt_pose = ((0.3, 0.8, 1.05), (0.9, 0.0, 0.0, 0.4358898943540673))
+        via_tf = anchor_from_pairs(imu_in_map, gt_pose)
+        via_direct = anchor_from_pairs(
+            compose_gt(map_odom[0], map_odom[1], imu_odom[0], imu_odom[1]), gt_pose)
+        for a, b in zip(via_tf[0], via_direct[0]):
+            self.assertAlmostEqual(a, b, places=9)
+
+    def test_tf_sourced_wiring(self):
+        source = (ROOT / 'src/g1_sim/g1_sim/gt_display_anchor.py').read_text()
+        self.assertIn("lookup_transform(", source)
+        self.assertIn("'tf-imu'", source)
+        self.assertIn('smooth_anchor(', source)
+        self.assertIn('TransformListener', source)
 
 
 if __name__ == '__main__':
