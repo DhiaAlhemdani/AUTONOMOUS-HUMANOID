@@ -3983,3 +3983,20 @@ the honest zero-shot signals. Probe train next: warm-start
 jointrw9 model_58989 on supine1, 3000 iters, exp d2_walk run
 getup_probe1. Success = eval joint << 1.38, terminations -> ~0,
 final joint err small (standing at end).
+
+M1 probe train DONE (owner laptop): run
+`2027-01-02_19-29-17_getup_probe1` (exp d2_walk), warm-start
+jointrw9 model_58989 on supine1, 512 envs, 3000 iters -> final
+step 61988. Train finals (tensorboard events @61988):
+mean_reward 12.8442; mean_episode_length 192.21 steps (vs
+zero-shot ~12 in eval - large survival gain); error_joint_pos
+2.0547 rad; error_anchor_pos 0.2861 m; error_body_pos 0.2355 m;
+Episode_Reward/motion_joint_pos 0.0068 (saturated ~0 - exp kernel
+with std 0.5 is gradient-dead at get-up error scales; std was
+tuned for walking L2~0.9); Episode_Termination anchor_pos 0.25,
+ee_body_pos 2.5417 (dominant), anchor_ori 0.0, time_out 0.0;
+LR -> 0.0000 at end (schedule exhausted), policy mean_std 0.2141,
+total_fps ~13061. Eval verdict pending: supine (in-class) + prone
+(cross-class) vs baseline joint 1.3755 / 823 terminations.
+Hypothesis if eval confirms weak joints: next iteration raises
+joint-pos std for get-up scale and/or extends iterations.
