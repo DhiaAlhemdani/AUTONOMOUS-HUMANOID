@@ -3374,3 +3374,19 @@ training vs export, clip chain coherent. Remaining decisive tests
 (laptop, tools/whole_body_control/diag_mjlab_parity.py + diag
 --dump-feed0): (a) mjlab reset obs (permuted BFS) vs runtime feed0
 slice diffs; (b) mjlab feedforward ref-track fall time.
+
+### 2026-12-09 note (D4 parity: proprio exact, command/SONIC one frame behind mjlab reset semantics)
+
+Laptop parity result: `proprio`/`proprio_history` match to
+7.6e-08 and policy ang/jp/jv/act match to ~3e-08, but policy
+command max|diff|=2.627, SONIC=2.945, command_window=0.191,
+delta=0.0077. mjlab source explains the pattern: at reset the
+robot is written at sampled frame s, then
+`CommandManager.compute(dt=0)` increments `time_steps` to s+1
+before observations are computed (laptop printed
+`time_steps=[1]`). The runtime dump used frame 0 for reference
+terms. Fix: vision policy now starts `_frame=1` while the robot
+remains spawned at frame 0; diag gains `--dump-feed-frame` for a
+frame-1 parity proof. mjlab feedforward ref-track also
+terminated at 0.4 s, so feedforward failure in both plants is not
+evidence of a plant mismatch.

@@ -1171,6 +1171,18 @@ class PmtTrackingPolicy:
               f"{self._root_dz:+.3f} (foot_min spawn={_feet_spawn} "
               f"clip0={_feet_clip})", flush=True)
         self._apply_clip_pose(0)
+        if self._vision:
+            # mjlab reset phase: MotionCommand resamples the robot at
+            # frame s, then CommandManager.compute(dt=0) increments
+            # time_steps to s+1 BEFORE the reset observation is built.
+            # The finetuned vision policy therefore always sees command /
+            # SONIC / window terms one clip frame ahead of the nominal
+            # reset sample. Mirror that here: the robot stays at frame 0
+            # (above), but the first vision update uses frame 1. The
+            # laptop parity run confirmed the consequence: frame-0 dumps
+            # matched proprio/joint slices to ~1e-8 while command/SONIC
+            # differed by up to ~2.9 solely from this one-frame offset.
+            self._frame = 1 % self.clip["steps"]
         for i, aid in enumerate(self._act_index):
             # Teacher targets are q_ref+action: hold q_ref(0) until the
             # first update(). Vision/flat targets are default+scale*a:

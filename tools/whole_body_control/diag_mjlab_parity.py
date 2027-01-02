@@ -117,9 +117,24 @@ def main() -> int:
                 print(f"[parity] {name}: SHAPE mjlab={mj.shape} runtime={rv.shape}")
                 continue
             d = np.abs(mj - rv)
-            print(f"[parity] {name}: max|diff|={d.max():.3e} mean|diff|={d.mean():.3e}")
+            _am = np.unravel_index(int(np.argmax(d)), d.shape)
+            print(f"[parity] {name}: max|diff|={d.max():.3e} "
+                  f"mean|diff|={d.mean():.3e} argmax={_am} "
+                  f"mjlab={mj[_am]:+.6g} runtime={rv[_am]:+.6g}")
             for sname, lo, hi in slices.get(name, []):
-                print(f"[parity]   policy.{sname}: max|diff|={d.reshape(-1)[lo:hi].max():.3e}")
+                block = d.reshape(-1)[lo:hi]
+                print(f"[parity]   policy.{sname}: max|diff|={block.max():.3e}")
+                # cmd/sonic are 10 historical/lookahead rows of 58;
+                # per-row maxima expose a one-frame phase shift vs a
+                # single bad joint/channel.
+                if hi - lo == 580:
+                    rows = block.reshape(10, 58).max(axis=1)
+                    print("[parity]     rows max|diff|: " +
+                          " ".join(f"{v:.2e}" for v in rows))
+            if name == "command_window":
+                rows = d[0].max(axis=1)
+                print("[parity]   command_window rows max|diff|: " +
+                      " ".join(f"{v:.2e}" for v in rows))
         return 0
 
     # --- ref mode: feedforward q_ref tracking in mjlab itself ---
@@ -151,7 +166,7 @@ def main() -> int:
             done = _out[2] | _out[3]
         else:                   # (obs, rew, done, extras)
             done = _out[2]
-        if i % 25 == 0 or i == args.steps - 1:
+        if i % 5 == 0 or i == args.steps - 1 or bool(done.any()):
             pos = robot.data.root_link_pos_w[0].detach().cpu().numpy()
             quat = robot.data.root_link_quat_w[0].detach().cpu().numpy()
             pitch, roll, up_z = _pitch_roll(quat)

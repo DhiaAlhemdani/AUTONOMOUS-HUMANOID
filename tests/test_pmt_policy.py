@@ -394,5 +394,9 @@ def test_vision_action_target_absolute_mjlab():
     vis = src.split("def _update_vision")[1].split("def _future_ref")[0]
     assert "vision_action_target(self._default, self._scale, action)" in vis
     assert "teacher_action_target" not in vis
+    # mjlab reset increments the command frame before the first obs
+    # (robot at frame s, command at s+1); the vision path must mirror
+    # that phase instead of feeding frame 0.
+    assert 'self._frame = 1 % self.clip["steps"]' in src
     tea = src.split("def _update_teacher")[1].split("def _update_vision")[0]
     assert "teacher_action_target(self.clip" in tea

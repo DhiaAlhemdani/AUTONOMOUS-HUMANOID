@@ -72,6 +72,9 @@ def main() -> int:
     ap.add_argument("--dump-feed0", default=None,
                     help="policy+scan mode: write the exact step-0 vision "
                          "feed (build_vision_feed) to this .npz and exit")
+    ap.add_argument("--dump-feed-frame", type=int, default=0,
+                    help="clip frame used for reference/window terms in "
+                         "--dump-feed0 (mjlab reset parity uses 1)")
     ap.add_argument("--ref-track", action="store_true",
                     help="policy mode: replace ONNX output with exact "
                          "feedforward (q_ref-default)/scale so PD targets "
@@ -162,21 +165,26 @@ def main() -> int:
         from g1_sim.pmt_policy import (_TeacherHistory, _projected_gravity,
                                        _teacher_windows, build_obs,
                                        build_vision_feed, vision_scan)
-        _rp, _rq = pol._anchored_ref(0)
+        _frame = int(args.dump_feed_frame)
+        if not 0 <= _frame < pol.clip["steps"]:
+            raise ValueError(f"--dump-feed-frame {_frame} outside clip")
+        _rp, _rq = pol._anchored_ref(_frame)
         _flat = build_obs(
-            ref_joint_pos=pol.clip["joint_pos"][0],
-            ref_joint_vel=pol.clip["joint_vel"][0],
+            ref_joint_pos=pol.clip["joint_pos"][_frame],
+            ref_joint_vel=pol.clip["joint_vel"][_frame],
             ref_anchor_pos=_rp, ref_anchor_quat=_rq,
             prev_action=np.zeros(29), **pol._robot_state())
         _g = _projected_gravity(data.qpos[pol._base_qpos + 3:pol._base_qpos + 7])
-        _cmd, _delta, _sonic = _teacher_windows(pol.clip, 0, pol._clip_anchor_i)
+        _cmd, _delta, _sonic = _teacher_windows(
+            pol.clip, _frame, pol._clip_anchor_i)
         _hist = _TeacherHistory()
         _hist.push({"flat": _flat, "g": _g, "cmd": _cmd, "delta": _delta,
                     "sonic": _sonic})
         _scan = vision_scan(model, data, pol._anchor_id, blind=pol._vision_blind)
         _feed = build_vision_feed(_hist.frames(), _scan)
         np.savez(args.dump_feed0, **_feed)
-        print(f"DIAG_FEED0 wrote {args.dump_feed0} keys={sorted(_feed)}", flush=True)
+        print(f"DIAG_FEED0 wrote {args.dump_feed0} frame={_frame} "
+              f"keys={sorted(_feed)}", flush=True)
         return 0
     log_row("t0")
     fall_t = None
