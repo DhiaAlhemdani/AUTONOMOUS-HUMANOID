@@ -7,7 +7,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src/g1_sim'))
 
-from g1_sim.gt_display_anchor import compose_gt, invert_gt, quat_mul, quat_rotate  # noqa: E402
+from g1_sim.gt_display_anchor import (  # noqa: E402
+    compose_gt,
+    invert_gt,
+    nearest_pose,
+    quat_mul,
+    quat_rotate,
+)
 
 
 class ComposeGtTest(unittest.TestCase):
@@ -106,6 +112,26 @@ class WiringTest(unittest.TestCase):
         # The launch file now comes from the repo, not from inside the image.
         self.assertIn('"$repo/src/g1_sim/launch/glim_slam.launch.py"', source)
         self.assertNotIn('entrypoint cat', source)
+
+
+class NearestPoseLatchTest(unittest.TestCase):
+    def test_nearest_pose_matches_stamp(self):
+        history = [(0, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+                   (25_000_000, (1.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+                   (50_000_000, (2.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0))]
+        pose, skew = nearest_pose(history, 26_000_000)
+        self.assertEqual(pose[0], (1.0, 0.0, 0.0))
+        self.assertEqual(skew, 1_000_000)
+        # First-GLIM-frame latch must pick the pose AT that stamp (the
+        # robot already walking), not the spawn entry.
+        pose, skew = nearest_pose(history, 50_000_000)
+        self.assertEqual(pose[0], (2.0, 0.0, 0.0))
+        self.assertEqual(nearest_pose([], 10), (None, None))
+
+    def test_anchor_latch_wiring(self):
+        source = (ROOT / 'src/g1_sim/g1_sim/gt_display_anchor.py').read_text()
+        self.assertIn("'/glim_ros/pose'", source)
+        self.assertIn('nearest_pose(self.gt_history', source)
 
 
 if __name__ == '__main__':

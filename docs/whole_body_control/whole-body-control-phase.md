@@ -3581,3 +3581,22 @@ from_pair_sets) instead of the single first pair. Next: GLIM viz
 rerun -- confirm RTF holds, alignment line shows pairs/span, and
 note the sim-time and gait quality around any fall; then blind
 A/B, then the Mars --dump-traj divergence diag.
+
+### 2026-12-09 note (RViz robot floated off terrain: display-anchor latch was spawn pose, now stamp-matched to GLIM's first frame)
+
+Laptop GLIM-viz screenshot: G1 hangs in mid-air above the GLIM
+cloud with no ground contact (physics itself is fine -- MuJoCo
+viewer and diag show contact; display-only). Cause: gt_display_
+anchor latched `first_gt` from the first GT tracking_pose message
+it received. That worked for the locomotion policy (robot stands
+still while GLIM initializes) but PMT plays the clip from t=0, so
+the latch captured the spawn/clip frame-0 pose while GLIM's odom
+origin is the robot pose ~1-2 s later, already ~1 m along the path
+-- the rendered robot is displaced by exactly that motion (sandbox
+numeric check: 1.12 m error with first-GT latch, 0 with stamp
+match). Fix: buffer GT tracking poses (30 s window) and latch on
+the first /glim_ros/pose, nearest-stamp matched (nearest_pose);
+fallback latch + warning if GLIM pose never arrives. New log line
+"GT display anchor latched at first GLIM pose stamp (skew=...)".
+Relay math unchanged. Next viz rerun: robot should sit ON the
+cloud surface; still need RTF trend + fall sim-time from the log.
