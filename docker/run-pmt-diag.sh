@@ -20,11 +20,12 @@ mars=1
 mode=policy
 vision_source=scan
 seconds=12
+ref_track=0
 
 usage() {
     cat <<'EOF'
 Usage: run-pmt-diag.sh [--mode policy|hold] [--mars 0|1] [--vision scan|blind|glim]
-                       [--seconds N] [--image TAG] [--context NAME]
+                       [--seconds N] [--ref-track] [--image TAG] [--context NAME]
                        [--onnx POLICY.onnx --clip CLIP_BFS.npz]
 EOF
 }
@@ -84,4 +85,4 @@ fi
 echo "DIAG mode=$mode mars=$mars vision=$vision_source seconds=$seconds image=$image"
 exec "${docker_cmd[@]}" run --rm \
     "${env_args[@]}" "${mount_args[@]}" \
-    "$image" bash -lc "source /workspace/install/setup.bash && python3 /mnt/diag_pmt_spawn.py --mode $mode --seconds $seconds"
+    "$image" bash -lc "source /workspace/install/setup.bash && python3 /mnt/diag_pmt_spawn.py --mode $mode --seconds $seconds $([[ $ref_track == 1 ]] && echo --ref-track)"

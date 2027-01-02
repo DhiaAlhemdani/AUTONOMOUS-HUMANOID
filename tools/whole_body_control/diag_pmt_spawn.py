@@ -69,6 +69,10 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=["policy", "hold"], default="policy")
     ap.add_argument("--seconds", type=float, default=12.0)
+    ap.add_argument("--ref-track", action="store_true",
+                    help="policy mode: replace ONNX output with exact "
+                         "feedforward (q_ref-default)/scale so PD targets "
+                         "== q_ref (plant/clip control, no policy feedback)")
     args = ap.parse_args()
 
     if args.mode == "hold":
@@ -93,7 +97,31 @@ def main() -> int:
           f"gains_mode={getattr(pol, 'gains_mode', None)} "
           f"root_qpos={np.round(data.qpos[:7], 3).tolist()} "
           f"mars_pad_top={sim._mars_pad_top}", flush=True)
+    if pol is not None and args.ref_track:
+        # Substitute exact feedforward actions: _update_vision applies
+        # target = default + scale*a, so a = (q_ref(frame)-default)/scale
+        # makes the PD target exactly q_ref(frame). Any fall here is
+        # plant/clip/PD, not policy output.
+        _real = pol._session
+        _pol = pol
+        class _RefSession:
+            def get_outputs(self):
+                return _real.get_outputs()
+            def run(self, names, feed):
+                out = _real.run(names, feed)
+                f = _pol._frame
+                a = (np.asarray(_pol.clip["joint_pos"][f], dtype=np.float64)
+                     - _pol._default) / _pol._scale
+                return [a.astype(np.float32).reshape(1, -1)]
+        pol._session = _RefSession()
+        print("DIAG_SPAWN ref-track session substitution ACTIVE", flush=True)
     if pol is not None:
+        _jp = pol.clip["joint_pos"]
+        _legs = [0, 1, 3, 4, 9, 10, 13, 14, 17, 18]
+        print("DIAG_SPAWN clip joint_pos ranges (legs): " + " ".join(
+            f"j{i}=[{_jp[:, i].min():+.2f},{_jp[:, i].max():+.2f}]" for i in _legs)
+            + f" | joint_vel absmax={np.abs(pol.clip['joint_vel']).max():.2f}",
+            flush=True)
         print(f"DIAG_SPAWN clip_root0={np.round(pol._clip_root0, 3).tolist()} "
               f"spawn_root={np.round(pol._spawn_root_pos, 3).tolist()} "
               f"yaw_off_deg={np.degrees(pol._root_yaw_off):.1f} "
@@ -135,6 +163,7 @@ def main() -> int:
                 a = np.asarray(pol._prev_action, dtype=np.float64)
                 print(f"DIAG_ACTION0 absmax={np.abs(a).max():.3f} rms={np.sqrt((a**2).mean()):.3f} "
                       f"argmax_joint={int(np.argmax(np.abs(a)))}", flush=True)
+                print("DIAG_ACTION0 vec=" + " ".join(f"{v:+.2f}" for v in a), flush=True)
         else:
             sim.step(25)                         # 25 physics steps, ctrl held
         step_i += 1

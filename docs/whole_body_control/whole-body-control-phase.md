@@ -3341,3 +3341,21 @@ D2-verified). Unit test pins the mapping + source contract; suites
 pitch-back) matching sandbox -- Mars plant remains a separate,
 known-hostile issue to retest after the mapping fix. Rerun flat
 diag first: expect survival >>0.3 s.
+
+### 2026-12-09 note (D4 after mapping fix: still falls flat 0.8 s / Mars 3.3 s -- feed statically verified vs mjlab; ref-tracking control added)
+
+Laptop diag after 3044212: flat trk_joint@0.1s 4.82->0.73 (mapping
+fix confirmed), survival 0.3->0.8 s flat, 0.5->3.3 s Mars, but
+act_absmax stays ~4-5.4 every step and roll diverges <1 s. Static
+audit vs mjlab source + train_vision terms: term order/layout,
+sonic (per-frame jp|jv interleaved both sides), command/delta
+windows, proprio, history (mjlab CircularBuffer oldest->newest +
+reset backfill = runtime), KNEES_BENT defaults, actuator groups/
+efforts/armatures, G1_ACTION_SCALE, sim dt=0.005/iter10/ls20, no
+action clipping (clip_actions=None), clip conversion chain
+(assembler MJCF FK + name-based converter; TCRS IK coherence).
+All match. Remaining split: plant/PD vs policy feed/export.
+Diag gains --ref-track: ONNX output replaced by exact feedforward
+(q_ref-default)/scale (targets == q_ref). Walks => policy path;
+falls => plant/PD/contact. Plus clip joint-range + full action0
+vector prints.
