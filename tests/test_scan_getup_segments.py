@@ -148,3 +148,33 @@ def test_cli_scan(tmp_path):
     p = tmp_path / "synth.npz"
     np.savez(p, **clip)
     assert sg.main(["scan", str(p)]) == 0
+
+
+def test_class_slug():
+    assert sg.class_slug("sit/kneel") == "sit-kneel"
+    assert sg.class_slug("prone") == "prone"
+
+
+def test_cli_auto_sitkneel_filename_has_no_slash(tmp_path):
+    # Regression (laptop run): down-class "sit/kneel" in the output
+    # filename used to become a path separator and crash extraction.
+    def z(t):
+        if t < 2.0:
+            return 0.79
+        if t < 3.0:
+            return 0.79 - (0.79 - 0.15) * smoothstep((t - 2.0) / 1.0)
+        if t < 5.0:
+            return 0.15
+        if t < 7.0:
+            return 0.15 + (0.79 - 0.15) * smoothstep((t - 5.0) / 2.0)
+        return 0.79
+
+    clip = make_clip(Prof(10.0, z), lambda t: SIT_Q)  # upright quat while low
+    segs = sg.find_segments(clip)
+    assert [s["down_class"] for s in segs if s["kind"] == "up"] == ["sit/kneel"]
+    src = tmp_path / "sit.npz"
+    np.savez(src, **clip)
+    outdir = tmp_path / "out"
+    assert sg.main(["auto", str(src), "--out", str(outdir)]) == 0
+    names = [q.name for q in outdir.glob("*.npz")]
+    assert len(names) == 1 and "sit-kneel" in names[0]

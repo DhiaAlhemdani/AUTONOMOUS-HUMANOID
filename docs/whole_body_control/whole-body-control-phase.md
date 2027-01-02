@@ -3931,3 +3931,11 @@ probe-train: warm-start jointrw9 (stock tracking env) + joint
 reward (mjlab_train_joint recipe), sampling=start on a get-up
 segment; eval = stand-up from fallen spawn + cross-class spawns.
 Metrics recorded per standing rule.
+
+Extraction run 1 (owner laptop): subject1's 18 segments written,
+then crashed — down-class label `sit/kneel` contains `/`, which
+became a path separator in the output filename
+(FileNotFoundError, remaining clips unextracted). Fixed: filename
+slug (`sit-kneel`) + per-segment error isolation in the auto loop;
+regression tests (slug unit + auto sit/kneel integration) added,
+7/7 scanner tests pass. Rerun extraction after pull.

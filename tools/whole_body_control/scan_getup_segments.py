@@ -196,6 +196,11 @@ def fmt_report(rep: dict) -> str:
     return "\n".join(lines)
 
 
+def class_slug(label: str) -> str:
+    """Filesystem-safe down-class label (sit/kneel -> sit-kneel)."""
+    return label.replace('/', '-')
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -249,10 +254,16 @@ def main(argv=None) -> int:
                     continue
                 if data is None:
                     data = load_clip(rep["path"])
-                out = extract_segment(data, s["i0"], s["i1"])
-                stem = os.path.splitext(os.path.basename(rep["path"]))[0]
-                name = f"{stem}__{s['kind']}_{s['i0']/rep['fps']:.1f}-{s['i1']/rep['fps']:.1f}s_{s['down_class']}.npz"
-                np.savez(os.path.join(args.out, name), **out)
+                try:
+                    out = extract_segment(data, s["i0"], s["i1"])
+                    stem = os.path.splitext(os.path.basename(rep["path"]))[0]
+                    name = (f"{stem}__{s['kind']}_{s['i0']/rep['fps']:.1f}-"
+                            f"{s['i1']/rep['fps']:.1f}s_{class_slug(s['down_class'])}.npz")
+                    np.savez(os.path.join(args.out, name), **out)
+                except Exception as e:  # keep extracting the rest of the pool
+                    print(f"[skip] {rep['path']} segment {s['i0']}..{s['i1']}: "
+                          f"{type(e).__name__}: {e}", file=sys.stderr)
+                    continue
                 print(f"  wrote {name}")
                 taken += 1
                 n_written += 1
