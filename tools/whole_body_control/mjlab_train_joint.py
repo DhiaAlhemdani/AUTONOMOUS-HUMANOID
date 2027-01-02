@@ -30,6 +30,7 @@ Run it exactly like `train`:
 
 from __future__ import annotations
 
+import os
 import sys
 
 import torch
@@ -82,14 +83,21 @@ def main() -> None:
     # steady-state joint 0.2365; w=1.0 is stable (dones 0, anchor 0.286)
     # but slow (-0.035 mean/6k). 1.5 = 3:1 joint:anchor pressure, between
     # the proven-stable 2:1 and the broken 4:1. Revert to 1.0 if dones > 0.
+    # GETUP_JOINT_STD/WEIGHT env overrides (defaults = walking values).
+    # Get-up probe1 diagnosis: std=0.5 exp kernel is gradient-dead at
+    # get-up joint L2 ~1.3 (reward saturated 0.0068, joints never tracked);
+    # std=1.0 keeps gradient alive there while staying responsive at 0.3.
+    joint_std = float(os.environ.get("GETUP_JOINT_STD", "0.5"))
+    joint_weight = float(os.environ.get("GETUP_JOINT_WEIGHT", "1.5"))
     args.env.rewards["motion_joint_pos"] = RewardTermCfg(
         func=motion_joint_position_error_exp,
-        weight=1.5,
-        params={"command_name": "motion", "std": 0.5},
+        weight=joint_weight,
+        params={"command_name": "motion", "std": joint_std},
     )
     print(
-        "[INFO] Injected reward term motion_joint_pos "
-        "(weight=1.5, std=0.5) - mjlab ships no joint-angle term."
+        f"[INFO] Injected reward term motion_joint_pos "
+        f"(weight={joint_weight}, std={joint_std}) "
+        "- mjlab ships no joint-angle term."
     )
 
     # Train under the eval protocol. Eval envs start at clip frame 0

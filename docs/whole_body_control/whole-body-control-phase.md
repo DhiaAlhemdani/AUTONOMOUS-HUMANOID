@@ -4000,3 +4000,24 @@ total_fps ~13061. Eval verdict pending: supine (in-class) + prone
 (cross-class) vs baseline joint 1.3755 / 823 terminations.
 Hypothesis if eval confirms weak joints: next iteration raises
 joint-pos std for get-up scale and/or extends iterations.
+
+M1 probe verdict (owner laptop, 2026-12-09): eval of
+`getup_probe1/model_61988` (600 steps x 16 envs) - SUPINE
+(trained class): joint 1.2708 mean / 0.9292 final (zero-shot
+baseline 1.3755 / 1.4205); anchor 0.0945 / 0.0907 m; body
+0.0839 / 0.0325 m; terminations 48 (baseline 823 - survival and
+root-following learned, ends standing near reference); [seg]
+joint L2 noisy 0.86-1.95 (spike at steps 120-180 = mid-rise);
+worst mean |dq| spread across wrists/hip_roll/knee/elbow
+0.24-0.37 rad. PRONE (held-out): joint 1.7603 / 1.5417;
+anchor 0.0974 / 0.0792; body 0.0947 / 0.0936; terminations 304;
+[seg] flat ~1.75 all blocks - NO cross-class transfer.
+Verdict: PARTIAL. Warm-start fine-tuning learns get-up survival
+fast, but joint-level reference tracking did not converge -
+consistent with the saturated joint-reward term (std 0.5 kernel
+gradient-dead at L2 ~1.3; train-final motion_joint_pos 0.0068).
+Probe2: continue warm-start from probe1 model_61988, joint std
+1.0 via new GETUP_JOINT_STD env override in
+`mjlab_train_joint.py` (defaults unchanged), 6000 iters,
+supine1; re-eval supine + prone. Multi-clip Stage-1 remains the
+transfer fix once joint tracking is proven learnable.
