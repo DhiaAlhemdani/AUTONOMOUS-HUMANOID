@@ -3145,3 +3145,36 @@ grafted_a on the same TCRS setup — tracks well => clip+eval fine,
 teacher training was broken -> retrain stage 2 hardened; shuffles
 too => clip suspect; (2) clip smoothness stats (per-frame joint
 delta p50/p95/p99/max + joint_vel p99, TCRS vs raw).
+
+### 2026-12-09 note (stage 2 discriminators: clip mostly exonerated; 300-iter hardened probe next)
+
+(1) Clip smoothness: TCRS vs raw joint-step p50/p95/p99 = 
+0.0105/0.0562/0.1047 vs 0.0145/0.0635/0.1111 rad (TCRS slightly
+smoother), joint_vel p99 5.21 vs 5.41 — BUT max single-frame step
+2.58 rad vs raw 0.30: rare IK branch-flip frames (dual-seed pick by
+residual alone). Fixed: final pass now scores candidates with a
+continuity penalty (resid + 0.25*max(0, jump-0.30 rad)) and diag
+gains joint_step_max_rad / joint_step_frames_gt035. Mirror-tested
+(flip candidate loses despite 20x lower resid); laptop regen of
+walkwin_tcrs_s1_v2.npz is the verification (expect max step ~0.3,
+zero >0.35 frames, IK resid still sub-mm).
+(2) grafted_a on the identical TCRS setup (force-origin readback
+verified in its banner): joint 0.8811 but WALKING — pathlen ratio
+0.636, stride 0.629 m, double-support 0.077, anchor_rot 0.305 rad,
+segment errors flat 0.86-0.89 — while dying early (186 ee dones,
+first-death median step 117) on terrain above its <=0.15 m training
+band (0.22 m layout; wrist sag crosses eval ee set). So clip+eval
+alignment are fine; the teacher's shuffle-collapse (ratio 0.21,
+DS 0.638, drift-growing segments) is specific to its training.
+Remaining hypotheses: (a) training-time force-origin silently
+no-oped (per-env translated terrain -> impossible blind task ->
+caution); (b) full-core PPO gait collapse (anchor kernel std 0.3
+dead beyond ~1 m lag + ankles-only training ee termination make
+shuffling a stable optimum; grafted_a was protected by its frozen
+core). Discriminator: 300-iter probe retrain from teacher_seed on
+the v2 clip with the hardened (readback-verified) trainer, same
+recipe otherwise (~30 min) + numeric eval. Probe walks (ratio
+>=~0.5, flat segments) => (a): full 3000-iter retrain hardened.
+Probe shuffles => (b): retrain with wider anchor kernel
+(G1_PMT_GLOBAL_ANCHOR_STD) and/or anchor XY-drift termination
+(G1_PMT_ANCHOR_XY_THRESH), both existing trainer levers.

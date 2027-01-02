@@ -135,6 +135,24 @@ def _quat_diff_angvel(body_quat: np.ndarray, fps: float) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 
+def _pick_leg_candidate(cands, prev_q):
+    """Pick (resid_m, q) minimizing resid + continuity penalty.
+
+    cands: iterable of (resid_m, q_array). Penalty =
+    0.25 * max(0, jump_rad - 0.30), jump = max|q - prev_q|. Stops a
+    branch-flipped solution (single-frame joint snaps up to 2.58 rad
+    observed in the v1 clip) from winning on IK residual alone."""
+    best = None
+    prev_q = np.asarray(prev_q, dtype=np.float64)
+    for r, q in cands:
+        q = np.asarray(q, dtype=np.float64)
+        jump = float(np.max(np.abs(q - prev_q))) if prev_q.size else 0.0
+        score = float(r) + 0.25 * max(0.0, jump - 0.30)
+        if best is None or score < best[0]:
+            best = (score, float(r), q)
+    return best[1], best[2]
+
+
 def adapt_clip(mujoco, model, clip: dict, hfun, fps: float,
                root_gain: float = 0.85, clearance_scale: float = 1.0,
                ik_iters: int = 40) -> tuple[dict, dict]:
@@ -332,8 +350,15 @@ def adapt_clip(mujoco, model, clip: dict, hfun, fps: float,
             for side in ("left", "right")
         }
         for side in ("left", "right"):
-            r, _p, q = _best_leg(side, leg_targets[side][t],
-                                 seed_prev_pass[side], leg_warm[side])
+            # Continuity-aware pick: both seeds solved fully, scored on
+            # resid + jump-from-prev-final penalty (branch flips lose).
+            _cands = [
+                _solve_leg(side, leg_targets[side][t], seed_prev_pass[side]),
+                _solve_leg(side, leg_targets[side][t], leg_warm[side]),
+            ]
+            r, q = _pick_leg_candidate(
+                [(c[0], c[2]) for c in _cands], leg_warm[side]
+            )
             residuals.append(r)
             frame_worst[t] = max(frame_worst[t], r)
             leg_warm[side] = q
@@ -380,6 +405,13 @@ def adapt_clip(mujoco, model, clip: dict, hfun, fps: float,
     diag["ik_resid_max_mm"] = float(np.max(_res))
     diag["ik_frac_gt20mm"] = float(np.mean(_res > 20.0))
     diag["ik_frames_bad_gt20mm"] = float(np.sum(frame_worst > 0.02))
+    _jstep = (
+        np.abs(np.diff(new_joint, axis=0))
+        if T > 1
+        else np.zeros((1, new_joint.shape[1]))
+    )
+    diag["joint_step_max_rad"] = float(_jstep.max())
+    diag["joint_step_frames_gt035"] = float(np.sum(_jstep.max(axis=1) > 0.35))
     return out, diag
 
 
