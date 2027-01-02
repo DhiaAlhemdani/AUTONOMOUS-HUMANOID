@@ -31,6 +31,7 @@ Run it exactly like `train`:
 from __future__ import annotations
 
 import os
+import pathlib
 import sys
 
 import torch
@@ -56,6 +57,60 @@ def motion_joint_position_error_exp(
         torch.square(command.joint_pos - command.robot_joint_pos), dim=-1
     )
     return torch.exp(-error / std**2)
+
+
+_SUPERCIP_OFFSETS: list[int] | None = None
+
+
+def _supercip_offsets(motion_file) -> list[int] | None:
+    """Segment offsets from GETUP_SUPERCIP_OFFSETS or the sidecar file
+    `<motion_file>.offsets.txt` written by build_supercip.py."""
+    env = os.environ.get("GETUP_SUPERCIP_OFFSETS")
+    if env:
+        return [int(x) for x in env.split(",") if x.strip()]
+    sidecar = pathlib.Path(str(motion_file) + ".offsets.txt")
+    if sidecar.exists():
+        return [int(x) for x in sidecar.read_text().replace("\n", ",").split(",")
+                if x.strip()]
+    return None
+
+
+def _install_supercip_patch(offsets: list[int]) -> None:
+    """Random-segment resets for supercip training (build_supercip.py).
+
+    Only _uniform_sampling is overridden (pick a random segment offset
+    per reset); all other MotionCommand logic - state write at reset,
+    wraparound resample - is inherited. Requires the command cfg
+    sampling_mode="uniform". Fails loud on mjlab versions without
+    _uniform_sampling rather than silently training wrong.
+    """
+    global _SUPERCIP_OFFSETS
+    _SUPERCIP_OFFSETS = list(offsets)
+    offsets_t = torch.tensor(_SUPERCIP_OFFSETS, dtype=torch.long)
+
+    from mjlab.tasks.tracking.mdp.commands import MotionCommand, MotionCommandCfg
+
+    if not hasattr(MotionCommand, "_uniform_sampling"):
+        raise RuntimeError(
+            "mjlab MotionCommand has no _uniform_sampling; supercip "
+            "patch unsupported on this mjlab version"
+        )
+
+    class _SuperClipMotionCommand(MotionCommand):
+        def _uniform_sampling(self, env_ids):
+            idx = torch.arange(self.num_envs, device=self.device)
+            if env_ids is not None:
+                idx = idx[env_ids]
+            picks = offsets_t.to(self.device)
+            sel = picks[torch.randint(len(picks), (len(idx),),
+                                       device=self.device)]
+            self.time_steps[idx] = sel
+
+    def _build(self, env):
+        return _SuperClipMotionCommand(self, env)
+
+    MotionCommandCfg.build = _build
+    print(f"[INFO] Supercip patch installed ({len(offsets)} segments).")
 
 
 def main() -> None:
@@ -109,12 +164,31 @@ def main() -> None:
     # sampling_mode="start" + episode_length 30 s = every episode is a
     # full-clip replay from the start (init_at_random_ep_len desyncs
     # envs, keeping frame coverage uniform overall).
-    args.env.commands["motion"].sampling_mode = "start"
-    args.env.episode_length_s = 30.0
-    print(
-        "[INFO] Eval-matched sampling: motion sampling_mode=start, "
-        "episode_length_s=30.0 (full-clip replays from frame 0)."
-    )
+    # Supercip multi-clip mode (GETUP_SUPERCIP_OFFSETS env or
+    # <motion_file>.offsets.txt sidecar): random segment offset per
+    # reset via _uniform_sampling patch; episode length should equal
+    # the segment length (GETUP_EPISODE_LENGTH_S=seg_frames/50) so
+    # episodes never cross a segment boundary. Otherwise single-clip
+    # eval-matched start sampling (see comment above).
+    episode_length_s = float(os.environ.get("GETUP_EPISODE_LENGTH_S", "30.0"))
+    offsets = _supercip_offsets(args.env.commands["motion"].motion_file)
+    if offsets:
+        _install_supercip_patch(offsets)
+        args.env.commands["motion"].sampling_mode = "uniform"
+        args.env.episode_length_s = episode_length_s
+        print(
+            "[INFO] Supercip sampling: uniform->random segment offsets "
+            f"({len(offsets)} segments), "
+            f"episode_length_s={episode_length_s}."
+        )
+    else:
+        args.env.commands["motion"].sampling_mode = "start"
+        args.env.episode_length_s = episode_length_s
+        print(
+            "[INFO] Eval-matched sampling: motion sampling_mode=start, "
+            f"episode_length_s={episode_length_s} (full-clip replays "
+            "from frame 0)."
+        )
 
     launch_training(task_id=chosen_task, args=args)
 

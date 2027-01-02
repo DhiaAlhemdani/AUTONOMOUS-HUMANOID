@@ -4021,3 +4021,31 @@ Probe2: continue warm-start from probe1 model_61988, joint std
 `mjlab_train_joint.py` (defaults unchanged), 6000 iters,
 supine1; re-eval supine + prone. Multi-clip Stage-1 remains the
 transfer fix once joint tracking is proven learnable.
+
+M1 probe2 verdict (owner laptop, 2026-12-09): continued from
+probe1 `model_61988`, GETUP_JOINT_STD=1.0, 6000 iters ->
+`model_67987` (run `2027-01-02_20-32-33_getup_probe2`). Train
+finals @67987: mean_episode_length 235.92; motion_joint_pos
+reward 0.0864 (alive again vs probe1 saturated 0.0068);
+error_joint_pos 2.0996 (training metric, inflated by exploration
+noise - eval is ground truth); LR -> 0.0 (rounded) at end.
+Evals (600 steps x 16 envs): SUPINE joint 0.6484 mean / 0.4187
+final (probe1 1.2708/0.9292; baseline 1.3755/1.4205); anchor
+0.0947/0.0957 m; body 0.0655/0.0759 m; terminations 32; [seg]
+mostly 0.38-0.52 with spikes 1.5562 (steps 180-240) and 1.5198
+(420-480) - consistent with a few envs terminating/respawning
+desynced mid-rollout inflating the mean; worst joints now
+0.11-0.16 rad, no weak joint. PRONE joint 1.7059/1.7348;
+anchor 0.1039/0.0938; body 0.1233/0.1164; terminations 298;
+[seg] flat ~1.71 - still NO cross-class transfer. Verdict:
+joint tracking IS learnable with the std fix (warm-start
+validated end-to-end); single-clip training memorizes its fall
+class. Stage-1 = multi-class teacher via supercip:
+`build_supercip.py` padded-concat + offsets sidecar;
+`mjlab_train_joint.py` supercip patch (sampling override ->
+_random segment offset per reset; GETUP_EPISODE_LENGTH_S =
+seg_frames/50 so episodes never cross segments). Tests:
+supercip builder 2/2 (+fk 2/2, scanner 7/7). Next: curate
+~16 clips (4 per class supine/prone/side/sit-kneel), convert +
+FK-check, build supercip, offset-reset smoke test, train
+~8000 iters warm-start probe2 model_67987, eval per class.
