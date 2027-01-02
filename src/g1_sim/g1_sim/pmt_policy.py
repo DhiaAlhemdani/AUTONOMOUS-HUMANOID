@@ -1263,6 +1263,12 @@ class PmtTrackingPolicy:
 
     def _robot_state(self) -> dict:
         data, model = self.data, self.model
+        # Refresh derived quantities (xpos/xquat) from the current
+        # qpos/qvel before reading body poses: mj_step leaves them lagging
+        # one physics substep behind qpos, while mjlab calls sim.forward()
+        # once before computing observations. Without this the anchor/body
+        # slices are 5 ms stale relative to jp/jv every policy step.
+        mujoco.mj_forward(model, data)
         qpos_j = data.qpos[self._qpos_index]
         qvel_j = data.qvel[self._dof_index]
         # MuJoCo free joint qvel: [0:3] angular, [3:6] linear — both in the

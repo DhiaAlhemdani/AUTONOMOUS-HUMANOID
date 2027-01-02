@@ -78,6 +78,8 @@ def main() -> int:
     ap.add_argument("--steps", type=int, default=600)
     ap.add_argument("--onnx", default=os.path.expanduser("~/g1_pmt/grafted_a.onnx"),
                     help="exported BFS 6-input ONNX (--mode onnx)")
+    ap.add_argument("--dump-traj", default=None,
+                    help="onnx mode: write per-step trajectory npz to this path")
     args = ap.parse_args()
 
     tools_dir = os.path.dirname(os.path.abspath(__file__))
@@ -166,6 +168,18 @@ def main() -> int:
         robot = unwrapped.scene["robot"]
         fall_t = None
         last_action = None
+        _traj = {"t": [], "root_pos": [], "root_quat": [], "joint_pos": [],
+                 "joint_vel": [], "action": []}
+        if args.dump_traj:
+            _traj["t"].append(0.0)
+            _traj["root_pos"].append(
+                robot.data.root_link_pos_w[0].detach().cpu().numpy().copy())
+            _traj["root_quat"].append(
+                robot.data.root_link_quat_w[0].detach().cpu().numpy().copy())
+            _traj["joint_pos"].append(
+                robot.data.joint_pos[0].detach().cpu().numpy().copy())  # MJCF
+            _traj["joint_vel"].append(
+                robot.data.joint_vel[0].detach().cpu().numpy().copy())
         for i in range(args.steps):
             permuted = _permute_obs(obs)
             feed = {
@@ -187,6 +201,17 @@ def main() -> int:
                 done = _out[2] | _out[3]
             else:                   # (obs, rew, done, extras)
                 done = _out[2]
+            if args.dump_traj:
+                _traj["t"].append((i + 1) * 0.02)
+                _traj["root_pos"].append(
+                    robot.data.root_link_pos_w[0].detach().cpu().numpy().copy())
+                _traj["root_quat"].append(
+                    robot.data.root_link_quat_w[0].detach().cpu().numpy().copy())
+                _traj["joint_pos"].append(
+                    robot.data.joint_pos[0].detach().cpu().numpy().copy())
+                _traj["joint_vel"].append(
+                    robot.data.joint_vel[0].detach().cpu().numpy().copy())
+                _traj["action"].append(a_bfs.copy())
             if i % 5 == 0 or i == args.steps - 1 or bool(done.any()):
                 pos = robot.data.root_link_pos_w[0].detach().cpu().numpy()
                 quat = robot.data.root_link_quat_w[0].detach().cpu().numpy()
@@ -210,6 +235,18 @@ def main() -> int:
                 break
         survived = args.steps * 0.02 if fall_t is None else fall_t
         print(f"[onnx] DIAG_MJLAB_ONNX_DONE fall_t={fall_t} survived_t={survived:.2f}")
+        if args.dump_traj and _traj["t"]:
+            np.savez(
+                os.path.expanduser(args.dump_traj),
+                t=np.asarray(_traj["t"]),
+                root_pos=np.asarray(_traj["root_pos"]),
+                root_quat=np.asarray(_traj["root_quat"]),
+                joint_pos=np.asarray(_traj["joint_pos"]),   # MJCF order
+                joint_vel=np.asarray(_traj["joint_vel"]),   # MJCF order
+                action=np.asarray(_traj["action"]),          # BFS order
+                clip_root0=np.asarray(_traj["root_pos"][0]))
+            print(f"[onnx] DIAG_TRAJ wrote {args.dump_traj} "
+                  f"steps={len(_traj['t'])}", flush=True)
         return 0
 
     # --- ref mode: feedforward q_ref tracking in mjlab itself ---

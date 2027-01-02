@@ -3447,3 +3447,15 @@ already matched. Remaining XML plant diff: mjlab's eight ankle
 fixed tendons (pitch/roll limit coupling) absent in Menagerie.
 Added them to the gated port (verified ntendon=8, ranges match);
 rerun flat diag with the port.
+
+### 2026-12-09 note (D4 tendons are not the cause -- mj_forward freshness + synchronized trajectory dumps next)
+
+With tendons the flat run is step-identical to ~1.9 s and falls
+at 2.4 s (roll divergence after 2.0 s; trk_anchor grows
+steadily). Tendons excluded as the main cause. Next suspects:
+(1) g1_sim read xpos/xquat lagging one physics substep behind
+qpos (mjlab calls sim.forward() before observations) -- fixed by
+mj_forward at the top of _robot_state; (2) residual contact/
+solver drift -- localized by synchronized per-step trajectory
+dumps from both plants (diag --dump-traj, mjlab onnx
+--dump-traj, diag_compare_traj.py).

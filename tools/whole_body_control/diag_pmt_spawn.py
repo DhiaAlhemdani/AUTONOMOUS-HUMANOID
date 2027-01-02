@@ -81,6 +81,9 @@ def main() -> int:
     ap.add_argument("--dump-feed-frame", type=int, default=0,
                     help="clip frame used for reference/window terms in "
                          "--dump-feed0 (mjlab reset parity uses 1)")
+    ap.add_argument("--dump-traj", default=None,
+                    help="policy mode: write per-policy-step trajectory "
+                         "(root qpos, BFS joints, prev action) to this .npz")
     ap.add_argument("--ref-track", action="store_true",
                     help="policy mode: replace ONNX output with exact "
                          "feedforward (q_ref-default)/scale so PD targets "
@@ -202,6 +205,14 @@ def main() -> int:
               f"keys={sorted(_feed)}", flush=True)
         return 0
     log_row("t0")
+    _traj = {"t": [], "root_qpos": [], "joint_pos": [], "joint_vel": [],
+             "prev_action": []}
+    if args.dump_traj and pol is not None:
+        _traj["t"].append(float(data.time))
+        _traj["root_qpos"].append(data.qpos[:7].copy())
+        _traj["joint_pos"].append(data.qpos[pol._qpos_index].copy())
+        _traj["joint_vel"].append(data.qvel[pol._dof_index].copy())
+        _traj["prev_action"].append(np.asarray(pol._prev_action).copy())
     fall_t = None
     step_i = 0
     while data.time < args.seconds:
@@ -215,6 +226,12 @@ def main() -> int:
         else:
             sim.step(25)                         # 25 physics steps, ctrl held
         step_i += 1
+        if args.dump_traj and pol is not None:
+            _traj["t"].append(float(data.time))
+            _traj["root_qpos"].append(data.qpos[:7].copy())
+            _traj["joint_pos"].append(data.qpos[pol._qpos_index].copy())
+            _traj["joint_vel"].append(data.qvel[pol._dof_index].copy())
+            _traj["prev_action"].append(np.asarray(pol._prev_action).copy())
         if step_i % 5 == 0 or args.mode == "hold":
             pitch, roll, up_z = log_row(f"step{step_i}")
             if up_z < 0.6 or data.qpos[2] < 0.35 or abs(pitch) > 50 or abs(roll) > 50:
@@ -224,6 +241,20 @@ def main() -> int:
     print(f"DIAG_DONE mode={args.mode} mars={mars} fall_t={fall_t} "
           f"final_t={data.time:.2f} root={np.round(data.qpos[:3], 3).tolist()}",
           flush=True)
+    if args.dump_traj and pol is not None and _traj["t"]:
+        np.savez(
+            args.dump_traj,
+            t=np.asarray(_traj["t"]),
+            root_qpos=np.asarray(_traj["root_qpos"]),
+            joint_pos=np.asarray(_traj["joint_pos"]),
+            joint_vel=np.asarray(_traj["joint_vel"]),
+            prev_action=np.asarray(_traj["prev_action"]),
+            yaw_off=np.asarray(float(pol._root_yaw_off)),
+            clip_root0=np.asarray(pol._clip_root0),
+            spawn_root=np.asarray(pol._spawn_root_pos),
+            root_dz=np.asarray(float(getattr(pol, "_root_dz", 0.0))))
+        print(f"DIAG_TRAJ wrote {args.dump_traj} steps={len(_traj['t'])}",
+              flush=True)
     return 0
 
 
