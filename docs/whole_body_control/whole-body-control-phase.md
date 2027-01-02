@@ -3434,3 +3434,16 @@ rollout's spurious +/-170 deg "roll" prints with up_z~1). Fixed
 to pitch=`asin(-R31)`, roll=`atan2(R32,R33)` (verified on known
 yaw/pitch/roll quaternions). The 1.0 s stop was a detector
 artifact, not a fall; rerun with corrected angles.
+
+### 2026-12-09 note (D4 collision port: flat walks ~2 s then rolls over at 2.3 s -- ankle tendons added)
+
+Corrected-angle flat run with the port: the robot genuinely
+walks (root progresses ~1.8 m, corrected pitch/roll stay within
+~+/-15 deg through 1.9 s, trk_joint ~0.75-1.0 like mjlab eval),
+then pitch/roll diverge and it falls at 2.3 s (up_z 0.54).
+trk_anchor grows steadily (heading/speed drift vs reference).
+Solver audit: mjlab defaults are Newton+implicitfast 10/20 --
+already matched. Remaining XML plant diff: mjlab's eight ankle
+fixed tendons (pitch/roll limit coupling) absent in Menagerie.
+Added them to the gated port (verified ntendon=8, ranges match);
+rerun flat diag with the port.

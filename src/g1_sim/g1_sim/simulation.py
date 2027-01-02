@@ -123,6 +123,23 @@ def _install_mjlab_collision_port(spec):
             condim=3 if is_foot else 1, priority=1 if is_foot else 0,
             friction=[0.6, 0.005, 0.0001] if is_foot else [1.0, 0.005, 0.0001],
             density=0.0)
+    # mjlab g1.xml ankle tendons: eight fixed limited tendons coupling
+    # ankle roll/pitch joint limits (absent in Menagerie g1.xml). Length
+    # = coef_roll*q_roll + coef_pitch*q_pitch must stay <= upper ranged.
+    for side in ("left", "right"):
+        for roll_coef, pitch_coef, upper in (
+            (-0.2618, 0.2618, 0.13708),
+            (0.2618, 0.2618, 0.13708),
+            (-0.14967, -0.2618, 0.22846),
+            (0.14967, -0.2618, 0.22846),
+        ):
+            tendon = spec.add_tendon(range=[-100.0, upper])
+            try:
+                tendon.limited = mujoco.mjtLimited.mjLIMITED_TRUE
+            except Exception:
+                tendon.limited = 1
+            tendon.wrap_joint(f"{side}_ankle_roll_joint", roll_coef)
+            tendon.wrap_joint(f"{side}_ankle_pitch_joint", pitch_coef)
     # mjlab g1.xml contact excludes (adjacent-capsule overlaps at the
     # pelvis/hip and elbow/wrist joints would otherwise self-collide).
     for b1, b2 in (
@@ -135,7 +152,7 @@ def _install_mjlab_collision_port(spec):
             spec.add_exclude(bodyname1=b1, bodyname2=b2)
     print(f"[g1_sim] mjlab collision port: disabled {disabled} group-3 "
           f"geoms, added {len(_MJLAB_COLLISION_SPHERES) + len(_MJLAB_COLLISION_CAPSULES)} "
-          "mjlab collision geoms", flush=True)
+          "mjlab collision geoms + 8 ankle tendons", flush=True)
 
 
 class G1Simulation:
