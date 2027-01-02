@@ -4092,3 +4092,34 @@ probe2 model_67987 on getup_supercip.npz (sidecar offsets
 auto-detected), GETUP_JOINT_STD=1.0, GETUP_EPISODE_LENGTH_S=13.5,
 8000 iters, run getup_stage1. Results pending (train finals +
 per-class evals vs probe2 supine 0.6484 / prone 1.7059).
+
+Stage-1 verdict (owner laptop, 2026-12-09): run
+`2027-01-02_22-04-58_getup_stage1`, warm-start probe2
+model_67987 on supercip (16 segs), std 1.0, ep 13.5 s, 8000
+iters -> model_75986 (6302 s wall). Train finals @75986:
+mean_reward 11.5344; mean_episode_length 182.5 (of 675 max -
+training episodes still cut early; Episode_Termination
+ee_body_pos 2.0909 dominant, anchor_pos 1.2727, anchor_ori 0,
+time_out 0); motion_joint_pos reward 0.1271; error_joint_pos
+1.8529 (exploration-inflated training metric); error_anchor_pos
+0.4001 m; error_body_pos 0.2270 m; policy mean_std 0.3027; LR
+-> 0.0 (rounded); fps ~15516. Evals (600 steps x 16 envs,
+model_75986): supine joint 0.8308 mean / 0.7231 final, anchor
+0.1176, body 0.0748, terminations 32 (probe2 specialised
+supine was 0.6484/0.4187/32 - REGRESSED, capacity split across
+16 clips); prone 1.3404/1.5095, anchor 0.1675, body 0.0868,
+term 48 (probe2 prone 1.7059/298 - improved); side 0.8542/
+0.5131, anchor 0.1070, body 0.0641, term 32; sit-kneel
+1.4627/2.3500, anchor 0.1467, body 0.0954, term 64 (weakest);
+HELD-OUT prone subject3 (never trained; FK PASS 431f)
+1.3281/1.3823, anchor 0.2298, body 0.1146, term 24 - same level
+as in-set prone => no memorization gap; limiting factor is
+optimization, not generalization. All classes: robot completes
+rises (body err 0.064-0.115, terminations collapsed from 823
+zero-shot baseline). Verdict PARTIAL: multi-class survival +
+root following achieved; joint-level reference tracking not
+converged on any class (all > 0.3 acceptance, walking bar).
+Stage-1b: continue +8000 iters from model_75986, same settings
+(supercip, std 1.0, ep 13.5), re-eval same 5 clips. If joints
+plateau, next lever = relax stock ee_body_pos termination for
+get-up dynamics (training episodes cut ~182/675 steps).
