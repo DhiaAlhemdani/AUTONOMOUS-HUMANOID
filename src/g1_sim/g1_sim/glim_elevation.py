@@ -36,6 +36,33 @@ def yaw_from_quat_wxyz(q) -> float:
     return float(np.arctan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z)))
 
 
+def nearest_stamp_index(stamps, stamp_ns: int):
+    """Index of the entry in sorted ``stamps`` nearest ``stamp_ns``.
+
+    Returns (index, skew_ns) or (None, None) for an empty sequence.
+    Used to pair a late-arriving GLIM pose (stamped at scan time) with
+    the GT pose stamped closest to it, instead of comparing against
+    the newest GT pose (whose stamp has already advanced past the
+    GLIM stamp by the estimation lag -> permanent >50 ms "skew").
+    """
+    if not stamps:
+        return None, None
+    lo, hi = 0, len(stamps) - 1
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if stamps[mid] < stamp_ns:
+            lo = mid + 1
+        else:
+            hi = mid
+    best = None
+    for j in (lo - 1, lo):
+        if 0 <= j < len(stamps):
+            skew = abs(int(stamps[j]) - int(stamp_ns))
+            if best is None or skew < best[1]:
+                best = (j, skew)
+    return best
+
+
 class PlanarAlignment:
     """Rigid sim-world -> GLIM-frame transform (yaw + translation).
 

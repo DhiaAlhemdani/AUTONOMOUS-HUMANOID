@@ -231,10 +231,20 @@ class G1SimNode(Node):
 
         Enabled only with G1_PMT_VISION_SOURCE=glim AND an active PMT
         policy. Subscribes /glim_ros/aligned_points (accumulate) plus
-        IMU poses on both sides (/glim_ros/odom|pose vs GT imu_pose) to
-        estimate the planar sim-world -> GLIM-frame alignment from the
-        first pair with <=50 ms stamp skew. Until alignment + points
-        exist the provider returns None (policy feeds blind scan).
+        IMU poses on both sides to estimate the planar sim-world ->
+        GLIM-frame alignment from the first stamp-matched pair.
+
+        Topic types (glim_ros2 rviz_viewer, pinned dc567a1):
+        /glim_ros/aligned_points is PointCloud2 in the "map" frame;
+        /glim_ros/pose is PoseStamped (IMU pose in "map");
+        /glim_ros/odom is nav_msgs/Odometry (IMU pose in "odom") --
+        subscribing PoseStamped there never fires (and GLIM skips
+        publishing odom entirely with no matching subscription).
+        GLIM pose stamps are scan times, published after estimation
+        lag, so pairing must search a buffered GT history by nearest
+        stamp -- latest-vs-latest skew exceeds any tolerance forever.
+        Until alignment + points exist the provider returns None
+        (policy feeds blind scan).
         """
         if os.environ.get('G1_PMT_VISION_SOURCE', '').strip().lower() != 'glim':
             return
@@ -243,18 +253,24 @@ class G1SimNode(Node):
                 'G1_PMT_VISION_SOURCE=glim but no PMT policy is active; GLIM vision ignored')
             return
         from .glim_elevation import GlimVisionCache
+        from nav_msgs.msg import Odometry
         self._glim_cache = GlimVisionCache()
-        self._glim_gt_imu = None
-        self._glim_imu_poses = {}
+        self._glim_gt_history = []       # (stamp_ns, pos, yaw), stamp-ordered
+        self._glim_imu_poses = {}        # key -> (stamp_ns, pos, yaw) latest
         self._glim_bad_clouds = 0
+        self._glim_points_seen = 0
+        self._glim_pose_seen = {'map': 0, 'odom': 0}
+        self._glim_best_skew_ms = None
         self.create_subscription(PointCloud2, '/glim_ros/aligned_points',
                                  self._on_glim_aligned_points, 10)
         self.create_subscription(PoseStamped, '/g1/ground_truth/imu_pose',
                                  self._on_gt_imu_pose, 10)
-        self.create_subscription(PoseStamped, '/glim_ros/odom',
-                                 lambda m: self._on_glim_imu_pose('odom', m), 10)
-        self.create_subscription(PoseStamped, '/glim_ros/pose',
-                                 lambda m: self._on_glim_imu_pose('map', m), 10)
+        self.create_subscription(Odometry, '/glim_ros/odom',
+                                 self._on_glim_odom, 10)
+        self.create_subscription(
+            PoseStamped, '/glim_ros/pose',
+            lambda m: self._on_glim_imu_pose('map', m.pose,
+                                             stamp_ns=self._pose_stamp_ns(m)), 10)
         self.sim.pmt.glim_vision_provider = self._glim_vision_scan
         self.get_logger().info(
             'D4 GLIM vision enabled: policy grid from /glim_ros/aligned_points '
@@ -265,10 +281,10 @@ class G1SimNode(Node):
         return int(msg.header.stamp.sec) * 1_000_000_000 + int(msg.header.stamp.nanosec)
 
     @staticmethod
-    def _pose_pos_yaw(msg):
+    def _pose_pos_yaw(pose):
         from .glim_elevation import yaw_from_quat_wxyz
-        p = msg.pose.position
-        q = msg.pose.orientation
+        p = pose.position
+        q = pose.orientation
         return (np.array([p.x, p.y, p.z], dtype=np.float64),
                 yaw_from_quat_wxyz([q.w, q.x, q.y, q.z]))
 
@@ -281,38 +297,73 @@ class G1SimNode(Node):
                 self.get_logger().warning(
                     f'Rejected undecodable GLIM cloud #{self._glim_bad_clouds}')
             return
+        if self._glim_points_seen == 0:
+            self.get_logger().info(
+                f'GLIM vision: aligned_points flowing (frame={msg.header.frame_id!r}, '
+                f'first cloud {xyz.shape[0]} points)')
+        self._glim_points_seen += 1
         self._glim_cache.add_points(xyz, msg.header.frame_id)
         self._maybe_set_glim_alignment()
+        if (self._glim_cache.alignment is None
+                and self._glim_points_seen % 1000 == 0):
+            best = ('none yet' if self._glim_best_skew_ms is None
+                    else f'{self._glim_best_skew_ms:.1f} ms')
+            self.get_logger().warning(
+                'GLIM vision alignment still pending: '
+                f'points_msgs={self._glim_points_seen} '
+                f'pose_msgs={self._glim_pose_seen} '
+                f'gt buffered={len(self._glim_gt_history)} best_skew={best}')
 
     def _on_gt_imu_pose(self, msg):
-        pos, yaw = self._pose_pos_yaw(msg)
-        self._glim_gt_imu = (self._pose_stamp_ns(msg), pos, yaw)
+        pos, yaw = self._pose_pos_yaw(msg.pose)
+        self._glim_gt_history.append((self._pose_stamp_ns(msg), pos, yaw))
+        # Prune to a 30 s stamp window (GLIM lag is well under this);
+        # stamps arrive monotonic, so drop from the front.
+        cutoff = self._glim_gt_history[-1][0] - 30_000_000_000
+        while self._glim_gt_history and self._glim_gt_history[0][0] < cutoff:
+            self._glim_gt_history.pop(0)
         self._maybe_set_glim_alignment()
 
-    def _on_glim_imu_pose(self, key, msg):
-        pos, yaw = self._pose_pos_yaw(msg)
-        self._glim_imu_poses[key] = (self._pose_stamp_ns(msg), pos, yaw)
-        self._maybe_set_glim_alignment()
+    def _on_glim_odom(self, msg):
+        self._on_glim_imu_pose('odom', msg.pose.pose,
+                               stamp_ns=self._pose_stamp_ns(msg))
 
-    def _maybe_set_glim_alignment(self):
+    def _on_glim_imu_pose(self, key, pose, stamp_ns):
+        pos, yaw = self._pose_pos_yaw(pose)
+        self._glim_imu_poses[key] = (int(stamp_ns), pos, yaw)
+        self._glim_pose_seen[key] = self._glim_pose_seen.get(key, 0) + 1
+        self._maybe_set_glim_alignment(key)
+
+    def _maybe_set_glim_alignment(self, preferred_key=None):
         cache = getattr(self, '_glim_cache', None)
-        if cache is None or cache.alignment is not None or self._glim_gt_imu is None:
+        if cache is None or cache.alignment is not None or not self._glim_gt_history:
             return
-        key = 'map' if 'map' in cache.frame_id else 'odom'
-        pair = self._glim_imu_poses.get(key)
-        if pair is None:
+        from .glim_elevation import PlanarAlignment, nearest_stamp_index
+        frame = cache.frame_id or ''
+        keys = ['map', 'odom'] if 'map' in frame else ['odom', 'map']
+        if preferred_key in keys:
+            keys = [preferred_key] + [k for k in keys if k != preferred_key]
+        stamps = [h[0] for h in self._glim_gt_history]
+        for key in keys:
+            pair = self._glim_imu_poses.get(key)
+            if pair is None:
+                continue
+            idx, skew_ns = nearest_stamp_index(stamps, pair[0])
+            if idx is None:
+                continue
+            skew_ms = skew_ns / 1e6
+            if self._glim_best_skew_ms is None or skew_ms < self._glim_best_skew_ms:
+                self._glim_best_skew_ms = skew_ms
+            if skew_ns > 50_000_000:
+                continue
+            gt = self._glim_gt_history[idx]
+            alignment = PlanarAlignment.from_pairs(pair[1], pair[2], gt[1], gt[2])
+            cache.set_alignment(alignment)
+            self.get_logger().info(
+                f'GLIM vision alignment set (frame={cache.frame_id or key}, '
+                f'skew={skew_ms:.1f} ms, yaw_off={alignment.yaw_offset:.3f}, '
+                f't=({alignment.tx:.3f}, {alignment.ty:.3f}, {alignment.tz:.3f}))')
             return
-        skew_ns = abs(pair[0] - self._glim_gt_imu[0])
-        if skew_ns > 50_000_000:
-            return
-        from .glim_elevation import PlanarAlignment
-        alignment = PlanarAlignment.from_pairs(
-            pair[1], pair[2], self._glim_gt_imu[1], self._glim_gt_imu[2])
-        cache.set_alignment(alignment)
-        self.get_logger().info(
-            f'GLIM vision alignment set (frame={cache.frame_id or key}, '
-            f'skew={skew_ns / 1e6:.1f} ms, yaw_off={alignment.yaw_offset:.3f}, '
-            f't=({alignment.tx:.3f}, {alignment.ty:.3f}, {alignment.tz:.3f}))')
 
     def _glim_vision_scan(self, torso_pos_sim, torso_yaw_sim):
         cache = getattr(self, '_glim_cache', None)

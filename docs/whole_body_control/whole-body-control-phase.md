@@ -3494,3 +3494,38 @@ default-on for PMT (diag + glim-viz runners; node setdefault when
 G1_PMT_POLICY is set; explicit =0/--no-collision-port opts out).
 Next: Mars scan-control diag, then --glim-vision, then blind
 comparison; numeric + video evidence required before D4 is complete.
+
+### 2026-12-09 note (D4 comparator parity + Mars fall + GLIM alignment never set)
+
+Comparator (g1 601 steps vs mjlab 201): steps 0-130 xy_err <= 0.024 m,
+joint_rms <= 0.009, step 1 identical ((+0.008,+0.006) both). Divergence
+onset ~step 140 (jv_rms 1.47), xy_err 0.78 by step 200 -- residual slow
+drift after ~2.8 s, but g1_sim stays upright the full 12 s. Plants are
+now initially equivalent; the qvel fix closed the step-1 fault.
+
+Mars scan-control diag (port on): walked ~2.4 m then pitch-over fall
+at 2.70 s. t=0 ncon=0 (flat: 5) -- spawn airborne: the stand-keyframe
+feet anchor (~z 0) sits ~9 cm above Mars terrain at the origin (scan0
+mean height 0.87 vs flat 0.78; root z settles 0.63-0.70 vs flat
+0.73-0.79). Fix: terrain-aware spawn dz in pmt_policy (raycast below
+the lowest foot in the constructor; correction only when terrain
+deviates >1 cm from stand foot level, so the proven flat anchor is
+unchanged -- verified: flat terrain=0.0 no correction, synthetic
+lowered floor -0.09 exact). ncon spikes to 35-50 on Mars (flat <=22)
+remain noted; watch after the spawn fix.
+
+GLIM viz run: no "GLIM vision alignment set" line -- the policy ran
+on blind fallback the whole run. Two wiring bugs in node.py's D4
+setup (glim_ros2 rviz_viewer at pinned dc567a1): (1) /glim_ros/odom
+is nav_msgs/Odometry, but the node subscribed PoseStamped -- never
+fires, and GLIM skips publishing odom with no matching-type
+subscription; (2) alignment compared latest-GT vs latest-GLIM stamps,
+but GLIM pose stamps are scan times published after estimation lag,
+so skew exceeds 50 ms permanently. Fixes: Odometry subscription;
+buffered GT history (30 s stamp window) with nearest-stamp matching
+(nearest_stamp_index in glim_elevation.py, unit-tested); first-cloud
+log + rate-limited pending diagnostics (counts + best skew).
+aligned_points frame_id is "map"; /glim_ros/pose is PoseStamped in
+"map" -- that path's types were correct. Next: rerun Mars diag
+(expect dz ~-0.09, ncon>0 at t=0), then GLIM viz (expect
+"alignment set" + walking), then blind comparison.

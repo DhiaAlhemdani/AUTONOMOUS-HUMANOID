@@ -674,6 +674,43 @@ def _foot_min_z(model: mujoco.MjModel, data: mujoco.MjData):
     return best
 
 
+def _terrain_z_below_lowest_foot(model: mujoco.MjModel,
+                                 data: mujoco.MjData):
+    """Terrain surface z below the lowest foot sphere at the spawn pose.
+
+    Same geom selection as _foot_min_z; raycast straight down with the
+    construction-time group split (terrain = group 1, cf. vision_scan).
+    Returns None on miss (caller keeps the foot-height dz rule).
+    """
+    best_xy = None
+    best_bottom = None
+    for bname in ("left_ankle_roll_link", "right_ankle_roll_link"):
+        bid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, bname)
+        if bid < 0:
+            continue
+        for g in range(model.ngeom):
+            if int(model.geom_bodyid[g]) != bid:
+                continue
+            if int(model.geom_type[g]) != int(mujoco.mjtGeom.mjGEOM_SPHERE):
+                continue
+            bottom = float(data.geom_xpos[g, 2] - model.geom_size[g, 0])
+            if best_bottom is None or bottom < best_bottom:
+                best_bottom = bottom
+                best_xy = (float(data.geom_xpos[g, 0]),
+                           float(data.geom_xpos[g, 1]))
+    if best_xy is None:
+        return None
+    geomgroup = np.zeros(6, dtype=np.uint8)
+    geomgroup[1] = 1  # terrain group (construction-time split)
+    origin = np.array([best_xy[0], best_xy[1], best_bottom + 1.0])
+    gid = np.zeros(1, dtype=np.int32)
+    dist = float(mujoco.mj_ray(model, data, origin,
+                               np.array([0.0, 0.0, -1.0]), geomgroup, 1, -1, gid))
+    if dist < 0.0 or dist > 2.0:
+        return None
+    return float(best_bottom + 1.0 - dist)
+
+
 def vision_scan(model: mujoco.MjModel, data: mujoco.MjData, torso_id: int,
                 blind: bool = False) -> np.ndarray:
     """PMT ``height_scan_for_vision`` replica -> flat float32 [374].
@@ -1147,6 +1184,7 @@ class PmtTrackingPolicy:
             - np.arctan2(_clip0_R[1, 0], _clip0_R[0, 0]))
         mujoco.mj_forward(model, self.data)
         _feet_spawn = _foot_min_z(model, self.data)
+        _terrain_spawn = _terrain_z_below_lowest_foot(model, self.data)
         # FK the raw clip frame-0 pose to measure its stance-foot height
         # (temporary qpos overwrite; _apply_clip_pose below rewrites all
         # of qpos/qvel before anything steps).
@@ -1161,6 +1199,16 @@ class PmtTrackingPolicy:
         _feet_clip = _foot_min_z(model, self.data)
         if _feet_spawn is not None and _feet_clip is not None:
             self._root_dz = float(_feet_spawn - _feet_clip)
+            # Terrain-aware spawn: the stand-keyframe feet sit at z~=0,
+            # but Mars terrain at the origin is ~9 cm lower, so the
+            # feet-level rule spawned the robot airborne (Mars diag
+            # t=0 ncon=0 vs flat ncon=5) and it dropped onto the
+            # heightfield. Plant the clip stance foot on the terrain
+            # instead -- only when terrain deviates >1 cm from the
+            # stand foot level, so the proven flat anchor is unchanged.
+            if (_terrain_spawn is not None
+                    and abs(_terrain_spawn - _feet_spawn) > 0.01):
+                self._root_dz = float(_terrain_spawn - _feet_clip)
         else:
             self._root_dz = float(self._spawn_root_pos[2]
                                   - self._clip_root0[2])
@@ -1169,7 +1217,7 @@ class PmtTrackingPolicy:
               f"{np.round(self._clip_root0, 3).tolist()} yaw_off="
               f"{np.degrees(self._root_yaw_off):.1f}deg dz="
               f"{self._root_dz:+.3f} (foot_min spawn={_feet_spawn} "
-              f"clip0={_feet_clip})", flush=True)
+              f"clip0={_feet_clip} terrain_spawn={_terrain_spawn})", flush=True)
         self._apply_clip_pose(0)
         if self._vision:
             # mjlab reset phase: MotionCommand resamples the robot at

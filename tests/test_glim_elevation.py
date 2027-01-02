@@ -14,6 +14,7 @@ from g1_sim.glim_elevation import (
     GlimVisionCache,
     PlanarAlignment,
     decode_pointcloud2_xyz,
+    nearest_stamp_index,
     vision_from_points,
     yaw_from_quat_wxyz,
 )
@@ -131,6 +132,19 @@ class CacheTest(unittest.TestCase):
         self.assertTrue(cache.set_alignment(a1))
         self.assertFalse(cache.set_alignment(a2))
         self.assertIs(cache.alignment, a1)
+
+
+class NearestStampTest(unittest.TestCase):
+    def test_nearest_and_skew(self):
+        stamps = [0, 25_000_000, 50_000_000, 100_000_000]
+        self.assertEqual(nearest_stamp_index(stamps, 26_000_000), (1, 1_000_000))
+        self.assertEqual(nearest_stamp_index(stamps, 90_000_000), (3, 10_000_000))
+        self.assertEqual(nearest_stamp_index(stamps, -5), (0, 5))
+        self.assertEqual(nearest_stamp_index([], 10), (None, None))
+        # Late GLIM stamp arriving after GT advanced: nearest is in the
+        # past of the buffer, not the newest entry.
+        idx, skew = nearest_stamp_index(stamps, 52_000_000)
+        self.assertEqual((idx, skew), (2, 2_000_000))
 
 
 if __name__ == "__main__":
