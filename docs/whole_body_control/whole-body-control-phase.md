@@ -3529,3 +3529,33 @@ aligned_points frame_id is "map"; /glim_ros/pose is PoseStamped in
 "map" -- that path's types were correct. Next: rerun Mars diag
 (expect dz ~-0.09, ncon>0 at t=0), then GLIM viz (expect
 "alignment set" + walking), then blind comparison.
+
+### 2026-12-09 note (Mars diag fall 10.10 s; GLIM starved by PMT geom-group split -- swapped)
+
+Mars scan-control after the terrain-dz fix (dz=-0.089,
+terrain_spawn=-0.086): walks ~4 s / ~3.2 m, stalls near (3.17, 1.50)
+around 4-6 s, tracking error grows (trk_anchor peak 1.8 m at 8.5 s),
+pitch/roll excursions grow after 8 s, falls at 10.10 s. Spawn fix
+confirmed (was 2.70 s); the late Mars divergence stays open
+(heightfield contact quality / terrain following; ncon spikes 35-65
+vs flat <=22 persist). Next Mars step after GLIM: --dump-traj diag
+and compare root z vs terrain height along the path.
+
+GLIM viz still received no aligned_points (new first-cloud log
+absent; adapter empty-skip count climbed steadily; "waiting for
+odometry estimation" at exit is benign GlimROS::wait() logging).
+Root cause: the PMT constructor's geom-group split put terrain in
+group 1, but the simulated LiDAR raycasts with mask {0, 2}
+(lidar.py) -- every scan came back empty and GLIM starved; the
+topic-type/stamp fixes never got data to work with. Sandbox raycast
+check (menagerie stand, downward rays): lidar hits 0/50 under the
+terrain=1 split, 50/50 after swapping (terrain=0, robot=1);
+vision_scan mask follows the terrain group (now {0}) and stays
+50/50. Fix: swapped split assignment in pmt_policy + vision_scan
+and spawn-terrain-raycast masks to group 0; source-contract test
+added (test_geom_group_split_keeps_lidar_mask_working); terrain
+helper + vision_scan re-validated under the swapped split (flat
+terrain 0.0, lowered floor -0.09 exact). Diag's own _foot_clearances
+flip/restore is independent and unaffected. Next: GLIM viz rerun
+(expect "aligned_points flowing" + "alignment set" + walking),
+then blind comparison.

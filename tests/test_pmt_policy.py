@@ -416,5 +416,23 @@ def test_freejoint_qvel_convention_mujoco():
     assert "root_R.T @ data.qvel[base:base + 3]" in src
     assert "qvel[bd:bd + 3] = _lv" in src
     assert "qvel[bd + 3:bd + 6] = R.T @ _av" in src
+
+
+def test_geom_group_split_keeps_lidar_mask_working():
+    # Construction-time group split must leave terrain in group 0:
+    # MultiLidar raycasts with mask {0, 2} (lidar.py), so terrain=1
+    # made every simulated LiDAR scan empty (adapter skipped all
+    # scans; GLIM never produced aligned_points in viz runs).
+    # vision_scan and the spawn terrain raycast select group 0 only;
+    # robot-body geoms with group < 2 go to group 1. Sandbox raycast
+    # check (menagerie stand): lidar hits 0/50 with terrain=1+mask{0,2},
+    # 50/50 with terrain=0; vision 50/50 with mask{0} after the swap.
+    src = (
+        Path(__file__).resolve().parents[1]
+        / "src/g1_sim/g1_sim/pmt_policy.py"
+    ).read_text()
+    assert "model.geom_group[g] = 1 if bname in robot_bodies else 0" in src
+    assert src.count("geomgroup[0] = 1") == 2  # vision_scan + spawn terrain ray
+    assert "geomgroup[1]" not in src
     tea = src.split("def _update_teacher")[1].split("def _update_vision")[0]
     assert "teacher_action_target(self.clip" in tea

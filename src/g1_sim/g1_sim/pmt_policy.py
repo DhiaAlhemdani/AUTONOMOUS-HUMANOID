@@ -679,7 +679,7 @@ def _terrain_z_below_lowest_foot(model: mujoco.MjModel,
     """Terrain surface z below the lowest foot sphere at the spawn pose.
 
     Same geom selection as _foot_min_z; raycast straight down with the
-    construction-time group split (terrain = group 1, cf. vision_scan).
+    construction-time group split (terrain = group 0, cf. vision_scan).
     Returns None on miss (caller keeps the foot-height dz rule).
     """
     best_xy = None
@@ -701,7 +701,7 @@ def _terrain_z_below_lowest_foot(model: mujoco.MjModel,
     if best_xy is None:
         return None
     geomgroup = np.zeros(6, dtype=np.uint8)
-    geomgroup[1] = 1  # terrain group (construction-time split)
+    geomgroup[0] = 1  # terrain group (construction-time split)
     origin = np.array([best_xy[0], best_xy[1], best_bottom + 1.0])
     gid = np.zeros(1, dtype=np.int32)
     dist = float(mujoco.mj_ray(model, data, origin,
@@ -719,8 +719,8 @@ def vision_scan(model: mujoco.MjModel, data: mujoco.MjData, torso_id: int,
     yaw-aligned on torso_link; flat order y-major (IsaacLab ordering="xy":
     outer loop y over 11 samples, inner loop x over 17). Per cell:
     ray from (torso_xy + R_yaw.(x, y), torso_z + 20) straight down against
-    terrain geoms only (geom groups are split at construction: robot = 0,
-    terrain = 1); rel_h = torso_z - hit_z = dist - 20, clip +-3; validity =
+    terrain geoms only (geom groups are split at construction: robot = 1,
+    terrain = 0); rel_h = torso_z - hit_z = dist - 20, clip +-3; validity =
     hit within max_distance 30 (no hit -> fill hit_z=30, mask 0).
     ``blind=True`` = ``zero_height_scan_for_vision`` (heights 0, mask 1).
     """
@@ -737,7 +737,7 @@ def vision_scan(model: mujoco.MjModel, data: mujoco.MjData, torso_id: int,
     c, s = np.cos(yaw), np.sin(yaw)
     origin_z = float(pos[2]) + 20.0
     geomgroup = np.zeros(6, dtype=np.uint8)
-    geomgroup[1] = 1  # terrain group (robot geoms are group 0)
+    geomgroup[0] = 1  # terrain group (robot geoms are group 1)
     heights = np.empty(n, dtype=np.float64)
     mask = np.ones(n, dtype=np.float64)
     pnt = np.zeros(3, dtype=np.float64)
@@ -1124,20 +1124,26 @@ class PmtTrackingPolicy:
             self._vision = kind == "vision"
             if self._vision:
                 # Terrain-only raycasts: split geom groups like IsaacLab
-                # mesh_prim_paths=["/World/terrain"] - robot bodies group 0,
-                # everything else (floor/terrain) group 1. Render/collision
+                # mesh_prim_paths=["/World/terrain"] - robot bodies group 1,
+                # everything else (floor/terrain) group 0. Render/collision
                 # unaffected (contype/conaffinity untouched).
                 # Visual/render geoms (group >= 2, e.g. Menagerie visual
                 # meshes picked by robot_visual.RobotVisuals) keep their
-                # group: the raycast mask admits only group 1, so they are
+                # group: the raycast masks admit only group 0, so they are
                 # excluded either way - overwriting them broke RobotVisuals
                 # ("No visual mesh geoms in G1 model" at node startup).
+                # Terrain in group 0 (not 1) also keeps the simulated
+                # LiDAR raycast mask {0, 2} (lidar.py) working: terrain=1
+                # made every LiDAR scan empty and starved GLIM in viz
+                # runs (sandbox raycast check: lidar hits 0/50 with
+                # terrain=1, 50/50 with terrain=0; vision 50/50 either
+                # way with its mask following the terrain group).
                 robot_bodies = set(BFS_BODIES)
                 for g in range(model.ngeom):
                     if int(model.geom_group[g]) >= 2:
                         continue
                     bname = model.body(model.geom_bodyid[g]).name or ""
-                    model.geom_group[g] = 0 if bname in robot_bodies else 1
+                    model.geom_group[g] = 1 if bname in robot_bodies else 0
 
         self._frame = 0
         self._last_frame = 0
