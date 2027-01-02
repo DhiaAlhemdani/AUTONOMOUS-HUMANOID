@@ -3896,3 +3896,38 @@ fallen spawns (prone/supine/side x yaw x jitter) -> fall-detect +
 handover in pmt_policy, walking regression checked. No candidates
 -> decision point on synthesizing a reference clip from a captured/
 optimized get-up performance. Scan output to be pasted by owner.
+
+### 2026-12-09 note (get-up dataset scan RESULT: 99 floor->stand candidates)
+
+Owner ran `scan_getup_segments.py scan` on the local LAFAN1/G1 set
+(`~/g1_pmt/qingxin_bfm/lafan1_g1_npz`, 24 clips): schema-compatible
+(no adaptation needed). **TOTAL: 99 get-up candidates.** All in the
+fallAndGetUp clips plus 7 in walk3:
+
+| clip | get-up candidates | classes present |
+|---|---|---|
+| fallAndGetUp1_subject1 | 18 | supine, prone |
+| fallAndGetUp1_subject4 | 17 | prone, supine, sit/kneel (median-z WARN = mostly-floor clip, standing z_max 0.80) |
+| fallAndGetUp1_subject5 | 20 | supine, prone, sit/kneel |
+| fallAndGetUp2_subject2 | 15 | supine, prone, **side**, sit/kneel |
+| fallAndGetUp2_subject3 | 15 | supine, prone, sit/kneel |
+| fallAndGetUp3_subject1 | 7 | prone, sit/kneel, side |
+| walk3_subject1 | 5 | sit/kneel |
+| walk3_subject3 / subject4 | 1 + 1 | sit/kneel / supine (edge/long-sit, likely unusable) |
+| run/sprint/walk1/walk2/walk4 clips | 0 | — (negative control: scanner does not fire on walking) |
+
+Segment durations 2.5-16 s (most 4-7 s); down-segment counterparts
+also reported. Some overlapping duplicate detections of the same
+rise (pool needs curation). Data-sourcing question CLOSED: real
+mocap floor->stand segments exist for every fall class; no clip
+synthesis needed.
+
+Next (M1 probe): extract curated pool (`auto --max-per-clip 25`),
+pick clean short segments (supine: fallAndGetUp1_subject1
+5.46-10.84 s; prone: same clip 21.56-26.50 s; side:
+fallAndGetUp2_subject2 47.28-53.12 s), convert via
+pmt_npz_to_mjlab (FK check catches joint-order mismatch), then
+probe-train: warm-start jointrw9 (stock tracking env) + joint
+reward (mjlab_train_joint recipe), sampling=start on a get-up
+segment; eval = stand-up from fallen spawn + cross-class spawns.
+Metrics recorded per standing rule.
