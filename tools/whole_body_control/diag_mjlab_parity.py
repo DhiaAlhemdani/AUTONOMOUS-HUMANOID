@@ -94,7 +94,7 @@ def main() -> int:
 
     env = ManagerBasedRlEnv(cfg=cfg, device="cpu")
     unwrapped = env.unwrapped
-    obs, _ = env.reset()
+    obs = env.reset()[0]
     cmd = unwrapped.command_manager.get_term("motion")
     print(f"[parity] reset time_steps={cmd.time_steps.tolist()} "
           f"obs groups={ {k: tuple(v.shape) for k, v in obs.items()} }",
@@ -145,8 +145,12 @@ def main() -> int:
     for i in range(args.steps):
         t = int(cmd.time_steps[0].item())
         a = (jp_clip[t] - default) / scale
-        obs, _rew, done, _extras = env.step(
-            torch.tensor(a, dtype=torch.float32).unsqueeze(0))
+        _out = env.step(torch.tensor(a, dtype=torch.float32).unsqueeze(0))
+        obs = _out[0]
+        if len(_out) == 5:      # (obs, rew, terminated, truncated, extras)
+            done = _out[2] | _out[3]
+        else:                   # (obs, rew, done, extras)
+            done = _out[2]
         if i % 25 == 0 or i == args.steps - 1:
             pos = robot.data.root_link_pos_w[0].detach().cpu().numpy()
             quat = robot.data.root_link_quat_w[0].detach().cpu().numpy()
