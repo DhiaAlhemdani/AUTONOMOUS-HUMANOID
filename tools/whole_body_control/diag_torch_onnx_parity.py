@@ -49,6 +49,20 @@ def _resolve_checkpoint(path: str) -> str:
             raise FileNotFoundError(f"no model_*.pt checkpoint in {path}")
         return max(candidates)[1]
     if not os.path.isfile(path):
+        # Fallback: search the d4b_vision log tree by basename (run dirs
+        # nest checkpoints as <run>/<timestamp>/model_*.pt).
+        import glob
+
+        base = os.path.basename(path)
+        hits = sorted(glob.glob(
+            os.path.expanduser("~/PMT/logs/rsl_rl/d4b_vision/**/" + base),
+            recursive=True))
+        if len(hits) == 1:
+            return hits[0]
+        if hits:
+            raise FileNotFoundError(
+                f"checkpoint {path} not found; basename matches multiple "
+                f"files:\n" + "\n".join(hits))
         raise FileNotFoundError(f"checkpoint not found: {path}")
     return path
 

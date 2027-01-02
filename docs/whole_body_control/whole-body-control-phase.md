@@ -3404,3 +3404,21 @@ torch->ONNX export parity on the identical feed vs g1_sim
 rollout plant dynamics. Added `diag_torch_onnx_parity.py`
 (checkpoint vs exported ONNX on the frame-1 dump) and a mjlab
 `--mode onnx` rollout of the exported ONNX in the training plant.
+
+### 2026-12-09 note (D4 same ONNX survives 12 s in mjlab -- g1_sim plant convicted; collision-geometry port added)
+
+Laptop mjlab `--mode onnx`: the exported ONNX survived the full
+600 steps / 12 s with no termination, step-0 action vector
+identical to g1_sim's (absmax 3.87 @ joint25). Same feed, same
+ONNX, same action mapping -- only the plant differs, so the
+g1_sim rollout plant is the remaining fault. (The torch-parity
+script's assumed checkpoint path did not exist on the laptop;
+basename search fallback added.) Plant diff vs mjlab G1: Menagerie
+`g1.xml` collides whole-body convex meshes + four 5 mm foot
+spheres per foot; mjlab `g1.xml` uses simplified capsules --
+seven 1 cm-radius foot capsules per foot plus body capsules
+(FULL_COLLISION condim/priority/friction). Added gated spec-level
+port `G1_PMT_COLLISION_PORT=1` in simulation.py (disable group-3
+robot geoms, add the 33 mjlab collision geoms + contact excludes;
+33 active geoms, stand contacts feet-only locally) and diag
+runner flag `--collision-port`. Next: flat diag with the port.

@@ -10,6 +10,133 @@ import numpy as np
 
 from .scene import FEATURE_RICH_BOXES, MAPPING_BOXES, SLAM_WALL_TILES
 
+# mjlab G1 collision set (asset_zoo/robots/unitree_g1/xmls/g1.xml +
+# FULL_COLLISION in g1_constants.py): simplified capsules/spheres instead
+# of Menagerie's whole-body collision meshes. The foot difference is the
+# big one: seven 1 cm-radius capsules per foot here vs four 5 mm spheres
+# in Menagerie g1.xml. Gated by G1_PMT_COLLISION_PORT=1 (diagnostic until
+# the flat rollout proves it; see phase doc D4 plant bisect).
+_MJLAB_COLLISION_SPHERES = (
+    ("pelvis_collision", "pelvis", 0.07, (0.0, 0.0, -0.08)),
+    ("head_collision", "torso_link", 0.06, (0.0, 0.0, 0.43)),
+)
+_MJLAB_COLLISION_CAPSULES = (
+    ("left_hip_collision", "left_hip_roll_link", 0.06,
+     (0.02, 0.0, 0.0, 0.02, 0.0, -0.08)),
+    ("left_thigh_collision", "left_hip_yaw_link", 0.055,
+     (0.0, 0.0, -0.03, -0.06, 0.0, -0.17)),
+    ("left_shin_collision", "left_knee_link", 0.045,
+     (0.01, 0.0, 0.0, 0.01, 0.0, -0.15)),
+    ("left_linkage_brace_collision", "left_knee_link", 0.03,
+     (0.01, 0.0, -0.2, 0.01, 0.0, -0.28)),
+    ("left_foot1_collision", "left_ankle_roll_link", 0.01,
+     (0.1, -0.026, -0.025, 0.05, -0.027, -0.025)),
+    ("left_foot2_collision", "left_ankle_roll_link", 0.01,
+     (-0.044, -0.018, -0.025, 0.123, -0.018, -0.025)),
+    ("left_foot3_collision", "left_ankle_roll_link", 0.01,
+     (-0.052, -0.01, -0.025, 0.13, -0.01, -0.025)),
+    ("left_foot4_collision", "left_ankle_roll_link", 0.01,
+     (-0.054, 0.0, -0.025, 0.132, 0.0, -0.025)),
+    ("left_foot5_collision", "left_ankle_roll_link", 0.01,
+     (-0.052, 0.01, -0.025, 0.13, 0.01, -0.025)),
+    ("left_foot6_collision", "left_ankle_roll_link", 0.01,
+     (-0.044, 0.018, -0.025, 0.123, 0.018, -0.025)),
+    ("left_foot7_collision", "left_ankle_roll_link", 0.01,
+     (0.1, 0.026, -0.025, 0.05, 0.026, -0.025)),
+    ("right_hip_collision", "right_hip_roll_link", 0.06,
+     (0.02, 0.0, 0.0, 0.02, 0.0, -0.08)),
+    ("right_thigh_collision", "right_hip_yaw_link", 0.055,
+     (0.0, 0.0, -0.03, -0.06, 0.0, -0.17)),
+    ("right_shin_collision", "right_knee_link", 0.045,
+     (0.01, 0.0, 0.0, 0.01, 0.0, -0.15)),
+    ("right_linkage_brace_collision", "right_knee_link", 0.03,
+     (0.01, 0.0, -0.2, 0.01, 0.0, -0.28)),
+    ("right_foot1_collision", "right_ankle_roll_link", 0.01,
+     (0.1, -0.026, -0.025, 0.05, -0.026, -0.025)),
+    ("right_foot2_collision", "right_ankle_roll_link", 0.01,
+     (-0.044, -0.018, -0.025, 0.123, -0.018, -0.025)),
+    ("right_foot3_collision", "right_ankle_roll_link", 0.01,
+     (-0.052, -0.01, -0.025, 0.13, -0.01, -0.025)),
+    ("right_foot4_collision", "right_ankle_roll_link", 0.01,
+     (-0.054, 0.0, -0.025, 0.132, 0.0, -0.025)),
+    ("right_foot5_collision", "right_ankle_roll_link", 0.01,
+     (-0.052, 0.01, -0.025, 0.13, 0.01, -0.025)),
+    ("right_foot6_collision", "right_ankle_roll_link", 0.01,
+     (-0.044, 0.018, -0.025, 0.123, 0.018, -0.025)),
+    ("right_foot7_collision", "right_ankle_roll_link", 0.01,
+     (0.1, 0.026, -0.025, 0.05, 0.026, -0.025)),
+    ("torso_collision", "torso_link", 0.09,
+     (0.01, 0.0, 0.08, 0.01, 0.0, 0.2)),
+    ("left_shoulder_yaw_collision", "left_shoulder_yaw_link", 0.035,
+     (0.0, 0.0, -0.08, 0.0, 0.0, 0.05)),
+    ("left_elbow_yaw_collision", "left_elbow_link", 0.035,
+     (-0.01, 0.0, -0.01, 0.08, 0.0, -0.01)),
+    ("left_wrist_collision", "left_wrist_pitch_link", 0.035,
+     (-0.01, 0.0, 0.0, 0.06, 0.0, 0.0)),
+    ("left_hand_collision", "left_wrist_yaw_link", 0.035,
+     (0.07, 0.0, 0.0, 0.15, -0.02, 0.0)),
+    ("right_shoulder_yaw_collision", "right_shoulder_yaw_link", 0.035,
+     (0.0, 0.0, -0.08, 0.0, 0.0, 0.05)),
+    ("right_elbow_yaw_collision", "right_elbow_link", 0.035,
+     (-0.01, 0.0, -0.01, 0.08, 0.0, -0.01)),
+    ("right_wrist_collision", "right_wrist_pitch_link", 0.035,
+     (-0.01, 0.0, 0.0, 0.06, 0.0, 0.0)),
+    ("right_hand_collision", "right_wrist_yaw_link", 0.035,
+     (0.07, 0.0, 0.0, 0.15, 0.02, 0.0)),
+)
+
+
+def _install_mjlab_collision_port(spec):
+    """Replace Menagerie collision meshes/spheres with mjlab capsules.
+
+    Visual geoms (group 2) stay untouched; only group-3 geoms on robot
+    bodies are disabled (kept in the model, contype/conaffinity=0). New
+    geoms mirror mjlab FULL_COLLISION: contype=conaffinity=1, feet
+    condim=3/priority=1/friction sliding 0.6, other body capsules
+    condim=1 (self-collision only, no friction cone).
+    """
+    disabled = 0
+    for body in spec.bodies:
+        if body.name == "world":
+            continue
+        for geom in body.geoms:
+            if int(geom.group) == 3:
+                geom.contype = 0
+                geom.conaffinity = 0
+                disabled += 1
+    for name, body_name, radius, pos in _MJLAB_COLLISION_SPHERES:
+        body = spec.body(body_name)
+        if body is None:
+            raise ValueError(f"collision port: missing body {body_name!r}")
+        body.add_geom(
+            name=name, type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[radius],
+            pos=list(pos), group=3, contype=1, conaffinity=1, condim=1,
+            priority=0, density=0.0)
+    for name, body_name, radius, fromto in _MJLAB_COLLISION_CAPSULES:
+        body = spec.body(body_name)
+        if body is None:
+            raise ValueError(f"collision port: missing body {body_name!r}")
+        is_foot = "foot" in name and name.endswith("_collision")
+        body.add_geom(
+            name=name, type=mujoco.mjtGeom.mjGEOM_CAPSULE, size=[radius],
+            fromto=list(fromto), group=3, contype=1, conaffinity=1,
+            condim=3 if is_foot else 1, priority=1 if is_foot else 0,
+            friction=[0.6, 0.005, 0.0001] if is_foot else [1.0, 0.005, 0.0001],
+            density=0.0)
+    # mjlab g1.xml contact excludes (adjacent-capsule overlaps at the
+    # pelvis/hip and elbow/wrist joints would otherwise self-collide).
+    for b1, b2 in (
+        ("pelvis", "left_hip_roll_link"),
+        ("pelvis", "right_hip_roll_link"),
+        ("left_elbow_link", "left_wrist_pitch_link"),
+        ("right_elbow_link", "right_wrist_pitch_link"),
+    ):
+        if spec.body(b1) is not None and spec.body(b2) is not None:
+            spec.add_exclude(bodyname1=b1, bodyname2=b2)
+    print(f"[g1_sim] mjlab collision port: disabled {disabled} group-3 "
+          f"geoms, added {len(_MJLAB_COLLISION_SPHERES) + len(_MJLAB_COLLISION_CAPSULES)} "
+          "mjlab collision geoms", flush=True)
+
 
 class G1Simulation:
     """Simulation modes: normal physics or a nonphysical mapping-only kinematic sweep."""
@@ -96,6 +223,8 @@ class G1Simulation:
                 self._mars_pad_top = install_mars_scene(spec)
             from .mars_foot_contact import configure_mars_foot_contacts
             configure_mars_foot_contacts(spec)
+            if os.environ.get('G1_PMT_COLLISION_PORT', '0') == '1':
+                _install_mjlab_collision_port(spec)
             self.model = spec.compile()
         else:
             self.model = mujoco.MjModel.from_xml_path(str(model_path))

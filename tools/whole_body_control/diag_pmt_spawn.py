@@ -103,6 +103,15 @@ def main() -> int:
           f"gains_mode={getattr(pol, 'gains_mode', None)} "
           f"root_qpos={np.round(data.qpos[:7], 3).tolist()} "
           f"mars_pad_top={sim._mars_pad_top}", flush=True)
+    _coll = [g for g in range(model.ngeom)
+             if (mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, g) or "")
+             .endswith("_collision") and int(model.geom_contype[g]) != 0]
+    _feet = [g for g in _coll
+             if "foot" in (mujoco.mj_id2name(
+                 model, mujoco.mjtObj.mjOBJ_GEOM, g) or "")]
+    print(f"DIAG_SPAWN collision_port={os.environ.get('G1_PMT_COLLISION_PORT', '0')} "
+          f"active_collision_geoms={len(_coll)} foot_capsules={len(_feet)} "
+          f"ngeom={model.ngeom}", flush=True)
     if pol is not None and args.ref_track:
         # Substitute exact feedforward actions: _update_vision applies
         # target = default + scale*a, so a = (q_ref(frame)-default)/scale
