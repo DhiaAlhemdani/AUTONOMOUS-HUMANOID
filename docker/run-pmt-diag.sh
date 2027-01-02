@@ -40,6 +40,7 @@ while (($#)); do
         --mode)    (($# >= 2)) || { echo '--mode requires a value.' >&2; exit 1; }; mode="$2"; shift 2 ;;
         --vision)  (($# >= 2)) || { echo '--vision requires a value.' >&2; exit 1; }; vision_source="$2"; shift 2 ;;
         --seconds) (($# >= 2)) || { echo '--seconds requires a value.' >&2; exit 1; }; seconds="$2"; shift 2 ;;
+        --ref-track) ref_track=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
     esac
