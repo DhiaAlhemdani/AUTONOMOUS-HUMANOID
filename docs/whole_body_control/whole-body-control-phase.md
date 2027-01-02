@@ -3875,3 +3875,24 @@ window 0.525, dones 0, anchor 1.057/3.464; terrain <=0.08:
 6. gated_startpolish_a + gated_follow_a: decided/held/cancelled,
    never launched (recorded here so they are not mistaken for
    missing results).
+
+### 2026-12-09 note (get-up policy kickoff; standing metrics rule)
+
+Owner standing rule (reaffirmed at registry compilation): recording
+metrics/results is as important as the work itself, to the end of
+the phase. Applied to every run from here: train-final block +
+full numeric eval + video verdict recorded in this doc at run time
+(not reconstructed later); anything not captured is flagged as a
+gap in the registry style (Appendix J pattern), never inferred.
+
+Get-up policy (separate policy, grafted_a untouched — decision
+recorded earlier): owner confirms required checkpoints and clips
+are on the laptop. Step 1 = dataset scan for floor->stand segments
+(`tools/whole_body_control/scan_getup_segments.py scan <root>`,
+recursive; raw/flat clips preferred, terrain-optimized clips are
+z-offset). Outcomes: candidates found -> `auto` extract ->
+validate playable -> Stage-1 teacher -> Stage-2 RL from randomized
+fallen spawns (prone/supine/side x yaw x jitter) -> fall-detect +
+handover in pmt_policy, walking regression checked. No candidates
+-> decision point on synthesizing a reference clip from a captured/
+optimized get-up performance. Scan output to be pasted by owner.
