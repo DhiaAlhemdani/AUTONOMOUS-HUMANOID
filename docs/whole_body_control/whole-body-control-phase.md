@@ -4068,3 +4068,17 @@ order: convert + FK (16 PASS expected) -> build supercip ->
 reset-offset smoke test -> train 8000 iters warm-start probe2
 model_67987. Exact curated filenames issued to owner
 2026-12-09 (chat log).
+
+Stage-1 prep (owner laptop, 2026-12-09): supercip built -
+16 clips x 675 frames = 10800 frames, offsets sidecar
+[0,675,...,10125] written. Reset-offset smoke: `_SuperClipMotionCommand`
+active in env manager table; across 6 resets of 16 envs every
+observed time_steps == segment_offset+1 (the +1 is one
+_update_command increment during reset completion; snippet's
+exact-equality assert did not allow it - cosmetic FAIL label,
+mechanism verified); random segments hit (0,1,3,5,6,7,10,12,13,15
+seen); anchor_z 0.417-0.622 (fallen spawns + stock
+joint_position_range jitter). SMOKE PASS by inspection. FK
+batch lines for the 14 newly converted clips requested before
+train launch (conversion count + supercip build confirmed;
+FK paste pending at time of writing).
