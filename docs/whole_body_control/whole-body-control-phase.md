@@ -3286,3 +3286,34 @@ anchored-ref zero phantom error (vs >1 m unanchored), source
 contract over all ref sites; PMT suites 56 passed. Sandbox cannot
 run the laptop docker stack (no model/clip/ONNX here) -- laptop
 rerun is the verification; paste the spawn-anchor line either way.
+
+### 2026-12-09 note (D4 full diagnosis, sandbox half: Mars plant falls even for stock passive stand; policy plumbing exact)
+
+Owner rerun after f054ef7: still instant collapse. Sandbox
+reproduction with Menagerie G1 + repo Mars heightfield (mujoco
+4.2.0), passive keyframe-ctrl holds (no policy):
+- flat + stock gains: stands 5 s. flat + PMT port gains: falls
+  ~2.0 s (known D2 E2/E3 soft-PD sag; policy must balance actively).
+- Mars hfield + stock: falls ~1.4 s BACKWARD (pitch-back grows
+  steadily; only ONE foot in contact after 0.2 s, 3-4 contacts vs 8
+  flat) -- invariant to spawn dz (9 cm drop vs feet planted), dt
+  (1/2/5 ms identical), and flattest 1 m patch. Stand COM x=+0.003
+  vs heel spheres x=-0.05: ~5 cm backward margin, so asymmetric
+  toe/heel contact tips it back. mars-g1-glim-current-image.md
+  already recorded locomotion "stationary falls" on this scene.
+- Eliminated: hfield orientation (collision rest heights match
+  row=y analytic + mesh raycast to ~1 cm at origin; origin patch
+  gentle 3-6%); scan geometry (mj_ray cannot hit hfields, but hits
+  the visual mesh accurately, 1 ms/scan; mesh-as-collision invalid
+  -- convex hull, falls through); dt/integrator; qpos anchoring and
+  obs anchoring (stub-ONNX + synthetic stand clip on real model:
+  _anchored_ref(0) == FK torso to 3e-8 m, vision update executes,
+  tracking ~0; PMT ctor forces dt=0.005/implicitfast/10 iters,
+  period_steps=4).
+- Remaining split (laptop-only): real policy on FLAT vs Mars.
+  New headless diag: tools/whole_body_control/diag_pmt_spawn.py +
+  docker/run-pmt-diag.sh (policy|hold x mars 0|1; logs spawn foot
+  clearances, action0 absmax, root trajectory, fall time). Flat
+  policy walks => Mars plant/contact is the blocker (fix spawn
+  handling/contact/spawn-spot, not D4 grid). Flat policy falls =>
+  policy/plumbing (action0/tracking lines discriminate).
