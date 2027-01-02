@@ -4082,3 +4082,13 @@ joint_position_range jitter). SMOKE PASS by inspection. FK
 batch lines for the 14 newly converted clips requested before
 train launch (conversion count + supercip build confirmed;
 FK paste pending at time of writing).
+
+Stage-1 FK batch (owner laptop, 2026-12-09): **16/16 PASS**
+fk_check_clip on converted curated clips (max err 1e-6 m, one
+2e-6; frames 189-642; longest = side fallAndGetUp2_subject2
+77.2-90.1 @642f < seg 675). Gate chain complete: convert -> FK
+-> supercip build -> offset smoke. Stage-1 train: warm-start
+probe2 model_67987 on getup_supercip.npz (sidecar offsets
+auto-detected), GETUP_JOINT_STD=1.0, GETUP_EPISODE_LENGTH_S=13.5,
+8000 iters, run getup_stage1. Results pending (train finals +
+per-class evals vs probe2 supine 0.6484 / prone 1.7059).
