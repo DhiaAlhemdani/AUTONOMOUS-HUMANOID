@@ -65,7 +65,8 @@ def main() -> int:
     n = min(len(rp_g), len(rp_m))
     print("[cmp] step t | root_g1 xy | root_mj xy | xy_err z_err | "
           "joint_rms joint_max | jv_rms")
-    for i in range(0, n, 10):
+    idxs = list(range(0, min(n, 12))) + list(range(20, n, 10))
+    for i in idxs:
         rp_err = rp_g[i] - rp_m[i]
         dq = q_g[i] - q_m[i]
         dqv = qv_g[i] - qv_m[i]
