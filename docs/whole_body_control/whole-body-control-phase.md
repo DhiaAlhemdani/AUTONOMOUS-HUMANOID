@@ -3178,3 +3178,45 @@ recipe otherwise (~30 min) + numeric eval. Probe walks (ratio
 Probe shuffles => (b): retrain with wider anchor kernel
 (G1_PMT_GLOBAL_ANCHOR_STD) and/or anchor XY-drift termination
 (G1_PMT_ANCHOR_XY_THRESH), both existing trainer levers.
+
+### 2026-12-09 note (D4: GLIM-sourced elevation grid wired into g1_sim policy; staged pipeline parked)
+
+Owner parked the staged-PMT setup (teacher probe unlaunched; TCRS
+v2 clip + hardened trainer remain ready) and directed D4. Landed
+the open D4 item — deployment GLIM->grid wiring:
+
+- `src/g1_sim/g1_sim/glim_elevation.py` (new, pure numpy):
+  `vision_from_points` builds the exact 374 scan-semantics feed
+  (y-major 17x11, rel=clip(torso_z-ground_z,+-3), miss fill
+  clip(torso_z-30)/mask 0) from GLIM points, ground = 20th
+  percentile of in-cell z (wall-robust); `PlanarAlignment`
+  (yaw+translation sim-world<->GLIM frame from one paired pose);
+  `decode_pointcloud2_xyz` (duck-typed, fail-soft); `GlimVisionCache`
+  (FIFO accumulation of aligned scans, alignment set once).
+- `pmt_policy.py`: `G1_PMT_VISION_SOURCE=scan|blind|glim`
+  (legacy G1_PMT_VISION_BLIND forces blind). glim mode calls a
+  duck-typed provider(torso_pos_sim, torso_yaw_sim); None (no GLIM
+  data/alignment yet) -> blind scan + counted fallback frames
+  (`_glim_fallback_frames`, one-time notice). Default scan path
+  unchanged (helper refactor only).
+- `node.py`: when source=glim and a PMT policy is active, subscribes
+  /glim_ros/aligned_points + /glim_ros/odom|/glim_ros/pose (keyed by
+  aligned cloud frame_id) + GT imu_pose; alignment set from first
+  pair with <=50 ms stamp skew (same physical imu frame both sides);
+  provider closure assigned to sim.pmt.
+- `docker/run-pmt-glim-viz.sh`: --glim-vision / --blind flags
+  (blind wins), env forwarded, glim_elevation.py mounted into image
+  alongside the other repo modules.
+- Tests: tests/test_glim_elevation.py 10/10 (flat/step/unknown/
+  wall-robust/yaw-equivalence/alignment/decode/cache); existing
+  test_pmt_policy + test_pmt_teacher 41/41 green; glim_adapter +
+  gt_display_anchor green.
+
+Laptop verification (next): export grafted_a ONNX + BFS clip (viz
+runbook), run `run-pmt-glim-viz.sh --glim-vision`, confirm
+"GLIM vision alignment set" log + walking on Mars fixture terrain
+fed by the accumulating aligned-points grid; comparison run with
+--blind. Known v1 limits: planar alignment (roll/pitch ignored),
+aligned_points accumulation instead of the throttled global
+/glim_ros/map, Mars fixture as the terrain scene (stepping-stone
+scene is a follow-up), blind fallback until first aligned pair.

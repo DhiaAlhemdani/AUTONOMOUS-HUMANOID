@@ -84,6 +84,7 @@ class G1SimNode(Node):
                                 slam_start=self.get_parameter('slam_start').value,
                                 physics_backend=self.get_parameter('physics_backend').value, locomotion=locomotion_enabled,
                                 cuda_graph=self.get_parameter('cuda_graph').value)
+        self._setup_glim_vision()
         self.get_logger().info(f'G1_FEATURE_FIXTURE enabled={str(self.sim.feature_rich_fixture).lower()}; simulation-only, collidable landmarks')
         if self.sim.warp_physics is not None:
             gpu = self.sim.warp_physics
@@ -219,6 +220,104 @@ class G1SimNode(Node):
             self.get_logger().warn(
                 'KINEMATIC MAPPING SWEEP: base pose is scripted, joints are frozen, '
                 'joint commands and IMU are disabled; this is not walking.')
+
+    # -- D4 GLIM vision: policy grid from GLIM aligned points --------------
+    def _setup_glim_vision(self):
+        """Wire the PMT policy's GLIM vision provider (env-opt-in).
+
+        Enabled only with G1_PMT_VISION_SOURCE=glim AND an active PMT
+        policy. Subscribes /glim_ros/aligned_points (accumulate) plus
+        IMU poses on both sides (/glim_ros/odom|pose vs GT imu_pose) to
+        estimate the planar sim-world -> GLIM-frame alignment from the
+        first pair with <=50 ms stamp skew. Until alignment + points
+        exist the provider returns None (policy feeds blind scan).
+        """
+        if os.environ.get('G1_PMT_VISION_SOURCE', '').strip().lower() != 'glim':
+            return
+        if getattr(self.sim, 'pmt', None) is None:
+            self.get_logger().warning(
+                'G1_PMT_VISION_SOURCE=glim but no PMT policy is active; GLIM vision ignored')
+            return
+        from .glim_elevation import GlimVisionCache
+        self._glim_cache = GlimVisionCache()
+        self._glim_gt_imu = None
+        self._glim_imu_poses = {}
+        self._glim_bad_clouds = 0
+        self.create_subscription(PointCloud2, '/glim_ros/aligned_points',
+                                 self._on_glim_aligned_points, 10)
+        self.create_subscription(PoseStamped, '/g1/ground_truth/imu_pose',
+                                 self._on_gt_imu_pose, 10)
+        self.create_subscription(PoseStamped, '/glim_ros/odom',
+                                 lambda m: self._on_glim_imu_pose('odom', m), 10)
+        self.create_subscription(PoseStamped, '/glim_ros/pose',
+                                 lambda m: self._on_glim_imu_pose('map', m), 10)
+        self.sim.pmt.glim_vision_provider = self._glim_vision_scan
+        self.get_logger().info(
+            'D4 GLIM vision enabled: policy grid from /glim_ros/aligned_points '
+            'aligned via GT/GLIM IMU pose pair')
+
+    @staticmethod
+    def _pose_stamp_ns(msg):
+        return int(msg.header.stamp.sec) * 1_000_000_000 + int(msg.header.stamp.nanosec)
+
+    @staticmethod
+    def _pose_pos_yaw(msg):
+        from .glim_elevation import yaw_from_quat_wxyz
+        p = msg.pose.position
+        q = msg.pose.orientation
+        return (np.array([p.x, p.y, p.z], dtype=np.float64),
+                yaw_from_quat_wxyz([q.w, q.x, q.y, q.z]))
+
+    def _on_glim_aligned_points(self, msg):
+        from .glim_elevation import decode_pointcloud2_xyz
+        xyz = decode_pointcloud2_xyz(msg)
+        if xyz is None:
+            self._glim_bad_clouds += 1
+            if self._glim_bad_clouds == 1 or self._glim_bad_clouds % 100 == 0:
+                self.get_logger().warning(
+                    f'Rejected undecodable GLIM cloud #{self._glim_bad_clouds}')
+            return
+        self._glim_cache.add_points(xyz, msg.header.frame_id)
+        self._maybe_set_glim_alignment()
+
+    def _on_gt_imu_pose(self, msg):
+        pos, yaw = self._pose_pos_yaw(msg)
+        self._glim_gt_imu = (self._pose_stamp_ns(msg), pos, yaw)
+        self._maybe_set_glim_alignment()
+
+    def _on_glim_imu_pose(self, key, msg):
+        pos, yaw = self._pose_pos_yaw(msg)
+        self._glim_imu_poses[key] = (self._pose_stamp_ns(msg), pos, yaw)
+        self._maybe_set_glim_alignment()
+
+    def _maybe_set_glim_alignment(self):
+        cache = getattr(self, '_glim_cache', None)
+        if cache is None or cache.alignment is not None or self._glim_gt_imu is None:
+            return
+        key = 'map' if 'map' in cache.frame_id else 'odom'
+        pair = self._glim_imu_poses.get(key)
+        if pair is None:
+            return
+        skew_ns = abs(pair[0] - self._glim_gt_imu[0])
+        if skew_ns > 50_000_000:
+            return
+        from .glim_elevation import PlanarAlignment
+        alignment = PlanarAlignment.from_pairs(
+            pair[1], pair[2], self._glim_gt_imu[1], self._glim_gt_imu[2])
+        cache.set_alignment(alignment)
+        self.get_logger().info(
+            f'GLIM vision alignment set (frame={cache.frame_id or key}, '
+            f'skew={skew_ns / 1e6:.1f} ms, yaw_off={alignment.yaw_offset:.3f}, '
+            f't=({alignment.tx:.3f}, {alignment.ty:.3f}, {alignment.tz:.3f}))')
+
+    def _glim_vision_scan(self, torso_pos_sim, torso_yaw_sim):
+        cache = getattr(self, '_glim_cache', None)
+        if cache is None or cache.alignment is None or cache.points.shape[0] == 0:
+            return None
+        from .glim_elevation import vision_from_points
+        pos_g, yaw_g = cache.alignment.apply_pose(
+            np.asarray(torso_pos_sim, dtype=np.float64), float(torso_yaw_sim))
+        return vision_from_points(cache.points, pos_g, yaw_g)
 
     def on_command(self, msg):
         try:

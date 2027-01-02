@@ -597,6 +597,14 @@ def build_teacher_feed(recs: list[dict]) -> dict:
     return {k: np.asarray(v, dtype=np.float32) for k, v in out.items()}
 
 
+def _torso_pos_yaw(data: mujoco.MjData, torso_id: int):
+    """Torso world position + yaw heading (vision_scan's ray frame)."""
+    pos = np.asarray(data.xpos[torso_id], dtype=np.float64)
+    rmat = mat_from_quat(np.asarray(data.xquat[torso_id], dtype=np.float64))
+    yaw = float(np.arctan2(rmat[1, 0], rmat[0, 0]))
+    return pos, yaw
+
+
 def vision_scan(model: mujoco.MjModel, data: mujoco.MjData, torso_id: int,
                 blind: bool = False) -> np.ndarray:
     """PMT ``height_scan_for_vision`` replica -> flat float32 [374].
@@ -619,9 +627,7 @@ def vision_scan(model: mujoco.MjModel, data: mujoco.MjData, torso_id: int,
           - (VISION_MAP_H - 1) / 2.0) * 0.1
     ys = (np.arange(VISION_MAP_W, dtype=np.float64)
           - (VISION_MAP_W - 1) / 2.0) * 0.1
-    pos = np.asarray(data.xpos[torso_id], dtype=np.float64)
-    rmat = mat_from_quat(np.asarray(data.xquat[torso_id], dtype=np.float64))
-    yaw = float(np.arctan2(rmat[1, 0], rmat[0, 0]))
+    pos, yaw = _torso_pos_yaw(data, torso_id)
     c, s = np.cos(yaw), np.sin(yaw)
     origin_z = float(pos[2]) + 20.0
     geomgroup = np.zeros(6, dtype=np.uint8)
@@ -908,6 +914,24 @@ class PmtTrackingPolicy:
         self._future = False
         self._vision = False
         self._vision_blind = os.environ.get("G1_PMT_VISION_BLIND", "0") == "1"
+        # D4 vision source: scan (sim raycast, default) | blind (zeroed
+        # grid) | glim (provider fed from GLIM aligned points by the ROS
+        # node; see glim_elevation.py). The provider is duck-typed:
+        # callable(torso_pos_sim(3,), torso_yaw_sim) -> float32[374] | None,
+        # assigned post-construction by node.py; None (no GLIM data yet)
+        # falls back to the blind scan and counts frames. The legacy
+        # G1_PMT_VISION_BLIND=1 forces blind (back-compat).
+        _src = os.environ.get("G1_PMT_VISION_SOURCE", "scan").strip().lower()
+        if self._vision_blind:
+            _src = "blind"
+        if _src not in ("scan", "blind", "glim"):
+            raise ValueError(
+                f"G1_PMT_VISION_SOURCE must be scan|blind|glim, got {_src!r}")
+        self.vision_source = _src
+        self._vision_blind = _src == "blind"
+        self.glim_vision_provider = None
+        self._glim_fallback_frames = 0
+        self._glim_warned = False
         if len(inputs) == 1:
             # flat MLP contract (export_pmt_onnx.py): obs [1,286]. The D2
             # history student (train_blind_student.py --hist K) uses
@@ -1102,8 +1126,28 @@ class PmtTrackingPolicy:
         g = _projected_gravity(
             self.data.qpos[self._base_qpos + 3: self._base_qpos + 7])
         cmd, delta, sonic = _teacher_windows(self.clip, frame, anchor_i)
-        scan = vision_scan(self.model, self.data, self._anchor_id,
-                           blind=self._vision_blind)
+        if self.vision_source == "glim":
+            scan = None
+            if self.glim_vision_provider is not None:
+                _pos, _yaw = _torso_pos_yaw(self.data, self._anchor_id)
+                scan = self.glim_vision_provider(_pos, _yaw)
+            if scan is None:
+                self._glim_fallback_frames += 1
+                if not self._glim_warned:
+                    self._glim_warned = True
+                    print("[pmt] GLIM vision: no aligned data yet - "
+                          "feeding blind scan (fallback frames counted)")
+                scan = vision_scan(self.model, self.data, self._anchor_id,
+                                   blind=True)
+            else:
+                scan = np.asarray(scan, dtype=np.float32).reshape(-1)
+                if scan.shape != (2 * VISION_RAYS,) or \
+                        not np.isfinite(scan).all():
+                    raise RuntimeError(
+                        f"bad GLIM vision scan shape/finite: {scan.shape}")
+        else:
+            scan = vision_scan(self.model, self.data, self._anchor_id,
+                               blind=self._vision_blind)
         self._hist.push({"flat": flat, "g": g, "cmd": cmd,
                          "delta": delta, "sonic": sonic})
         feed = build_vision_feed(self._hist.frames(), scan)
