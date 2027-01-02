@@ -605,27 +605,73 @@ def _torso_pos_yaw(data: mujoco.MjData, torso_id: int):
     return pos, yaw
 
 
-def _anchor_root_pose(clip_pos, clip_quat, clip_root0, spawn_pos, yaw_off):
-    """Rigidly anchor a clip root pose to the sim spawn pose.
+def _rigid_anchor_pos(clip_pos, clip_root0, spawn_pos, yaw_off, dz=None):
+    """Apply the spawn rigid transform T to a clip world position.
 
-    pos = spawn_pos + R_yaw(yaw_off) @ (clip_pos - clip_root0) with the
-    z offset added unrotated; quat = R_yaw(yaw_off) @ clip_R. At the
-    clip's first frame this returns spawn_pos exactly, preserving the
-    sim's terrain-adjusted spawn (stand keyframe + Mars pad raise)
-    instead of overwriting it with flat-ground clip coordinates.
+    T(p) = spawn_xy + R_yaw(yaw_off) @ (p_xy - clip_root0_xy) in xy, and
+    p_z + dz in z (dz=None: spawn_z + (p_z - clip_root0_z), i.e. pelvis-
+    height matching; dz given: feet-clearance matching, see ctor).
+    The SAME T must be applied to every clip-world quantity the policy
+    sees (root qpos AND the reference anchor in the observation):
+    anchoring only the qpos left build_obs comparing the robot at the
+    spawn point against absolute clip coordinates (windowed
+    # clips start wherever the source trajectory had reached; the ctor
+    # prints clip_root0 so the offset size is visible in the log), so the
+    policy saturated on step 1 (instant collapse, both vision sources,
+    2027-01-02 -- the first fix anchored qpos only and the rerun still
+    fell instantly; this completes the anchoring).
     """
     rel = np.asarray(clip_pos, dtype=np.float64) \
         - np.asarray(clip_root0, dtype=np.float64)
     c, s = float(np.cos(yaw_off)), float(np.sin(yaw_off))
-    out = np.asarray(spawn_pos, dtype=np.float64).copy()
-    out[0] += c * rel[0] - s * rel[1]
-    out[1] += s * rel[0] + c * rel[1]
-    out[2] += rel[2]
+    spawn = np.asarray(spawn_pos, dtype=np.float64)
+    out = np.empty(3, dtype=np.float64)
+    out[0] = spawn[0] + c * rel[0] - s * rel[1]
+    out[1] = spawn[1] + s * rel[0] + c * rel[1]
+    out[2] = float(np.asarray(clip_pos, dtype=np.float64)[2] + dz) \
+        if dz is not None else spawn[2] + rel[2]
+    return out
+
+
+def _anchor_root_pose(clip_pos, clip_quat, clip_root0, spawn_pos, yaw_off,
+                      dz=None):
+    """Rigidly anchor a clip root pose to the sim spawn pose.
+
+    pos = _rigid_anchor_pos(...) (see there); quat = R_yaw @ clip_R.
+    With dz=None the first frame returns spawn_pos exactly; with a
+    feet-clearance dz it returns spawn_xy/yaw with the stance foot
+    planted at the spawn ground (pelvis heights of stand vs walking
+    poses differ by centimetres, which otherwise sinks/floats the feet).
+    """
+    out = _rigid_anchor_pos(clip_pos, clip_root0, spawn_pos, yaw_off, dz=dz)
+    c, s = float(np.cos(yaw_off)), float(np.sin(yaw_off))
     R_off = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
     R = R_off @ mat_from_quat(np.asarray(clip_quat, dtype=np.float64))
     quat = np.empty(4, dtype=np.float64)
     mujoco.mju_mat2Quat(quat, np.ascontiguousarray(R).reshape(9))
     return out, quat
+
+
+def _foot_min_z(model: mujoco.MjModel, data: mujoco.MjData):
+    """Lowest foot-sphere bottom (world z) over both ankle_roll links.
+
+    Sphere geoms only: the G1 foot contact spheres (4 per ankle; the
+    Mars scene enlarges them in place, bottom preserved). Returns None
+    if the model has no such geoms (caller falls back to pelvis-z dz).
+    """
+    best = None
+    for bname in ("left_ankle_roll_link", "right_ankle_roll_link"):
+        bid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, bname)
+        if bid < 0:
+            continue
+        for g in range(model.ngeom):
+            if int(model.geom_bodyid[g]) != bid:
+                continue
+            if int(model.geom_type[g]) != int(mujoco.mjtGeom.mjGEOM_SPHERE):
+                continue
+            bottom = float(data.geom_xpos[g, 2] - model.geom_size[g, 0])
+            best = bottom if best is None else min(best, bottom)
+    return best
 
 
 def vision_scan(model: mujoco.MjModel, data: mujoco.MjData, torso_id: int,
@@ -1041,14 +1087,23 @@ class PmtTrackingPolicy:
                     "body_ang_vel_w (the 7-key PMT npz format)")
             self._hist = _TeacherHistory()
 
-        # --- reset pose: clip t=0 anchored to the sim spawn pose --------
-        # G1Simulation already placed the robot (stand keyframe + Mars
-        # pad-top raise) BEFORE constructing us. Anchoring (instead of
-        # copying absolute clip coordinates) preserves that spawn: the
-        # unanchored overwrite dropped the robot at flat-ground pelvis
-        # height inside/below Mars terrain -> instant collapse in both
-        # vision sources (2027-01-02). Yaw offset aligns clip heading
-        # to the spawn heading; translation absorbs pad height + xy.
+        # --- reset pose + reference anchor: clip rigidly anchored to ----
+        # the sim spawn pose. G1Simulation placed the robot (stand
+        # keyframe; install_mars_scene returns None, so NO pad raise)
+        # BEFORE constructing us, at world origin. The clip's absolute
+        # coordinates are a different world: walkwin_bfs is a windowed slice whose frame-0 root
+        # sits wherever the source walk had reached. Two halves, BOTH required:
+        #  (a) qpos: _apply_clip_pose writes anchored root poses (xy/yaw
+        #      relative to spawn, z by feet clearance below);
+        #  (b) observations: every ref_anchor_pos/quat fed to the policy
+        #      is passed through _anchored_ref (same T). Fix (a) alone
+        #      (3597167) still collapsed instantly on the laptop rerun:
+        #      build_obs compared robot-at-spawn vs absolute clip anchor
+        #      -> metres of phantom anchor error -> saturated action.
+        # Yaw offset aligns clip heading to spawn heading. dz plants the
+        # clip frame-0 stance foot at the spawn pose's foot height
+        # (stand pelvis height != walking pelvis height by cm; matching
+        # pelvis z sinks/floats the walking pose's feet).
         _pelvis_i = BFS_BODIES.index("pelvis")
         self._clip_root0 = np.asarray(
             self.clip["body_pos_w"][0, _pelvis_i], dtype=np.float64).copy()
@@ -1063,9 +1118,38 @@ class PmtTrackingPolicy:
         self._root_yaw_off = float(
             np.arctan2(_spawn_R[1, 0], _spawn_R[0, 0])
             - np.arctan2(_clip0_R[1, 0], _clip0_R[0, 0]))
+        mujoco.mj_forward(model, self.data)
+        _feet_spawn = _foot_min_z(model, self.data)
+        # FK the raw clip frame-0 pose to measure its stance-foot height
+        # (temporary qpos overwrite; _apply_clip_pose below rewrites all
+        # of qpos/qvel before anything steps).
+        self.data.qpos[self._base_qpos:self._base_qpos + 3] = \
+            self._clip_root0
+        self.data.qpos[self._base_qpos + 3:self._base_qpos + 7] = \
+            self.clip["body_quat_w"][0, _pelvis_i]
+        for i in range(ACT_DIM):
+            self.data.qpos[int(self._qpos_index[i])] = \
+                self.clip["joint_pos"][0, i]
+        mujoco.mj_forward(model, self.data)
+        _feet_clip = _foot_min_z(model, self.data)
+        if _feet_spawn is not None and _feet_clip is not None:
+            self._root_dz = float(_feet_spawn - _feet_clip)
+        else:
+            self._root_dz = float(self._spawn_root_pos[2]
+                                  - self._clip_root0[2])
+        print(f"[pmt] spawn anchor: spawn_root="
+              f"{np.round(self._spawn_root_pos, 3).tolist()} clip_root0="
+              f"{np.round(self._clip_root0, 3).tolist()} yaw_off="
+              f"{np.degrees(self._root_yaw_off):.1f}deg dz="
+              f"{self._root_dz:+.3f} (foot_min spawn={_feet_spawn} "
+              f"clip0={_feet_clip})", flush=True)
         self._apply_clip_pose(0)
         for i, aid in enumerate(self._act_index):
-            self.data.ctrl[int(aid)] = self._default[i]
+            # Teacher/vision targets are q_ref+action: hold q_ref(0), not
+            # the stand default, until the first update() overwrites it.
+            self.data.ctrl[int(aid)] = (
+                self.clip["joint_pos"][0, i]
+                if (self._teacher or self._vision) else self._default[i])
         mujoco.mj_forward(model, self.data)
 
     @staticmethod
@@ -1088,7 +1172,8 @@ class PmtTrackingPolicy:
         _root_pos, _root_quat = _anchor_root_pose(
             self.clip["body_pos_w"][frame, pelvis],
             self.clip["body_quat_w"][frame, pelvis],
-            self._clip_root0, self._spawn_root_pos, self._root_yaw_off)
+            self._clip_root0, self._spawn_root_pos, self._root_yaw_off,
+            dz=getattr(self, "_root_dz", None))
         qpos[self._base_qpos:self._base_qpos + 3] = _root_pos
         qpos[self._base_qpos + 3:self._base_qpos + 7] = _root_quat
         for i in range(ACT_DIM):
@@ -1120,6 +1205,20 @@ class PmtTrackingPolicy:
             qvel[0:3] = R.T @ _av
             qvel[3:6] = R.T @ _lv
 
+    def _anchored_ref(self, frame: int):
+        """(pos, quat) of the clip anchor body at `frame`, through the
+        spawn rigid transform T (same T as _apply_clip_pose's root).
+        This is the ONLY form in which clip anchor poses may enter the
+        observation: build_obs's ref_a_pos is robot-relative, so an
+        absolute clip anchor reads as a large phantom tracking error
+        whenever spawn != clip origin (always, for windowed clips)."""
+        i = self._clip_anchor_i
+        return _anchor_root_pose(
+            self.clip["body_pos_w"][frame, i],
+            self.clip["body_quat_w"][frame, i],
+            self._clip_root0, self._spawn_root_pos, self._root_yaw_off,
+            dz=getattr(self, "_root_dz", None))
+
     # -- state extraction ---------------------------------------------------
 
     def _robot_state(self) -> dict:
@@ -1147,11 +1246,12 @@ class PmtTrackingPolicy:
         frame = self._frame
         anchor_i = self._clip_anchor_i
         robot = self._robot_state()
+        _ref_pos, _ref_quat = self._anchored_ref(frame)
         flat = build_obs(
             ref_joint_pos=self.clip["joint_pos"][frame],
             ref_joint_vel=self.clip["joint_vel"][frame],
-            ref_anchor_pos=self.clip["body_pos_w"][frame, anchor_i],
-            ref_anchor_quat=self.clip["body_quat_w"][frame, anchor_i],
+            ref_anchor_pos=_ref_pos,
+            ref_anchor_quat=_ref_quat,
             prev_action=self._prev_action,
             **robot,
         )
@@ -1180,11 +1280,12 @@ class PmtTrackingPolicy:
         frame = self._frame
         anchor_i = self._clip_anchor_i
         robot = self._robot_state()
+        _ref_pos, _ref_quat = self._anchored_ref(frame)
         flat = build_obs(
             ref_joint_pos=self.clip["joint_pos"][frame],
             ref_joint_vel=self.clip["joint_vel"][frame],
-            ref_anchor_pos=self.clip["body_pos_w"][frame, anchor_i],
-            ref_anchor_quat=self.clip["body_quat_w"][frame, anchor_i],
+            ref_anchor_pos=_ref_pos,
+            ref_anchor_quat=_ref_quat,
             prev_action=self._prev_action,
             **robot,
         )
@@ -1233,12 +1334,14 @@ class PmtTrackingPolicy:
         joint_pos (BFS) ++ anchor world pos per frame (plan C)."""
         steps = self.clip["steps"]
         out = np.empty(FUTURE_FRAMES * (ACT_DIM + 3), dtype=np.float64)
-        a = self._clip_anchor_i
         for j in range(1, FUTURE_FRAMES + 1):
             idx = (frame + j) % steps
             s = (j - 1) * (ACT_DIM + 3)
             out[s:s + ACT_DIM] = self.clip["joint_pos"][idx]
-            out[s + ACT_DIM:s + ACT_DIM + 3] = self.clip["body_pos_w"][idx, a]
+            # Same spawn transform as the obs anchor (plan-C feed must be
+            # in the sim world the robot actually inhabits).
+            _p, _q = self._anchored_ref(idx)
+            out[s + ACT_DIM:s + ACT_DIM + 3] = _p
         return out
 
     def update(self) -> None:
@@ -1255,11 +1358,12 @@ class PmtTrackingPolicy:
         frame = self._frame
         anchor_i = self._clip_anchor_i
         robot = self._robot_state()
+        _ref_pos, _ref_quat = self._anchored_ref(frame)
         obs = build_obs(
             ref_joint_pos=self.clip["joint_pos"][frame],
             ref_joint_vel=self.clip["joint_vel"][frame],
-            ref_anchor_pos=self.clip["body_pos_w"][frame, anchor_i],
-            ref_anchor_quat=self.clip["body_quat_w"][frame, anchor_i],
+            ref_anchor_pos=_ref_pos,
+            ref_anchor_quat=_ref_quat,
             prev_action=self._prev_action,
             **robot,
         )
@@ -1298,11 +1402,15 @@ class PmtTrackingPolicy:
         ref_jp = self.clip["joint_pos"][f]
         q_abs = robot["robot_joint_pos_rel"] + self._default
         joint_err = float(np.linalg.norm(q_abs - ref_jp))
-        ref_a = self.clip["body_pos_w"][f, self._clip_anchor_i]
+        ref_a, _ref_a_quat = self._anchored_ref(f)
         anchor_err = float(np.linalg.norm(
             robot["robot_anchor_pos"] - ref_a))
         # Reference body cloud re-anchored to the robot root (eval's
         # body_pos_relative_w): robot xy, reference z, robot heading.
+        # (ref_b-ref_a is translation invariant, so the absolute cloud
+        # stays unanchored and delta_ori uses the RAW clip quat: it maps
+        # clip-frame relative vectors onto the robot. ref_a above is the
+        # anchored anchor -- used for anchor_err and the z datum only.)
         ref_b = self.clip["body_pos_w"][f, self._clip_track_i]
         delta_pos = robot["robot_anchor_pos"].copy()
         delta_pos[2] = ref_a[2]

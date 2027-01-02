@@ -3262,3 +3262,27 @@ Frame 0 lands exactly on the sim spawn. Unit-tested
 (test_anchor_root_pose_preserves_spawn); PMT suites green.
 Rerun --glim-vision after pull; expect stand-then-walk, alignment
 log line, then the blind comparison.
+
+### 2026-12-09 note (D4 laptop rerun after 3597167: STILL instant collapse -- qpos-only anchor insufficient; observation anchoring completed)
+
+Owner: "nothing fixed" -- the 3597167 rerun still fell instantly.
+Errata on the previous note: install_mars_scene RETURNS None, so
+there never was a _mars_pad_top raise to preserve; the qpos anchor
+was near-cosmetic. The missing half: every REF_ANCHOR pos/quat fed
+to the policy (build_obs in teacher/vision/flat update paths,
+_future_ref, tracking_errors) still used ABSOLUTE clip coordinates
+while the robot sits at the sim spawn. build_obs's ref_a_pos is
+robot-relative, so spawn-vs-clip-origin offset reads as phantom
+tracking error -> saturated first action -> instant fall, both
+vision sources. Fix: _anchored_ref() applies the same rigid spawn
+transform T to all reference anchors; root dz now from FEET
+clearance (FK-measured stance-foot bottom, spawn vs clip frame 0)
+instead of pelvis-height matching; teacher/vision initial ctrl =
+q_ref(0) not stand default; ctor prints `[pmt] spawn anchor:`
+(spawn_root, clip_root0, yaw_off, dz, foot mins) so the laptop log
+shows the actual offset sizes. Teacher windows (cmd/delta/sonic)
+are rigid-transform invariant and unchanged. Tests: feet-dz,
+anchored-ref zero phantom error (vs >1 m unanchored), source
+contract over all ref sites; PMT suites 56 passed. Sandbox cannot
+run the laptop docker stack (no model/clip/ONNX here) -- laptop
+rerun is the verification; paste the spawn-anchor line either way.

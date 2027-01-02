@@ -292,8 +292,9 @@ def test_vision_geom_split_preserves_visual_groups():
 
 
 def test_anchor_root_pose_preserves_spawn():
-    # Frame 0 must land exactly on the sim spawn pose (stand keyframe +
-    # Mars pad raise), not on absolute flat-ground clip coordinates.
+    # Frame 0 must land exactly on the sim spawn pose (stand keyframe;
+    # install_mars_scene returns None -- there is no pad raise), not on
+    # absolute flat-ground clip coordinates.
     spawn = np.array([10.0, 20.0, 1.2])
     clip0 = np.array([1.0, 2.0, 0.8])
     ident = np.array([1.0, 0.0, 0.0, 0.0])
@@ -310,3 +311,60 @@ def test_anchor_root_pose_preserves_spawn():
     np.testing.assert_allclose(pos, spawn + [0.0, 1.0, 0.0], atol=1e-9)
     Rz = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
     np.testing.assert_allclose(mat_from_quat(quat), Rz, atol=1e-9)
+
+
+def test_anchor_root_pose_feet_dz():
+    # Feet-clearance dz: z = clip_z + dz (xy/yaw unchanged); frame-0 root
+    # z is clip_root0_z + dz, NOT the stand pelvis height.
+    spawn = np.array([0.0, 0.0, 0.793])
+    clip0 = np.array([4.2, -1.5, 0.76])
+    ident = np.array([1.0, 0.0, 0.0, 0.0])
+    pos, _ = _anchor_root_pose(clip0, ident, clip0, spawn, 0.0, dz=0.05)
+    np.testing.assert_allclose(pos, [0.0, 0.0, 0.81])
+    pos, _ = _anchor_root_pose(
+        clip0 + [0.0, 0.0, 0.03], ident, clip0, spawn, 0.0, dz=0.05)
+    np.testing.assert_allclose(pos, [0.0, 0.0, 0.84])
+
+
+def test_anchored_ref_zero_phantom_error():
+    # Regression (2027-01-02 laptop rerun still fell instantly after the
+    # qpos-only anchor): the OBSERVATION reference must go through the
+    # same rigid transform. A windowed clip starts metres from origin;
+    # feeding its absolute anchor pos to build_obs reads as metres of
+    # phantom tracking error -> saturated first action.
+    clip_root0 = np.array([4.2, -1.5, 0.76])
+    anchor_pos = np.array([4.32, -1.48, 1.04])
+    yaw = 0.2
+    anchor_quat = np.array([np.cos(yaw / 2), 0.0, 0.0, np.sin(yaw / 2)])
+    spawn = np.array([0.0, 0.0, 0.793])
+    yaw_off, dz = -yaw, 0.04
+    ref_pos, ref_quat = _anchor_root_pose(
+        anchor_pos, anchor_quat, clip_root0, spawn, yaw_off, dz=dz)
+    kw = _obs_kwargs()
+    kw.update(
+        ref_anchor_pos=ref_pos, ref_anchor_quat=ref_quat,
+        robot_anchor_pos=ref_pos.copy(), robot_anchor_quat=ref_quat.copy(),
+        robot_body_pos=np.tile(ref_pos, (14, 1)),
+        robot_body_quat=np.tile(ref_quat, (14, 1)))
+    obs = build_obs(**kw)
+    # Perfect tracking at frame 0: zero relative anchor error, identity ori.
+    np.testing.assert_allclose(obs[58:61], 0.0, atol=1e-9)
+    np.testing.assert_allclose(obs[61:67], [1, 0, 0, 1, 0, 0], atol=1e-9)
+    # Contrast: the pre-fix absolute reference gave a >4 m phantom error.
+    kw["ref_anchor_pos"] = anchor_pos
+    kw["ref_anchor_quat"] = anchor_quat
+    obs_bad = build_obs(**kw)
+    assert np.linalg.norm(obs_bad[58:61]) > 1.0
+
+
+def test_all_policy_ref_sites_anchored():
+    # Source contract: every build_obs/_future_ref/tracking reference
+    # anchor goes through _anchored_ref (teacher, vision, flat update,
+    # future lookahead, tracking errors); no absolute clip anchor feeds
+    # an observation any more.
+    src = (
+        Path(__file__).resolve().parents[1]
+        / "src/g1_sim/g1_sim/pmt_policy.py"
+    ).read_text()
+    assert src.count("self._anchored_ref(") >= 5
+    assert 'ref_anchor_pos=self.clip["body_pos_w"]' not in src
