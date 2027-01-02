@@ -3390,3 +3390,17 @@ remains spawned at frame 0; diag gains `--dump-feed-frame` for a
 frame-1 parity proof. mjlab feedforward ref-track also
 terminated at 0.4 s, so feedforward failure in both plants is not
 evidence of a plant mismatch.
+
+### 2026-12-09 note (D4 frame-1 parity exact; flat rollout still falls at 1.2 s -- export-vs-plant discriminator next)
+
+Frame-1 dump parity: policy max|diff|=2.98e-08 (cmd and SONIC
+exactly 0.0), proprio/history <=7.64e-08, command_window
+1.19e-07, delta 1.49e-08; only vision differs, by 5.03e-03 (the
+runtime spawn is ~5 mm lower). With the frame+1 patch the flat
+real-policy diag improves 0.8 s -> 1.2 s (pitch initially
+regularizes, then roll diverges; `act_absmax` still ~5). Feed is
+now proven aligned at reset, so the remaining split is
+torch->ONNX export parity on the identical feed vs g1_sim
+rollout plant dynamics. Added `diag_torch_onnx_parity.py`
+(checkpoint vs exported ONNX on the frame-1 dump) and a mjlab
+`--mode onnx` rollout of the exported ONNX in the training plant.

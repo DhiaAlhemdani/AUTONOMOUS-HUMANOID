@@ -9,6 +9,10 @@
            action = (q_ref(t)-default)/G1_ACTION_SCALE each step
            (PD targets == q_ref, no policy). Fall time here vs the
            g1_sim ref-track fall (0.6 s) splits plant vs policy path.
+  onnx   - rollout the exported ONNX policy inside this mjlab env
+           (MJCF obs permuted to BFS, BFS action permuted back). If it
+           walks here but falls in g1_sim, the remaining fault is the
+           g1_sim plant/rollout dynamics, not feed or export.
 
 Run (laptop):
   source ~/mjlab-venv/bin/activate
@@ -62,12 +66,14 @@ def _pitch_roll(quat_wxyz):
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", choices=["parity", "ref"], required=True)
+    ap.add_argument("--mode", choices=["parity", "ref", "onnx"], required=True)
     ap.add_argument("--motion", required=True,
                     help="MJCF-order mjlab clip npz (converter source)")
     ap.add_argument("--runtime-feed", default=os.path.expanduser(
         "~/AUTONOMOUS-HUMANOID/diag_out/runtime_feed0.npz"))
     ap.add_argument("--steps", type=int, default=600)
+    ap.add_argument("--onnx", default=os.path.expanduser("~/g1_pmt/grafted_a.onnx"),
+                    help="exported BFS 6-input ONNX (--mode onnx)")
     args = ap.parse_args()
 
     tools_dir = os.path.dirname(os.path.abspath(__file__))
@@ -135,6 +141,71 @@ def main() -> int:
                 rows = d[0].max(axis=1)
                 print("[parity]   command_window rows max|diff|: " +
                       " ".join(f"{v:.2e}" for v in rows))
+        return 0
+
+    if args.mode == "onnx":
+        import onnxruntime as ort
+
+        from pmt_vision_models import _ACT_IDX, _permute_obs
+
+        sess = ort.InferenceSession(
+            os.path.expanduser(args.onnx), providers=["CPUExecutionProvider"]
+        )
+        feed_keys = (
+            "policy",
+            "proprio",
+            "proprio_history",
+            "command_window",
+            "motion_anchor_delta_window",
+            "vision",
+        )
+        robot = unwrapped.scene["robot"]
+        fall_t = None
+        last_action = None
+        for i in range(args.steps):
+            permuted = _permute_obs(obs)
+            feed = {
+                k: permuted[k].detach().cpu().numpy().astype(np.float32)
+                for k in feed_keys
+            }
+            a_bfs = sess.run(
+                [o.name for o in sess.get_outputs()], feed
+            )[0].astype(np.float64).reshape(-1)
+            if a_bfs.shape != (29,) or not np.isfinite(a_bfs).all():
+                raise RuntimeError(f"bad ONNX action at step {i}: {a_bfs}")
+            last_action = a_bfs
+            a_mj = a_bfs[_ACT_IDX]
+            _out = env.step(
+                torch.tensor(a_mj, dtype=torch.float32).unsqueeze(0)
+            )
+            obs = _out[0]
+            if len(_out) == 5:      # (obs, rew, terminated, truncated, extras)
+                done = _out[2] | _out[3]
+            else:                   # (obs, rew, done, extras)
+                done = _out[2]
+            if i % 5 == 0 or i == args.steps - 1 or bool(done.any()):
+                pos = robot.data.root_link_pos_w[0].detach().cpu().numpy()
+                quat = robot.data.root_link_quat_w[0].detach().cpu().numpy()
+                pitch, roll, up_z = _pitch_roll(quat)
+                print(f"[onnx] step{i} t={i * 0.02:.2f} "
+                      f"clip={int(cmd.time_steps[0].item())} "
+                      f"root=({pos[0]:+.3f},{pos[1]:+.3f},{pos[2]:+.3f}) "
+                      f"pitch={pitch:+.1f} roll={roll:+.1f} up_z={up_z:.2f} "
+                      f"act_absmax={np.abs(last_action).max():.2f} "
+                      f"act_argmax={int(np.argmax(np.abs(last_action)))} "
+                      f"done={bool(done.any())}", flush=True)
+                if i == 0:
+                    print("[onnx] action0 vec=" +
+                          " ".join(f"{v:+.2f}" for v in last_action), flush=True)
+                if up_z < 0.6 or pos[2] < 0.35:
+                    fall_t = i * 0.02
+                    break
+            if bool(done.any()):
+                print(f"[onnx] env done at step {i} (termination fired)")
+                fall_t = i * 0.02
+                break
+        survived = args.steps * 0.02 if fall_t is None else fall_t
+        print(f"[onnx] DIAG_MJLAB_ONNX_DONE fall_t={fall_t} survived_t={survived:.2f}")
         return 0
 
     # --- ref mode: feedforward q_ref tracking in mjlab itself ---
