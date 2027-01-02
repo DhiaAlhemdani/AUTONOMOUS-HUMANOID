@@ -3691,3 +3691,19 @@ unchanged: MuJoCo obstacle-collision fall (known Mars issue) and
 RTF decay 0.64->0.31 in the same log (physics_and_policy stage
 16->70 ms/tick after the fall -- wedged-contact cost suspected).
 Laptop verification of v3 pending.
+
+### 2026-12-09 note (D4: anchor v3 improved on laptop; GLIM scan fall-gate added)
+
+Owner: RViz anchoring improved with v3, but map quality degraded at
+the fallen area. Cause: GLIM keeps consuming scans while the robot
+lies fallen/tumbling (ground-level lidar, wild motion) and inserts
+them at badly estimated poses, smearing the map around the fall
+site (the display anchor cannot affect the map -- display only).
+Fix: glim_cloud adapter gates its GLIM feed on ground-truth torso
+up_z with hysteresis (enter <0.45, exit >0.65); while gated GLIM
+coasts on IMU and the map keeps pre-fall quality; scans resume when
+upright (future get-up). KISS/recording consumers of
+/g1/fusion/lidar_geometry untouched. Adapter mounted in both docker
+scripts. Tests: gate hysteresis/unit tests pass. Laptop verification
+pending (expect 'GLIM scans gated: torso fallen' at the fall and a
+clean map at the fall site).

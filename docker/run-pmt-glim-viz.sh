@@ -139,6 +139,7 @@ exec "${docker_cmd[@]}" run --rm -it --name g1-sim --gpus all \
     -v "$tmp/glim_slam.launch.py:/workspace/install/share/g1_sim/launch/glim_slam.launch.py:ro" \
     -v "$repo/src/g1_sim/g1_sim/gt_display_anchor.py:/workspace/install/lib/python3.12/site-packages/g1_sim/gt_display_anchor.py:ro" \
     -v "$repo/src/g1_sim/g1_sim/node.py:/workspace/install/lib/python3.12/site-packages/g1_sim/node.py:ro" \
+    -v "$repo/src/g1_sim/g1_sim/glim_cloud.py:/workspace/install/lib/python3.12/site-packages/g1_sim/glim_cloud.py:ro" \
     -v "$repo/src/g1_sim/g1_sim/glim_elevation.py:/workspace/install/lib/python3.12/site-packages/g1_sim/glim_elevation.py:ro" \
     -v "$repo/src/g1_sim/g1_sim/pmt_policy.py:/workspace/install/lib/python3.12/site-packages/g1_sim/pmt_policy.py:ro" \
     -v "$repo/src/g1_sim/g1_sim/simulation.py:/workspace/install/lib/python3.12/site-packages/g1_sim/simulation.py:ro" \
