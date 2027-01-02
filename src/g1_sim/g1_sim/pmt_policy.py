@@ -994,8 +994,15 @@ class PmtTrackingPolicy:
                 # mesh_prim_paths=["/World/terrain"] - robot bodies group 0,
                 # everything else (floor/terrain) group 1. Render/collision
                 # unaffected (contype/conaffinity untouched).
+                # Visual/render geoms (group >= 2, e.g. Menagerie visual
+                # meshes picked by robot_visual.RobotVisuals) keep their
+                # group: the raycast mask admits only group 1, so they are
+                # excluded either way - overwriting them broke RobotVisuals
+                # ("No visual mesh geoms in G1 model" at node startup).
                 robot_bodies = set(BFS_BODIES)
                 for g in range(model.ngeom):
+                    if int(model.geom_group[g]) >= 2:
+                        continue
                     bname = model.body(model.geom_bodyid[g]).name or ""
                     model.geom_group[g] = 0 if bname in robot_bodies else 1
 

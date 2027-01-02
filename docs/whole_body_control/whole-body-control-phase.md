@@ -3231,3 +3231,16 @@ state dict. Fix: recognize actor_state_dict (PmtVisionActor.
 state_dict() delegates to inner, keys unprefixed). Also corrected
 runbook flag: exporter CLI is --checkpoint/--out (not --ckpt).
 Docker runner's missing-file guard worked as designed meanwhile.
+
+### 2026-12-09 note (D4 laptop run 1: RobotVisuals geom-group crash)
+
+First --glim-vision docker run: export + BFS clip OK, D4 wiring
+activated (`D4 GLIM vision enabled` log), then g1_sim died in
+RobotVisuals init: `No visual mesh geoms in G1 model`.
+robot_visual.py selects mesh geoms at geom_group==2 (Menagerie
+visuals); PmtTrackingPolicy's vision init overwrote ALL geom groups
+(robot->0, else->1), clobbering them. Fix: preserve groups >=2
+(visual/render-only; raycast mask admits only group 1 so exclusion
+semantics unchanged), reassign only collision geoms (robot->0,
+terrain/scenery->1). Regression test added (source contract);
+test_pmt_policy+teacher green. Rerun unchanged after pull.

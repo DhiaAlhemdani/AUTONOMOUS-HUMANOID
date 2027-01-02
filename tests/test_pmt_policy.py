@@ -276,3 +276,15 @@ def test_sha256_of(tmp_path):
     p.write_bytes(b"abc")
     assert sha256_of(str(p)) == (
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+
+
+def test_vision_geom_split_preserves_visual_groups():
+    # RobotVisuals (RViz markers) selects mesh geoms at group 2; the
+    # vision init's terrain-raycast group split must not clobber them
+    # (startup crash "No visual mesh geoms in G1 model", 2027-01-02).
+    src = (
+        Path(__file__).resolve().parents[1]
+        / "src/g1_sim/g1_sim/pmt_policy.py"
+    ).read_text()
+    assert "if int(model.geom_group[g]) >= 2:" in src
+    assert "continue" in src
