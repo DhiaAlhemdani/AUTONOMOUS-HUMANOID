@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src/g1_sim'))
 
 from g1_sim.gt_display_anchor import (  # noqa: E402
+    anchor_from_pairs,
     compose_gt,
     invert_gt,
     nearest_pose,
@@ -73,10 +74,12 @@ class SpawnAnchorTest(unittest.TestCase):
 
 
 class WiringTest(unittest.TestCase):
-    def test_relay_anchors_through_the_spawn_pose(self):
+    def test_relay_anchors_from_matched_imu_pairs(self):
         source = (ROOT / 'src/g1_sim/g1_sim/gt_display_anchor.py').read_text()
-        self.assertIn('self.first_gt = None', source)
-        self.assertIn('origin = invert_gt(*self.first_gt)', source)
+        self.assertIn('anchor_from_pairs(', source)
+        self.assertIn("'/g1/ground_truth/imu_pose'", source)
+        self.assertIn("'/glim_ros/pose'", source)
+        self.assertIn('nearest_pose(self.gt_imu_history', source)
         self.assertIn('compose_gt(', source)
 
     def test_launch_starts_the_bridge_with_sim_time(self):
@@ -131,7 +134,37 @@ class NearestPoseLatchTest(unittest.TestCase):
     def test_anchor_latch_wiring(self):
         source = (ROOT / 'src/g1_sim/g1_sim/gt_display_anchor.py').read_text()
         self.assertIn("'/glim_ros/pose'", source)
-        self.assertIn('nearest_pose(self.gt_history', source)
+        self.assertIn('nearest_pose(self.gt_imu_history', source)
+
+
+class AnchorFromPairsTest(unittest.TestCase):
+    def test_recovers_true_transform_and_lands_torso(self):
+        half = 0.7071067811865476
+        # True map<-gt_world: yaw +90deg, t=(2, -1, 0.5).
+        true_p, true_q = (2.0, -1.0, 0.5), (half, 0.0, 0.0, half)
+        # GT IMU pose in gt_world; torso = IMU o static offset.
+        imu_gt_p, imu_gt_q = (0.3, 0.8, 1.05), (0.9, 0.0, 0.0, 0.4358898943540673)
+        static_p, static_q = (0.05, 0.0, -0.1), (1.0, 0.0, 0.0, 0.0)
+        torso_gt_p, torso_gt_q = compose_gt(imu_gt_p, imu_gt_q,
+                                            static_p, static_q)
+        imu_glim_p, imu_glim_q = compose_gt(true_p, true_q,
+                                            imu_gt_p, imu_gt_q)
+        est_p, est_q = anchor_from_pairs((imu_glim_p, imu_glim_q),
+                                         (imu_gt_p, imu_gt_q))
+        for a, b in zip(est_p, true_p):
+            self.assertAlmostEqual(a, b, places=9)
+        for a, b in zip(est_q, true_q):
+            self.assertAlmostEqual(a, b, places=9)
+        # Rendered torso (anchor o GT torso) must equal the true
+        # GLIM-frame torso pose (anchor_true o GT torso): on the map.
+        rendered_p, rendered_q = compose_gt(est_p, est_q,
+                                            torso_gt_p, torso_gt_q)
+        expect_p, expect_q = compose_gt(true_p, true_q,
+                                        torso_gt_p, torso_gt_q)
+        for a, b in zip(rendered_p, expect_p):
+            self.assertAlmostEqual(a, b, places=9)
+        for a, b in zip(rendered_q, expect_q):
+            self.assertAlmostEqual(abs(a), abs(b), places=9)
 
 
 if __name__ == '__main__':

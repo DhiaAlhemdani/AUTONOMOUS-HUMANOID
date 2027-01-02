@@ -3600,3 +3600,22 @@ fallback latch + warning if GLIM pose never arrives. New log line
 "GT display anchor latched at first GLIM pose stamp (skew=...)".
 Relay math unchanged. Next viz rerun: robot should sit ON the
 cloud surface; still need RTF trend + fall sim-time from the log.
+
+### 2026-12-09 note (RViz anchor replaced: continuous stamp-matched IMU-pair anchor, latch approach abandoned)
+
+The stamp-matched latch (7e0a368) did not hold on the laptop:
+owner still sees the robot unanchored/floating in RViz. The relay
+chain (map->odom TF lookup composed with a one-time latched GT
+pose) proved too timing/frame fragile to debug blind. Replaced
+gt_display_anchor's anchoring entirely: on every /glim_ros/pose,
+compute map<-ground_truth_world directly as
+T_map_imu o inv(T_gtworld_imu) from the nearest-stamped buffered
+/g1/ground_truth/imu_pose (same physical IMU frame both sides --
+no TF lookup, no latch, no torso/IMU mixing), broadcast at 200 Hz.
+Rendered robot = anchor o GT tracking pose o articulation, i.e.
+exactly GLIM's own torso pose in map at the matched instant plus
+zero-lag GT motion between GLIM poses. New log: "GT display anchor
+set (skew=..., map<-gt_world t=...)". Unit-tested with a synthetic
+rigid-transform recovery (77 tests pass). Next viz rerun: robot
+must sit on the cloud; if the anchor-set line repeats with jumps,
+paste it -- it localizes any remaining frame error numerically.
