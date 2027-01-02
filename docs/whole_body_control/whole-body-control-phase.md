@@ -3620,53 +3620,6 @@ rigid-transform recovery (77 tests pass). Next viz rerun: robot
 must sit on the cloud; if the anchor-set line repeats with jumps,
 paste it -- it localizes any remaining frame error numerically.
 
-### 2026-12-09 note (fall recovery R&D in sandbox: prone whip + feedback catch to upright kneel; kneel->stand still open)
-
-Scripted PD get-up (no get-up data exists in PMT repo) tuned in sandbox MuJoCo
-(menagerie G1 + mjlab collision port, PMT gains BOOSTED legs x2 / arms x2.5 --
-nominal gains cannot do the whip, pz_max 0.26 vs 0.59; porting needs runtime
-actuator-gain scaling during recovery, restore after). Prone route progress:
-
-1. CEM-optimized open-loop keyframe "whip" (6 keyframes, symmetric legs,
-   smoothstep-interpolated at 50 Hz ctrl, then 1.5 s settle to DEFAULT pose):
-   prone -> deep pike -> momentum whip -> upright at pz=0.59, up_z=+0.99 at
-   settle end (14.2 s). Robust: seeds 0-2 and yaw 0/90/180 all peak pz 0.584-0.592.
-   The whip overshoots (pitches forward, feet barely plant) -- open-loop catch
-   keyframes and CEM variants all fail to brake it.
-2. Feedback catch (PD targets = DEFAULT + pelvis pitch/roll, pitch-rate,
-   pelvis-frame velocity and height-error offsets on hips/knees/ankles/waist/
-   shoulders, 18 gains by RS+hillclimb from the cached whip-peak state):
-   variant fb3 catches the whip and settles in ~1.5 s into a stable UPRIGHT
-   KNEEL equilibrium (tripod floor-sit: pelvis grounded, hands planted behind,
-   legs forward, torso vertical, pz=0.148, up_z=0.99, |qvel|=0.07).
-3. Kneel -> stand is STILL OPEN. Failed from that state: CEM keyframes
-   (lean-first jackknife inits), manual rock/tabletop/elbow probes (closed
-   contact chain wedges), feedback RS variants (lean-scheduled setpoints),
-   unified catch+stand feedback (terminal DEFAULT-hold scoring), and an
-   operational-space Jacobian pelvis servo. The exit needs contact-mode
-   scheduling (hands unload -> rock over feet -> hip/knee extension), which
-   random/CEM search over keyframes or static feedback laws did not find.
-   Next candidates: contact-scheduled trajectory optimization, MPPI from
-   the kneel state, or test whether the PMT policy itself can stand from
-   the upright kneel (laptop-only test; chain whip->fb3 would then suffice).
-Supine (bridge press +3.3 cm but no sit-up exit) and side falls: not solved.
-
-Whip keyframes (per-keyframe PKF13 order hip_p,knee,ank_p,waist_p,waist_r,
-hip_r_L,hip_r_R,sh_p_L,sh_p_R,sh_r,elb_L,elb_R,dur; symmetric legs; elbows/
-shoulders mirrored; unspecified joints = DEFAULT pose):
-  KF0: [-0.6404, 0.3647, -0.6122, -0.1468, -0.3027, -0.1573, -0.4206, 0.7386, 0.1962, -0.0451, 1.8942, 1.4536, 2.2764]
-  KF1: [-1.7292, 1.0854, -0.8727, -0.1952, 0.2860, 0.1832, 0.1716, -1.7951, -1.9095, -0.3579, 2.0332, 1.5758, 1.4667]
-  KF2: [-1.0383, 2.1646, -0.7578, -0.1379, 0.1386, 0.2797, -0.8223, -1.5173, -2.2685, -0.6405, 0.2662, 1.4612, 1.0861]
-  KF3: [-0.9933, 2.1115, -0.7166, -0.0888, 0.2308, -0.1069, 0.3892, -0.2369, -1.5080, 0.3210, 0.6230, 0.5946, 2.9729]
-  KF4: [0.4499, 2.5077, -0.5911, -0.3129, -0.2225, 0.1490, 0.0390, -1.4361, -0.6427, 0.2503, 0.0002, 1.1929, 2.7666]
-  KF5: [1.9523, 1.0362, -0.6525, -0.4732, -0.0384, 0.0436, -0.0117, 0.3644, 0.1956, 0.1516, 0.8123, 1.2692, 2.1435]
-  settle: 1.5 s -> DEFAULT (KNEES_BENT) pose.
-fb3 catch gains [khp khd kap kad kwp kwd ksp ksd kkn kroll kvf kvs khknee
-khhip kav kwro kwvs ksro], height setpoint 0.62, offsets clamped (hip +-1.3,
-knee +-1.1, ankle +-1.0, waist +-0.9, shoulder +-1.5, rolls +-0.9/0.6/0.8):
-  [2.8258, 0.2366, -2.0000, 0.9405, -0.6247, -0.1463, -2.4928, 1.1495, 1.4931, -1.1755, 1.3032, -0.3595, -0.5034, -0.5762, 0.5525, -0.3847, 0.6841, 0.6661]
-
-
 ### 2026-12-09 note (recovery decision: SEPARATE get-up policy trained on dataset clip segments)
 
 Decision (owner-approved): train a separate get-up policy rather than
@@ -3674,7 +3627,7 @@ fine-tuning grafted_a. Rationale: grafted_a is the proven walker and
 get-up data is a very different state distribution (forgetting risk +
 full walk re-validation); a separate proprio-only policy fits the
 existing Stage-1 teacher -> Stage-2 RL pipeline unchanged, trains at
-nominal gains (no gain-boost hack the scripted whip needed), and one
+nominal gains, and one
 policy trained from randomized fallen inits covers prone/supine/side.
 grafted_a stays untouched; handover = fall detection in pmt_policy ->
 get-up policy -> standing-stable -> walk policy (history reset).
@@ -3693,8 +3646,7 @@ runs the scan on the full local dataset:
   python tools/whole_body_control/scan_getup_segments.py auto <dataset-root> --out getup_clips/
 Prefer raw (flat) clips for detection (optimized clips are
 terrain-offset). If the dataset has no floor->stand segments, fallback
-clip = synthesize from the sandbox whip+catch trajectory above once a
-kneel->stand exit is trajectory-optimized.
+clip synthesis from a separately captured/optimized get-up performance.
 
 Training plan (next steps, laptop/mjlab): TCRS-lite adapt extracted
 clip(s) -> Stage-1 teacher -> Stage-2 RL with fallen-init distribution

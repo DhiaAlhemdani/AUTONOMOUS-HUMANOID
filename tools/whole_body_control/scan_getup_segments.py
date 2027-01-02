@@ -5,9 +5,7 @@ same pipeline as the walking clips) on floor->stand segments cut from the
 PMT/TCRS mocap dataset -- the same dataset walkwin_bfs.npz was picked from.
 The public repo subset is one walk+dance performance x99 placement variants;
 whether it contains floor work is exactly what this scanner answers on the
-full local dataset. Fallback if it does not: synthesize the reference from
-the sandbox whip+catch trajectory (see docs/whole_body_control phase doc).
-
+full local dataset. 
 Clip schema (PMT MOTION_DATA_FORMAT.md): float32 keys fps(1,), joint_pos
 (T,29), joint_vel, body_pos_w (T,30,3), body_quat_w (T,30,4) wxyz,
 body_lin_vel_w, body_ang_vel_w. Pelvis = body index 0 (BFS order).
