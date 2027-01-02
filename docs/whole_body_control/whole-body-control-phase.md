@@ -3969,3 +3969,17 @@ conversion chain sound. M1 probe unblocked: jointrw9 zero-shot
 baseline eval on supine1, then warm-start probe train (~3000 iters,
 jointrw9 model_58989), then probe evals supine1 + prone1
 (cross-class). Results to be recorded here at run time.
+
+M1 baseline (owner laptop, 2026-12-09): jointrw9 zero-shot eval on
+getup_supine1_mjlab (play, 600 steps x 16 envs): joint mean
+1.3755 / final 1.4205 rad; anchor 0.0682 / 0.0786 m; body
+0.0818 / 0.0873 m; dones 823 = terminations 823, timeouts 0
+(~51/env, mean episode ~12 steps); [seg] joint L2 flat ~1.37 in
+all 10 blocks (no acquisition). Verdict DOES NOT TRACK - expected
+zero-shot. Caveat: body/anchor errors are deceptively small
+(respawn-at-reference each termination + floor contact pins the
+root while joints diverge instantly); terminations + joint L2 are
+the honest zero-shot signals. Probe train next: warm-start
+jointrw9 model_58989 on supine1, 3000 iters, exp d2_walk run
+getup_probe1. Success = eval joint << 1.38, terminations -> ~0,
+final joint err small (standing at end).
