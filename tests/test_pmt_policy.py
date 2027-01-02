@@ -22,6 +22,7 @@ from g1_sim.pmt_policy import (  # noqa: E402
     BFS_JOINTS,
     OBS_DIM,
     TRACKED_BODIES,
+    _anchor_root_pose,
     _six_d,
     action_scale_vec,
     actuator_constants,
@@ -288,3 +289,24 @@ def test_vision_geom_split_preserves_visual_groups():
     ).read_text()
     assert "if int(model.geom_group[g]) >= 2:" in src
     assert "continue" in src
+
+
+def test_anchor_root_pose_preserves_spawn():
+    # Frame 0 must land exactly on the sim spawn pose (stand keyframe +
+    # Mars pad raise), not on absolute flat-ground clip coordinates.
+    spawn = np.array([10.0, 20.0, 1.2])
+    clip0 = np.array([1.0, 2.0, 0.8])
+    ident = np.array([1.0, 0.0, 0.0, 0.0])
+    pos, quat = _anchor_root_pose(clip0, ident, clip0, spawn, 0.0)
+    np.testing.assert_allclose(pos, spawn)
+    np.testing.assert_allclose(np.abs(quat), np.abs(ident))
+    # Translation-only anchoring keeps relative clip motion.
+    pos, _ = _anchor_root_pose(
+        clip0 + [0.5, 0.5, 0.05], ident, clip0, spawn, 0.0)
+    np.testing.assert_allclose(pos, spawn + [0.5, 0.5, 0.05])
+    # Yaw anchoring rotates relative xy and the root orientation.
+    pos, quat = _anchor_root_pose(
+        clip0 + [1.0, 0.0, 0.0], ident, clip0, spawn, np.pi / 2)
+    np.testing.assert_allclose(pos, spawn + [0.0, 1.0, 0.0], atol=1e-9)
+    Rz = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    np.testing.assert_allclose(mat_from_quat(quat), Rz, atol=1e-9)

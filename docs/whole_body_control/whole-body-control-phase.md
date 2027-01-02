@@ -3244,3 +3244,21 @@ visuals); PmtTrackingPolicy's vision init overwrote ALL geom groups
 semantics unchanged), reassign only collision geoms (robot->0,
 terrain/scenery->1). Regression test added (source contract);
 test_pmt_policy+teacher green. Rerun unchanged after pull.
+
+### 2026-12-09 note (D4 laptop runs 2-3: instant collapse in BOTH vision modes = spawn overwrite)
+
+GLIM-vision and scan-control docker runs both collapsed instantly
+(scan log otherwise clean) -> D4 grid exonerated. Root cause:
+G1Simulation spawns via stand keyframe + Mars pad-top raise
+(`_mars_pad_top`), THEN PmtTrackingPolicy._apply_clip_pose(0)
+overwrote the root with the clip's absolute frame-0 pelvis pose
+(flat-ground heights) - discarding the raise/terrain alignment, so
+the robot spawned buried/floating in Mars terrain at t=0.
+Fix: rigid spawn anchoring - capture spawn root pos/yaw at policy
+construction (post-keyframe, post-raise), apply every clip root
+pose as spawn + R_yaw(clip0->spawn)@(clip_pos-clip0) with quat
+R_yaw@clip_R and world velocities rotated by the same yaw.
+Frame 0 lands exactly on the sim spawn. Unit-tested
+(test_anchor_root_pose_preserves_spawn); PMT suites green.
+Rerun --glim-vision after pull; expect stand-then-walk, alignment
+log line, then the blind comparison.

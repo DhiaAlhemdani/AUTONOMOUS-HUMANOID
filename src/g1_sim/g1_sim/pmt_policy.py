@@ -605,6 +605,29 @@ def _torso_pos_yaw(data: mujoco.MjData, torso_id: int):
     return pos, yaw
 
 
+def _anchor_root_pose(clip_pos, clip_quat, clip_root0, spawn_pos, yaw_off):
+    """Rigidly anchor a clip root pose to the sim spawn pose.
+
+    pos = spawn_pos + R_yaw(yaw_off) @ (clip_pos - clip_root0) with the
+    z offset added unrotated; quat = R_yaw(yaw_off) @ clip_R. At the
+    clip's first frame this returns spawn_pos exactly, preserving the
+    sim's terrain-adjusted spawn (stand keyframe + Mars pad raise)
+    instead of overwriting it with flat-ground clip coordinates.
+    """
+    rel = np.asarray(clip_pos, dtype=np.float64) \
+        - np.asarray(clip_root0, dtype=np.float64)
+    c, s = float(np.cos(yaw_off)), float(np.sin(yaw_off))
+    out = np.asarray(spawn_pos, dtype=np.float64).copy()
+    out[0] += c * rel[0] - s * rel[1]
+    out[1] += s * rel[0] + c * rel[1]
+    out[2] += rel[2]
+    R_off = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+    R = R_off @ mat_from_quat(np.asarray(clip_quat, dtype=np.float64))
+    quat = np.empty(4, dtype=np.float64)
+    mujoco.mju_mat2Quat(quat, np.ascontiguousarray(R).reshape(9))
+    return out, quat
+
+
 def vision_scan(model: mujoco.MjModel, data: mujoco.MjData, torso_id: int,
                 blind: bool = False) -> np.ndarray:
     """PMT ``height_scan_for_vision`` replica -> flat float32 [374].
@@ -1018,7 +1041,28 @@ class PmtTrackingPolicy:
                     "body_ang_vel_w (the 7-key PMT npz format)")
             self._hist = _TeacherHistory()
 
-        # --- reset pose: clip t=0 (design decision; see phase doc D2) -----
+        # --- reset pose: clip t=0 anchored to the sim spawn pose --------
+        # G1Simulation already placed the robot (stand keyframe + Mars
+        # pad-top raise) BEFORE constructing us. Anchoring (instead of
+        # copying absolute clip coordinates) preserves that spawn: the
+        # unanchored overwrite dropped the robot at flat-ground pelvis
+        # height inside/below Mars terrain -> instant collapse in both
+        # vision sources (2027-01-02). Yaw offset aligns clip heading
+        # to the spawn heading; translation absorbs pad height + xy.
+        _pelvis_i = BFS_BODIES.index("pelvis")
+        self._clip_root0 = np.asarray(
+            self.clip["body_pos_w"][0, _pelvis_i], dtype=np.float64).copy()
+        self._spawn_root_pos = np.asarray(
+            self.data.qpos[self._base_qpos:self._base_qpos + 3],
+            dtype=np.float64).copy()
+        _spawn_R = mat_from_quat(np.asarray(
+            self.data.qpos[self._base_qpos + 3:self._base_qpos + 7],
+            dtype=np.float64))
+        _clip0_R = mat_from_quat(np.asarray(
+            self.clip["body_quat_w"][0, _pelvis_i], dtype=np.float64))
+        self._root_yaw_off = float(
+            np.arctan2(_spawn_R[1, 0], _spawn_R[0, 0])
+            - np.arctan2(_clip0_R[1, 0], _clip0_R[0, 0]))
         self._apply_clip_pose(0)
         for i, aid in enumerate(self._act_index):
             self.data.ctrl[int(aid)] = self._default[i]
@@ -1041,10 +1085,12 @@ class PmtTrackingPolicy:
         qpos = self.data.qpos
         qvel = self.data.qvel
         pelvis = BFS_BODIES.index("pelvis")
-        qpos[self._base_qpos:self._base_qpos + 3] = \
-            self.clip["body_pos_w"][frame, pelvis]
-        qpos[self._base_qpos + 3:self._base_qpos + 7] = \
-            self.clip["body_quat_w"][frame, pelvis]
+        _root_pos, _root_quat = _anchor_root_pose(
+            self.clip["body_pos_w"][frame, pelvis],
+            self.clip["body_quat_w"][frame, pelvis],
+            self._clip_root0, self._spawn_root_pos, self._root_yaw_off)
+        qpos[self._base_qpos:self._base_qpos + 3] = _root_pos
+        qpos[self._base_qpos + 3:self._base_qpos + 7] = _root_quat
         for i in range(ACT_DIM):
             qpos[int(self._qpos_index[i])] = self.clip["joint_pos"][frame, i]
         qvel[:] = 0.0
@@ -1059,8 +1105,20 @@ class PmtTrackingPolicy:
         blv, bav = self.clip.get("body_lin_vel_w"), self.clip.get("body_ang_vel_w")
         if blv is not None and bav is not None:
             R = mat_from_quat(qpos[self._base_qpos + 3:self._base_qpos + 7])
-            qvel[0:3] = R.T @ bav[frame, pelvis]
-            qvel[3:6] = R.T @ blv[frame, pelvis]
+            _lv = np.asarray(blv[frame, pelvis], dtype=np.float64).copy()
+            _av = np.asarray(bav[frame, pelvis], dtype=np.float64).copy()
+            if self._root_yaw_off:
+                # World velocities follow the anchored heading: rotate
+                # xy by the yaw offset (R above already includes it, so
+                # R.T @ v_rotated == clip-local velocity, as before).
+                _c, _s = float(np.cos(self._root_yaw_off)), \
+                    float(np.sin(self._root_yaw_off))
+                for _v in (_lv, _av):
+                    _x, _y = float(_v[0]), float(_v[1])
+                    _v[0] = _c * _x - _s * _y
+                    _v[1] = _s * _x + _c * _y
+            qvel[0:3] = R.T @ _av
+            qvel[3:6] = R.T @ _lv
 
     # -- state extraction ---------------------------------------------------
 
