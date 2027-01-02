@@ -3707,3 +3707,171 @@ upright (future get-up). KISS/recording consumers of
 scripts. Tests: gate hysteresis/unit tests pass. Laptop verification
 pending (expect 'GLIM scans gated: torso fallen' at the fall and a
 clean map at the fall site).
+
+## Appendix — Training-policy metrics registry (compiled 2026-12-09)
+
+owner request: one consolidated record of every training policy's
+metrics (previously scattered across narrative sections). Compiled
+verbatim from the sections above + commit messages; nothing
+re-measured. Conventions: **joint** = joint_pos err L2 (rad, mean
+over envs/steps unless noted), **body** = body_pos err (m), **dones**
+= terminations in the eval rollout. mjlab evals are 1500 steps x 16
+envs on the stated clip unless noted. "—" = not recorded anywhere in
+the repo (laptop logs only); gaps are listed explicitly at the end
+rather than filled by inference.
+
+### A. Container PPO / ES line (g1_sim, closed 2026-12-16)
+
+| run | metrics recorded | verdict |
+|---|---|---|
+| ES x3 (BC peak) | — (noise-limited; no numbers retained) | exhausted |
+| PPO runs 1-4 | episode-reward declines 24->19, 29.5->12.8, 20.2->14 under a corrupt +-6 action clamp (post-clip collector vs pre-clip LP) | structurally corrupted, superseded |
+| PPO run 5 (honest) | clipfrac 0.5->0.25-0.4; policy moved 0.6% (dmu 0.006); flat at 115k steps: je ~0.78, ep_len ~15.5, best_ep 20.2 (= theta0) | in-container PPO closed -> mjlab pivot |
+
+### B. mjlab D2 fine-tune line (stock512 -> jointrw9; walk1_subject1)
+
+| ckpt | cumulative iters | joint mean (final) | body | dones | anchor | verdict |
+|---|---|---|---|---|---|---|
+| stock512 run-1 model_999 | 1k | 1.122 | 0.060 | 2936 (timeouts 0) | 0.023 (reset-masked) | undertrained death loop |
+| run-2 model_8998 | 9k | 0.888 (0.789) | 0.050 | 12 (range 6-12) | — | no-joint-term plateau; worse than PMT baseline 0.687 |
+| jointrw model_12997 | 13k | 0.602 (0.449) | 0.039 | 0 | — | joint lever works |
+| jointrw2 model_16996 | 17k | 0.501 (0.342) | 0.035 | 0 | — | descending |
+| jointrw3 model_22995 | 23k | 0.425 (0.294) | 0.033 | 0 | — | descending |
+| jointrw4 model_28994 (entropy 0.001) | 29k | 0.391 (0.315) | 0.029 | 0 | — | descending, mean decaying |
+| jointrw5 model_34993 (joint w2.0) | 35k | 0.463 (0.2365) | 0.035 | 30 | 0.61 | precision yes, stability no |
+| jointrw6 model_40992 (w1.0) | 41k | 0.356 (0.280) | 0.028 | 0 | 0.286 | stable again |
+| jointrw7 (w1.5) | ~47k | 0.322 | — | — | — | from campaign-path line only |
+| jointrw8 | — | — | — | — | — | **NOT RECORDED** (no doc/commit mention) |
+| **jointrw9 model_58989** (w1.5, ent 0.001, eval-matched start sampling + 30 s eps) | 59k | **0.2207** | **0.0206** | **0** | 0.123 | **PHASE D ACCEPTANCE PASS** |
+
+D3 re-measure of jointrw9 (JSON recorded above): joint 0.2218,
+body 0.0205, anchor 0.1218, heading 0.0356 rad, foot slide
+0.0601 m/s, contact mismatch 0.0683 @ lag 0, terminations 0.
+
+### C. D4b warm-start terrain line (closed: fine-tuned worse than base)
+
+| ckpt/run | joint | body | dones | notes |
+|---|---|---|---|---|
+| base ppoft model_99 (pre-permutation-fix) | 1.239 | — | 6040 | beat every fine-tune at the time |
+| model_99 (post permutation fix `0c84a6c`) | 0.900 | — | 3511 | correct base number |
+| terrain_a M5 model_2098 | 1.574 flat / 1.579 terr | 0.084 | 1896 | train: reward -0.39->0.58, ep 3.8->12.1 s |
+| terrain_b M5 model_5097 | 2.153 flat / 2.142 terr | 0.110 | 494 | train reward ->1.81, ep ->37.5 s; gates still ~closed (intent 1.01e-2 / resid 3.18e-2) |
+| flat_a (resume 5097, flat +3000) | 2.24 | — | — | FAILED |
+| warm block1 (joint std0.5) | 1.23 | — | 1480 | absmax 4.76 |
+| warm block2 (std1.0) | 2.68 | — | 195 | survival up, tracking diverged -> warm-start line CLOSED |
+
+### D. Scratch+vision line on walk1_subject1 (a-g)
+
+| run | eval joint | eval body | dones | train notes |
+|---|---|---|---|---|
+| scratch_a (+3000, std2.0) | 0.603 | 0.041 | — (ep len pinned 6.00) | death trap: ee kills at step 5-6; reward 0.06 |
+| scratch_b (+3000, ankles-only curriculum) | 0.835 | 0.050 | 144 | train ep 6.00->121.77, reward 3.31 |
+| scratch_c (+3000; 9000 cum) | 0.712 | 0.052 | 0 | train ep 1423/1500, reward 60.55, all time_out |
+| scratch_d | 0.610 | 0.040 | 0 | train reward 95.4, train joint err 0.799 |
+| scratch_e | 0.492 | 0.032 | 0 | train reward 117.4, train joint err 0.620 |
+| scratch_f | **0.443** | **0.030** | 0 | push: kick 0.5 m/s -> 0 terminations; 1.5 -> 30 (7 falls); 2.0 -> 79 (16 falls) per 1500x16; push-eval joint 0.439 |
+| scratch_g (s1, parked at s2 re-anchor) | 0.416 | 0.029 | 0 | s1 line final; zero-shot on s2: joint 0.980, 32 wrist dones, 0 falls |
+
+### E. style_s2 line (resume scratch_g on walk1_subject2)
+
+Opening segment (first 1500 steps from frame 0):
+
+| run | joint/body | dones | absmax | train final (reward / ep len / joint err) |
+|---|---|---|---|---|
+| style_s2_a (+3000 std2.0) | 0.457 / 0.027 | 0 | 5.118 | 142.25 / 1460 / 0.5780 |
+| style_s2_b | 0.390 / 0.024 | 0 | 5.580 | 149.89 / 1490.5 / 0.3372 |
+| style_s2_c | 0.371 / 0.024 | 0 | 6.172 | 154.50 / 1500 / 0.3392 |
+| style_s2_d_std1 (std->1.0) | **0.290 / 0.022** | 0 | 6.606 | 152.14 / 1492.4 / 0.2863 — opening gate PASS (margin 0.010); window diag: 0.794 / 0.060 / 27 dones |
+
+Window segment (walkwin; full-clip generalisation):
+
+| run | window joint/body | dones | anchor mean/final | opening joint |
+|---|---|---|---|---|
+| e_uniform (+2000 uniform) | 0.599 / 0.044 | 0 | 2.415 / 10.136 | — |
+| f_uniform | 0.539 / 0.040 | 0 | 2.189 / 8.090 | 0.449 |
+| g_anchor (global w2/std1 + XY-term) | 0.671 / 0.047 | 0 | 2.259 / 7.436 | 0.540 (1 done) — FAILED/abandoned (train ep 497.5, reward 48.45 collapse) |
+| h_anchorvel (+anchor lin-vel reward) | 0.549 / 0.039 | 0 | 1.162 / 3.731 | 0.466 |
+| **i_anchorpos (global w2/std0.5)** | **0.525 / 0.038** | **0** | **1.057 / 3.464** | **0.446** — best flat tracker of the phase |
+| j_adaptive | 0.516 / 0.036 | 0 | 2.402 / 9.896 | 0.458 — FAILED/abandoned (anchor regressed) |
+| k_orient | — | — | — | stopped mid-run by user (live plateau), no final eval |
+| l_cleanreset | — | — | — | stopped ~497 iters (train joint err 0.6111, anchor_rot 1.1154, lin-vel 0.7354, reward 185.08) — hypothesis falsified, no eval |
+| m_alpha05 (alphas hacked to 0.5 post-hoc) | 0.9029 | 0 window / 318 opening (all ee) | 1.6593 / 6.2469 | 1.334 — FAILED/abandoned |
+
+Orientation diagnostic on i_anchorpos (window): anchor_rot
+0.3935/0.4464 rad, lin-vel 0.4901/0.6033 m/s, ang-vel
+1.0268/1.0240 rad/s. Gate diagnostic on i: intent alpha mean
+-0.0036/absmax 0.0575, residual -0.0015/0.0452 — gates dead
+throughout the scratch/style lines (plain proprio MLP).
+
+### F. Gated-residual line (alpha-init 1.0, fresh)
+
+| run | opening joint/body/dones | window joint/body/dones | notes |
+|---|---|---|---|
+| gated_scratch_a (+3000) | 0.708 / 0.036 / 160 | 1.468 / 0.076 / 2679 | train ep 127.19; alphas intent 1.0083 / resid 0.9988 (engaged via tanh(1.0) grads) |
+| gated_scratch_b (6000 cum) | 0.7680 / 0.0525 / 0 | — | train ep 1428.29, reward 110.48, joint err 0.7740, action_rate_l2 -2.5469; anchor rot 1.6730/2.6372 opening |
+| gated_scratch_c (9000 cum) | 0.6640 (final 0.5292) / 0.0471 / 0 | 1.1091 / 0.0780 / 22 | heading on loop fixed (rot 0.2192/0.3567) |
+| gated_uniform_a (+3000 combined: uniform+std1.0+anchor w2/std0.5) | 0.6782 / 0.0423 / 1179 (rerun 1307, all ee, l_wrist_yaw) | 0.7306 / 0.0543 / 0 | abandoned (combined-change shock) |
+| gated_uniform_b (+2000 uniform-only) | 0.718 / 0.047 / 82 (all ee) | 0.9123 (rerun 0.9150) / 0.0642 / 0 | safest gated base; seg plateau 0.78-1.04, worst joints legs (l_knee 0.252); ghost: stride 0.270 (29%), path ratio 0.321, DS 0.401 (shuffle collapse) |
+| gated_uniform_c (+2000 joint std1.0) | 0.704 / 0.046 / 1978 (all ee) | 0.7359 / 0.0538 / 0 | abandoned as base |
+| gated_uniform_d (+2000 ep 15 s) | 0.839 / 0.049 / 1396 (all ee) | 0.8183 / 0.0569 / 0 | hypothesis failed |
+| gated_uniform_e (+2000 entropy 0.001) | 0.721 / 0.042 / 1867 (all ee) | 0.8274 / 0.0581 / 0 | smoothing hypothesis failed |
+| gated_startpolish_a | — | — | **HELD by decision, never run** |
+| gated_long_a (+6000 resume b, frozen uniform/std1.0) | 0.598 / 0.041 / 2 | 0.6684 / 0.0461 / 0 (final joint 0.4560) | anchor 2.1070/9.3402, rot 1.0614; ghost stride 0.549, path 0.628, cos 0.409; straight-walk solved (0-5 s cos 0.925), turn-following broken (yaw divergence t=4.86 s) |
+| gated_long_b (+4000 identical) | 0.854 / 0.064 / 215 (all ee) | 0.6264 / 0.0418 / 0 | anchor/rot degraded (2.6936/11.4488, 1.5377) — abandoned, long_a restored |
+| gated_follow_a | — | — | **CANCELLED by owner pivot, not run** |
+| gated_huber_a | — | — | superseded by gated_lit_a before a meaningful run; no eval recorded |
+| gated_lit_smoke (100 iters, lit recipe) | 0.6155 / 0.044 / 2 | 0.6595 / 0.0448 / 0 | mechanics PASS (no recipe shock) |
+| gated_lit_a (+3000 lit recipe) | — | — | killed ~600/3000 (~44 min), live metrics unchanged from long_a; no final eval — ABANDONED |
+| gated_turn_a (+3000 resume long_a; ori sigma0.4 + adaptive) | 0.609 / 0.038 / 62 (all ee) | 0.6589 / 0.0456 / 0 | cos -0.010 (long_a 0.409), rot 1.5876/2.3602 — FAILED |
+| gated_huberori_a (+2500; ori-Huber w0.3) | 0.5804 / 0.040 / **0** (best gated opening) | 0.6433 / 0.0438 / 0 | cos -0.189, rot 1.7571/2.3220 — heading 3-strikes, killed as base |
+
+### G. Graft line (freeze-core residual on terrain; base i_anchorpos)
+
+Baselines (i_anchorpos evals, for criteria): flat opening 0.446 /
+window 0.525, dones 0, anchor 1.057/3.464; terrain <=0.08:
+0.5493 / 0.0459 / 7; terrain@0.15: 0.6412 / 0.0794 / 357.
+
+| ckpt | flat opening | flat window | terrain@0.15 | verdict |
+|---|---|---|---|---|
+| **grafted_a** (v1 +2000, model_42984) | 0.6433 / 0.0358 / 0 | 0.7598 / 0.0450 / 0 | **0.7612 / 0.0452 / 0** (rerun 0.7630 / 0.0454 / 0) | terrain dones PASS (0 vs 357); joint/flat FAIL; owner: flat video = i, terrain video good. **Best terrain policy; retained** |
+| alpha-0.05 diagnostic (eval-only copy of 42984) | — | 0.6607 / 0.0426 / 0 | 0.6822 / 0.0607 / 158 | alpha = single survival<->precision knob, no passing point |
+| grafted_b (v2 +map_transformer unfrozen) | 0.5930 / 0.0362 / 0 | 0.7009 / 0.0435 / 0 | 0.7086 / 0.0646 / 380 | ALL criteria FAIL (terrain survival lost); owner video: heading worse both |
+| grafted_c mid-run (model_44000, +1016) | — | — | 0.8066 / 0.0798 / 119 | grey vs kill lines, secondaries degraded |
+| grafted_c2 (model_44999, frozen-encoder finish) | 0.5528 / 0.0339 / 0 | 0.6940 / 0.0450 / 0 | 0.7475 / 0.0778 / 76 | terrain dones PASS (<100); flat best-of-grafts, still < i |
+| grafted_t1 (+2000 @0.20, model_44983) | 0.6489 / 0.0346 / 0 | 0.7339 / 0.0430 / 0 | @0.20: 0.7663 / 0.0588 / 36 (grafted_a baseline @0.20: 0.8061 / 0.0655 / 67); @0.15 regression: 0.7565 / 0.0485 / 14 | numerics partial, **owner video BAD -> line not accepted, T1b not launched** |
+| grafted_x1 (X-terrain S1) | — | — | — | program adopted + gates issued; **no outcome recorded** |
+
+### H. TCRS staged pipeline (parked)
+
+| run | metrics | verdict |
+|---|---|---|
+| teacher_s1 (model_45983; blind teacher +3000 from grafted_a alpha=0 on TCRS clip) | joint mean 0.9441 (final 0.546), body 0.0675, anchor_pos 2.08 m, rot 1.095 rad, dones 7/16, ghost path ratio 0.210, stride 0.146 vs 0.987, DS 0.638, segs grow 0.67->1.25 | FAIL — survival shuffling, does not track |
+| grafted_a on identical TCRS setup (discriminator eval, not a training run) | joint 0.8811, path ratio 0.636, stride 0.629, DS 0.077, rot 0.305, dones 186 (ee; terrain above its <=0.15 band) | clip+eval alignment exonerated |
+| stage-2 hardened 300-iter probe | — | issued, **not run** (pipeline parked) |
+| elev_smoke (elevmap input-path validation) | — | **no outcome recorded** |
+
+### I. Released PMT baselines (NOT trained here; headline rows, see D1/D2/D4 sections)
+
+| ckpt x clip (engine) | joint | body | survival/dones |
+|---|---|---|---|
+| multimotionv2_flat x dance (mjlab M3) | 1.0253 | 0.0598 | 30 s, anchor 0.5178 |
+| multimotionv2_flat x walk1 (mjlab) | 0.6869 | 0.0376 | 30 s, anchor 0.4155 |
+| uniform_flat x walk1 (mjlab / g1_sim) | 0.787 / ~0.8 | — | mjlab 30 s; g1_sim FELL 1.60 s |
+| PMT flat ckpt x walk_dance raw (g1_sim D2) | ~0.75-0.78 | 0.051 | FELL 2.85 s |
+| PMT flat ckpt x walk1 (g1_sim) | ~0.8 | — | FELL 4.15 s |
+| walkdance_bigmap_teacher (g1_sim, pre-backfill-fix) | worst elbow 0.96 | — | FELL 0.35 s |
+| released perceptive ckpts x4 + demo ONNX (all) | vision-dead: max dAction = 0.0 for vision perturbations (perceptive == blind to 4 decimals) | | g1_sim: walk1 FELL 0.60 s, walk_dance_raw FELL 1.25 s |
+
+### J. Explicit gaps (no metrics anywhere in repo)
+
+1. jointrw8 — no mention in doc or commit messages.
+2. elev_smoke outcome; grafted_x1 (X-terrain S1) outcome;
+   gated_huber_a evals (superseded pre-run).
+3. Container ES x3 numbers (runs kept no logs).
+4. flat_a body/dones; jointrw7 body/dones (campaign line only).
+5. Several "training final block not pasted" runs (uniform_b-e,
+   long_a/b, turn_a, huberori_a): eval metrics recorded, train
+   curves not — laptop tensorboard only.
+6. gated_startpolish_a + gated_follow_a: decided/held/cancelled,
+   never launched (recorded here so they are not mistaken for
+   missing results).
