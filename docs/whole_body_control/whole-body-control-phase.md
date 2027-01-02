@@ -3666,3 +3666,40 @@ khhip kav kwro kwvs ksro], height setpoint 0.62, offsets clamped (hip +-1.3,
 knee +-1.1, ankle +-1.0, waist +-0.9, shoulder +-1.5, rolls +-0.9/0.6/0.8):
   [2.8258, 0.2366, -2.0000, 0.9405, -0.6247, -0.1463, -2.4928, 1.1495, 1.4931, -1.1755, 1.3032, -0.3595, -0.5034, -0.5762, 0.5525, -0.3847, 0.6841, 0.6661]
 
+
+### 2026-12-09 note (recovery decision: SEPARATE get-up policy trained on dataset clip segments)
+
+Decision (owner-approved): train a separate get-up policy rather than
+fine-tuning grafted_a. Rationale: grafted_a is the proven walker and
+get-up data is a very different state distribution (forgetting risk +
+full walk re-validation); a separate proprio-only policy fits the
+existing Stage-1 teacher -> Stage-2 RL pipeline unchanged, trains at
+nominal gains (no gain-boost hack the scripted whip needed), and one
+policy trained from randomized fallen inits covers prone/supine/side.
+grafted_a stays untouched; handover = fall detection in pmt_policy ->
+get-up policy -> standing-stable -> walk policy (history reset).
+
+Clip sourcing: the PMT/TCRS mocap dataset our walking clip was picked
+from (terrain_mocaphouse/walk_dance1sub2start: public repo subset is
+ONE walk+dance performance x99 placement transforms, raw+optimized;
+owner holds the full local set). New tool
+tools/whole_body_control/scan_getup_segments.py scans clips for
+floor->stand segments (pelvis z sustained <0.35 then >0.65 upright)
+and extracts TCRS-schema clips recentered/yaw-normalized; unit-tested
+on synthetic clips (tests/test_scan_getup_segments.py). Sandbox could
+not fetch clip CONTENTS (LFS media host blocked by proxy) -- owner
+runs the scan on the full local dataset:
+  python tools/whole_body_control/scan_getup_segments.py scan <dataset-root>
+  python tools/whole_body_control/scan_getup_segments.py auto <dataset-root> --out getup_clips/
+Prefer raw (flat) clips for detection (optimized clips are
+terrain-offset). If the dataset has no floor->stand segments, fallback
+clip = synthesize from the sandbox whip+catch trajectory above once a
+kneel->stand exit is trajectory-optimized.
+
+Training plan (next steps, laptop/mjlab): TCRS-lite adapt extracted
+clip(s) -> Stage-1 teacher -> Stage-2 RL with fallen-init distribution
+(prone/supine/side x yaw x joint jitter, matching diag spawns) ->
+export ONNX. Validation: fallen spawns all classes stand + hand back
+to grafted_a; non-fall disturbances do NOT trigger handover (no
+walking regression); GLIM-vision walking unchanged (grafted_a path
+untouched).
