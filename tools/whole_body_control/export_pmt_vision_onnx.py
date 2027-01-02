@@ -231,6 +231,11 @@ def main() -> int:
         sd = ck["model_state_dict"]
     elif isinstance(ck, dict) and "state_dict" in ck:
         sd = ck["state_dict"]
+    elif isinstance(ck, dict) and "actor_state_dict" in ck:
+        # rsl_rl mjlab ckpt (our training runs): PmtVisionActor.state_dict
+        # delegates to the inner VisionTransformerActorCritic, so keys are
+        # already the inner model's (no prefix to strip).
+        sd = ck["actor_state_dict"]
     else:
         sd = ck
     # VisionTransformerActorCritic OVERRIDES load_state_dict (returns bool,

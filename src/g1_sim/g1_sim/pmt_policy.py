@@ -597,6 +597,120 @@ def build_teacher_feed(recs: list[dict]) -> dict:
     return {k: np.asarray(v, dtype=np.float32) for k, v in out.items()}
 
 
+def _torso_pos_yaw(data: mujoco.MjData, torso_id: int):
+    """Torso world position + yaw heading (vision_scan's ray frame)."""
+    pos = np.asarray(data.xpos[torso_id], dtype=np.float64)
+    rmat = mat_from_quat(np.asarray(data.xquat[torso_id], dtype=np.float64))
+    yaw = float(np.arctan2(rmat[1, 0], rmat[0, 0]))
+    return pos, yaw
+
+
+def _rigid_anchor_pos(clip_pos, clip_root0, spawn_pos, yaw_off, dz=None):
+    """Apply the spawn rigid transform T to a clip world position.
+
+    T(p) = spawn_xy + R_yaw(yaw_off) @ (p_xy - clip_root0_xy) in xy, and
+    p_z + dz in z (dz=None: spawn_z + (p_z - clip_root0_z), i.e. pelvis-
+    height matching; dz given: feet-clearance matching, see ctor).
+    The SAME T must be applied to every clip-world quantity the policy
+    sees (root qpos AND the reference anchor in the observation):
+    anchoring only the qpos left build_obs comparing the robot at the
+    spawn point against absolute clip coordinates (windowed
+    # clips start wherever the source trajectory had reached; the ctor
+    # prints clip_root0 so the offset size is visible in the log), so the
+    policy saturated on step 1 (instant collapse, both vision sources,
+    2027-01-02 -- the first fix anchored qpos only and the rerun still
+    fell instantly; this completes the anchoring).
+    """
+    rel = np.asarray(clip_pos, dtype=np.float64) \
+        - np.asarray(clip_root0, dtype=np.float64)
+    c, s = float(np.cos(yaw_off)), float(np.sin(yaw_off))
+    spawn = np.asarray(spawn_pos, dtype=np.float64)
+    out = np.empty(3, dtype=np.float64)
+    out[0] = spawn[0] + c * rel[0] - s * rel[1]
+    out[1] = spawn[1] + s * rel[0] + c * rel[1]
+    out[2] = float(np.asarray(clip_pos, dtype=np.float64)[2] + dz) \
+        if dz is not None else spawn[2] + rel[2]
+    return out
+
+
+def _anchor_root_pose(clip_pos, clip_quat, clip_root0, spawn_pos, yaw_off,
+                      dz=None):
+    """Rigidly anchor a clip root pose to the sim spawn pose.
+
+    pos = _rigid_anchor_pos(...) (see there); quat = R_yaw @ clip_R.
+    With dz=None the first frame returns spawn_pos exactly; with a
+    feet-clearance dz it returns spawn_xy/yaw with the stance foot
+    planted at the spawn ground (pelvis heights of stand vs walking
+    poses differ by centimetres, which otherwise sinks/floats the feet).
+    """
+    out = _rigid_anchor_pos(clip_pos, clip_root0, spawn_pos, yaw_off, dz=dz)
+    c, s = float(np.cos(yaw_off)), float(np.sin(yaw_off))
+    R_off = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+    R = R_off @ mat_from_quat(np.asarray(clip_quat, dtype=np.float64))
+    quat = np.empty(4, dtype=np.float64)
+    mujoco.mju_mat2Quat(quat, np.ascontiguousarray(R).reshape(9))
+    return out, quat
+
+
+def _foot_min_z(model: mujoco.MjModel, data: mujoco.MjData):
+    """Lowest foot-sphere bottom (world z) over both ankle_roll links.
+
+    Sphere geoms only: the G1 foot contact spheres (4 per ankle; the
+    Mars scene enlarges them in place, bottom preserved). Returns None
+    if the model has no such geoms (caller falls back to pelvis-z dz).
+    """
+    best = None
+    for bname in ("left_ankle_roll_link", "right_ankle_roll_link"):
+        bid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, bname)
+        if bid < 0:
+            continue
+        for g in range(model.ngeom):
+            if int(model.geom_bodyid[g]) != bid:
+                continue
+            if int(model.geom_type[g]) != int(mujoco.mjtGeom.mjGEOM_SPHERE):
+                continue
+            bottom = float(data.geom_xpos[g, 2] - model.geom_size[g, 0])
+            best = bottom if best is None else min(best, bottom)
+    return best
+
+
+def _terrain_z_below_lowest_foot(model: mujoco.MjModel,
+                                 data: mujoco.MjData):
+    """Terrain surface z below the lowest foot sphere at the spawn pose.
+
+    Same geom selection as _foot_min_z; raycast straight down with the
+    construction-time group split (terrain = group 0, cf. vision_scan).
+    Returns None on miss (caller keeps the foot-height dz rule).
+    """
+    best_xy = None
+    best_bottom = None
+    for bname in ("left_ankle_roll_link", "right_ankle_roll_link"):
+        bid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, bname)
+        if bid < 0:
+            continue
+        for g in range(model.ngeom):
+            if int(model.geom_bodyid[g]) != bid:
+                continue
+            if int(model.geom_type[g]) != int(mujoco.mjtGeom.mjGEOM_SPHERE):
+                continue
+            bottom = float(data.geom_xpos[g, 2] - model.geom_size[g, 0])
+            if best_bottom is None or bottom < best_bottom:
+                best_bottom = bottom
+                best_xy = (float(data.geom_xpos[g, 0]),
+                           float(data.geom_xpos[g, 1]))
+    if best_xy is None:
+        return None
+    geomgroup = np.zeros(6, dtype=np.uint8)
+    geomgroup[0] = 1  # terrain group (construction-time split)
+    origin = np.array([best_xy[0], best_xy[1], best_bottom + 1.0])
+    gid = np.zeros(1, dtype=np.int32)
+    dist = float(mujoco.mj_ray(model, data, origin,
+                               np.array([0.0, 0.0, -1.0]), geomgroup, 1, -1, gid))
+    if dist < 0.0 or dist > 2.0:
+        return None
+    return float(best_bottom + 1.0 - dist)
+
+
 def vision_scan(model: mujoco.MjModel, data: mujoco.MjData, torso_id: int,
                 blind: bool = False) -> np.ndarray:
     """PMT ``height_scan_for_vision`` replica -> flat float32 [374].
@@ -605,8 +719,8 @@ def vision_scan(model: mujoco.MjModel, data: mujoco.MjData, torso_id: int,
     yaw-aligned on torso_link; flat order y-major (IsaacLab ordering="xy":
     outer loop y over 11 samples, inner loop x over 17). Per cell:
     ray from (torso_xy + R_yaw.(x, y), torso_z + 20) straight down against
-    terrain geoms only (geom groups are split at construction: robot = 0,
-    terrain = 1); rel_h = torso_z - hit_z = dist - 20, clip +-3; validity =
+    terrain geoms only (geom groups are split at construction: robot = 1,
+    terrain = 0); rel_h = torso_z - hit_z = dist - 20, clip +-3; validity =
     hit within max_distance 30 (no hit -> fill hit_z=30, mask 0).
     ``blind=True`` = ``zero_height_scan_for_vision`` (heights 0, mask 1).
     """
@@ -619,13 +733,11 @@ def vision_scan(model: mujoco.MjModel, data: mujoco.MjData, torso_id: int,
           - (VISION_MAP_H - 1) / 2.0) * 0.1
     ys = (np.arange(VISION_MAP_W, dtype=np.float64)
           - (VISION_MAP_W - 1) / 2.0) * 0.1
-    pos = np.asarray(data.xpos[torso_id], dtype=np.float64)
-    rmat = mat_from_quat(np.asarray(data.xquat[torso_id], dtype=np.float64))
-    yaw = float(np.arctan2(rmat[1, 0], rmat[0, 0]))
+    pos, yaw = _torso_pos_yaw(data, torso_id)
     c, s = np.cos(yaw), np.sin(yaw)
     origin_z = float(pos[2]) + 20.0
     geomgroup = np.zeros(6, dtype=np.uint8)
-    geomgroup[1] = 1  # terrain group (robot geoms are group 0)
+    geomgroup[0] = 1  # terrain group (robot geoms are group 1)
     heights = np.empty(n, dtype=np.float64)
     mask = np.ones(n, dtype=np.float64)
     pnt = np.zeros(3, dtype=np.float64)
@@ -699,6 +811,33 @@ def build_vision_feed(recs: list[dict], scan: np.ndarray) -> dict:
             VISION_INPUT_DIMS["vision"]),
     }
     return {k: np.asarray(v, dtype=np.float32) for k, v in out.items()}
+
+
+def vision_action_target(default_joint_pos: np.ndarray, scale: np.ndarray,
+                         action: np.ndarray) -> np.ndarray:
+    """ABSOLUTE action target for the mjlab-finetuned vision policy:
+    ``q_target = default + G1_ACTION_SCALE * action`` (per-joint scale
+    from the live plant, ``self._scale``).
+
+    Verified against mjlab source (tasks/tracking/config/g1/env_cfgs.py):
+    ``joint_pos_action.scale = G1_ACTION_SCALE`` (0.25*effort/stiffness)
+    on top of tracking_env_cfg's ``use_default_offset=True`` -- the env
+    grafted_a was finetuned in (mjlab_train_vision, stock
+    Mjlab-Tracking-Flat-Unitree-G1). The residual ``q_ref + a`` mapping
+    used here previously is the PMT-Isaac stepping-stone TEACHER's
+    contract (see teacher_action_target) -- applying it to grafted_a
+    amplified every joint by 1/scale (wrist pitch: x13) and threw the
+    robot within 0.1 s on flat ground (laptop diag 2027-01-02:
+    action0 absmax 3.88 wrist_pitch, step-5 absmax 9.78, fall 0.30 s).
+    """
+    target = np.asarray(default_joint_pos, dtype=np.float64) \
+        + np.asarray(scale, dtype=np.float64) \
+        * np.asarray(action, dtype=np.float64)
+    if target.shape != (ACT_DIM,):
+        raise ValueError(f"vision target shape {target.shape}, expected ({ACT_DIM},)")
+    if not np.isfinite(target).all():
+        raise RuntimeError("non-finite vision action target")
+    return target
 
 
 def teacher_action_target(ref_joint_pos: np.ndarray, action: np.ndarray) -> np.ndarray:
@@ -908,6 +1047,24 @@ class PmtTrackingPolicy:
         self._future = False
         self._vision = False
         self._vision_blind = os.environ.get("G1_PMT_VISION_BLIND", "0") == "1"
+        # D4 vision source: scan (sim raycast, default) | blind (zeroed
+        # grid) | glim (provider fed from GLIM aligned points by the ROS
+        # node; see glim_elevation.py). The provider is duck-typed:
+        # callable(torso_pos_sim(3,), torso_yaw_sim) -> float32[374] | None,
+        # assigned post-construction by node.py; None (no GLIM data yet)
+        # falls back to the blind scan and counts frames. The legacy
+        # G1_PMT_VISION_BLIND=1 forces blind (back-compat).
+        _src = os.environ.get("G1_PMT_VISION_SOURCE", "scan").strip().lower()
+        if self._vision_blind:
+            _src = "blind"
+        if _src not in ("scan", "blind", "glim"):
+            raise ValueError(
+                f"G1_PMT_VISION_SOURCE must be scan|blind|glim, got {_src!r}")
+        self.vision_source = _src
+        self._vision_blind = _src == "blind"
+        self.glim_vision_provider = None
+        self._glim_fallback_frames = 0
+        self._glim_warned = False
         if len(inputs) == 1:
             # flat MLP contract (export_pmt_onnx.py): obs [1,286]. The D2
             # history student (train_blind_student.py --hist K) uses
@@ -967,13 +1124,26 @@ class PmtTrackingPolicy:
             self._vision = kind == "vision"
             if self._vision:
                 # Terrain-only raycasts: split geom groups like IsaacLab
-                # mesh_prim_paths=["/World/terrain"] - robot bodies group 0,
-                # everything else (floor/terrain) group 1. Render/collision
+                # mesh_prim_paths=["/World/terrain"] - robot bodies group 1,
+                # everything else (floor/terrain) group 0. Render/collision
                 # unaffected (contype/conaffinity untouched).
+                # Visual/render geoms (group >= 2, e.g. Menagerie visual
+                # meshes picked by robot_visual.RobotVisuals) keep their
+                # group: the raycast masks admit only group 0, so they are
+                # excluded either way - overwriting them broke RobotVisuals
+                # ("No visual mesh geoms in G1 model" at node startup).
+                # Terrain in group 0 (not 1) also keeps the simulated
+                # LiDAR raycast mask {0, 2} (lidar.py) working: terrain=1
+                # made every LiDAR scan empty and starved GLIM in viz
+                # runs (sandbox raycast check: lidar hits 0/50 with
+                # terrain=1, 50/50 with terrain=0; vision 50/50 either
+                # way with its mask following the terrain group).
                 robot_bodies = set(BFS_BODIES)
                 for g in range(model.ngeom):
+                    if int(model.geom_group[g]) >= 2:
+                        continue
                     bname = model.body(model.geom_bodyid[g]).name or ""
-                    model.geom_group[g] = 0 if bname in robot_bodies else 1
+                    model.geom_group[g] = 1 if bname in robot_bodies else 0
 
         self._frame = 0
         self._last_frame = 0
@@ -987,10 +1157,93 @@ class PmtTrackingPolicy:
                     "body_ang_vel_w (the 7-key PMT npz format)")
             self._hist = _TeacherHistory()
 
-        # --- reset pose: clip t=0 (design decision; see phase doc D2) -----
+        # --- reset pose + reference anchor: clip rigidly anchored to ----
+        # the sim spawn pose. G1Simulation placed the robot (stand
+        # keyframe; install_mars_scene returns None, so NO pad raise)
+        # BEFORE constructing us, at world origin. The clip's absolute
+        # coordinates are a different world: walkwin_bfs is a windowed slice whose frame-0 root
+        # sits wherever the source walk had reached. Two halves, BOTH required:
+        #  (a) qpos: _apply_clip_pose writes anchored root poses (xy/yaw
+        #      relative to spawn, z by feet clearance below);
+        #  (b) observations: every ref_anchor_pos/quat fed to the policy
+        #      is passed through _anchored_ref (same T). Fix (a) alone
+        #      (3597167) still collapsed instantly on the laptop rerun:
+        #      build_obs compared robot-at-spawn vs absolute clip anchor
+        #      -> metres of phantom anchor error -> saturated action.
+        # Yaw offset aligns clip heading to spawn heading. dz plants the
+        # clip frame-0 stance foot at the spawn pose's foot height
+        # (stand pelvis height != walking pelvis height by cm; matching
+        # pelvis z sinks/floats the walking pose's feet).
+        _pelvis_i = BFS_BODIES.index("pelvis")
+        self._clip_root0 = np.asarray(
+            self.clip["body_pos_w"][0, _pelvis_i], dtype=np.float64).copy()
+        self._spawn_root_pos = np.asarray(
+            self.data.qpos[self._base_qpos:self._base_qpos + 3],
+            dtype=np.float64).copy()
+        _spawn_R = mat_from_quat(np.asarray(
+            self.data.qpos[self._base_qpos + 3:self._base_qpos + 7],
+            dtype=np.float64))
+        _clip0_R = mat_from_quat(np.asarray(
+            self.clip["body_quat_w"][0, _pelvis_i], dtype=np.float64))
+        self._root_yaw_off = float(
+            np.arctan2(_spawn_R[1, 0], _spawn_R[0, 0])
+            - np.arctan2(_clip0_R[1, 0], _clip0_R[0, 0]))
+        mujoco.mj_forward(model, self.data)
+        _feet_spawn = _foot_min_z(model, self.data)
+        _terrain_spawn = _terrain_z_below_lowest_foot(model, self.data)
+        # FK the raw clip frame-0 pose to measure its stance-foot height
+        # (temporary qpos overwrite; _apply_clip_pose below rewrites all
+        # of qpos/qvel before anything steps).
+        self.data.qpos[self._base_qpos:self._base_qpos + 3] = \
+            self._clip_root0
+        self.data.qpos[self._base_qpos + 3:self._base_qpos + 7] = \
+            self.clip["body_quat_w"][0, _pelvis_i]
+        for i in range(ACT_DIM):
+            self.data.qpos[int(self._qpos_index[i])] = \
+                self.clip["joint_pos"][0, i]
+        mujoco.mj_forward(model, self.data)
+        _feet_clip = _foot_min_z(model, self.data)
+        if _feet_spawn is not None and _feet_clip is not None:
+            self._root_dz = float(_feet_spawn - _feet_clip)
+            # Terrain-aware spawn: the stand-keyframe feet sit at z~=0,
+            # but Mars terrain at the origin is ~9 cm lower, so the
+            # feet-level rule spawned the robot airborne (Mars diag
+            # t=0 ncon=0 vs flat ncon=5) and it dropped onto the
+            # heightfield. Plant the clip stance foot on the terrain
+            # instead -- only when terrain deviates >1 cm from the
+            # stand foot level, so the proven flat anchor is unchanged.
+            if (_terrain_spawn is not None
+                    and abs(_terrain_spawn - _feet_spawn) > 0.01):
+                self._root_dz = float(_terrain_spawn - _feet_clip)
+        else:
+            self._root_dz = float(self._spawn_root_pos[2]
+                                  - self._clip_root0[2])
+        print(f"[pmt] spawn anchor: spawn_root="
+              f"{np.round(self._spawn_root_pos, 3).tolist()} clip_root0="
+              f"{np.round(self._clip_root0, 3).tolist()} yaw_off="
+              f"{np.degrees(self._root_yaw_off):.1f}deg dz="
+              f"{self._root_dz:+.3f} (foot_min spawn={_feet_spawn} "
+              f"clip0={_feet_clip} terrain_spawn={_terrain_spawn})", flush=True)
         self._apply_clip_pose(0)
+        if self._vision:
+            # mjlab reset phase: MotionCommand resamples the robot at
+            # frame s, then CommandManager.compute(dt=0) increments
+            # time_steps to s+1 BEFORE the reset observation is built.
+            # The finetuned vision policy therefore always sees command /
+            # SONIC / window terms one clip frame ahead of the nominal
+            # reset sample. Mirror that here: the robot stays at frame 0
+            # (above), but the first vision update uses frame 1. The
+            # laptop parity run confirmed the consequence: frame-0 dumps
+            # matched proprio/joint slices to ~1e-8 while command/SONIC
+            # differed by up to ~2.9 solely from this one-frame offset.
+            self._frame = 1 % self.clip["steps"]
         for i, aid in enumerate(self._act_index):
-            self.data.ctrl[int(aid)] = self._default[i]
+            # Teacher targets are q_ref+action: hold q_ref(0) until the
+            # first update(). Vision/flat targets are default+scale*a:
+            # hold the stand default (first update overwrites anyway).
+            self.data.ctrl[int(aid)] = (
+                self.clip["joint_pos"][0, i]
+                if self._teacher else self._default[i])
         mujoco.mj_forward(model, self.data)
 
     @staticmethod
@@ -1010,41 +1263,94 @@ class PmtTrackingPolicy:
         qpos = self.data.qpos
         qvel = self.data.qvel
         pelvis = BFS_BODIES.index("pelvis")
-        qpos[self._base_qpos:self._base_qpos + 3] = \
-            self.clip["body_pos_w"][frame, pelvis]
-        qpos[self._base_qpos + 3:self._base_qpos + 7] = \
-            self.clip["body_quat_w"][frame, pelvis]
+        _root_pos, _root_quat = _anchor_root_pose(
+            self.clip["body_pos_w"][frame, pelvis],
+            self.clip["body_quat_w"][frame, pelvis],
+            self._clip_root0, self._spawn_root_pos, self._root_yaw_off,
+            dz=getattr(self, "_root_dz", None))
+        qpos[self._base_qpos:self._base_qpos + 3] = _root_pos
+        qpos[self._base_qpos + 3:self._base_qpos + 7] = _root_quat
         for i in range(ACT_DIM):
             qpos[int(self._qpos_index[i])] = self.clip["joint_pos"][frame, i]
         qvel[:] = 0.0
-        # Free-joint velocity layout: [0:3] angular, [3:6] linear, local frame.
-        # Joint velocities take the clip frame's values (training does the same).
+        # Free-joint qvel layout is NOT [ang, lin]: MuJoCo stores
+        # [0:3] = linear velocity of the joint origin in the WORLD frame
+        # and [3:6] = angular velocity in the BODY frame (verified
+        # empirically on a minimal free body; locomotion.py likewise
+        # reads angular velocity from +3:+6). Joint velocities take the
+        # clip frame's values (training does the same).
         for i in range(ACT_DIM):
             qvel[int(self._dof_index[i])] = self.clip["joint_vel"][frame, i]
         # Root velocity: training's _reset_robot_state writes the REFERENCE
         # root velocities (body_lin_vel_w / body_ang_vel_w at the reset frame,
-        # plus noise) — not zero. MuJoCo free-joint qvel is body-local, so
-        # rotate world -> base with the just-written root quaternion.
+        # plus noise) — not zero. Per the layout above: world linear
+        # velocity goes straight into qvel[0:3] (after the anchored yaw
+        # rotation); angular velocity is rotated world -> body with the
+        # just-written root quaternion into qvel[3:6]. (Previously the
+        # two were written swapped with R.T applied to both -- decision-5
+        # comment was wrong; spawn parity could not see it because the
+        # same slots were read back, but physics integrated the swapped
+        # vectors from step 1: trajectory compare showed g1 root motion
+        # opposite the reference while joints still matched.)
         blv, bav = self.clip.get("body_lin_vel_w"), self.clip.get("body_ang_vel_w")
         if blv is not None and bav is not None:
             R = mat_from_quat(qpos[self._base_qpos + 3:self._base_qpos + 7])
-            qvel[0:3] = R.T @ bav[frame, pelvis]
-            qvel[3:6] = R.T @ blv[frame, pelvis]
+            _lv = np.asarray(blv[frame, pelvis], dtype=np.float64).copy()
+            _av = np.asarray(bav[frame, pelvis], dtype=np.float64).copy()
+            if self._root_yaw_off:
+                # World velocities follow the anchored heading: rotate
+                # xy by the yaw offset (R above already includes it, so
+                # R.T @ v_rotated == clip-local velocity, as before).
+                _c, _s = float(np.cos(self._root_yaw_off)), \
+                    float(np.sin(self._root_yaw_off))
+                for _v in (_lv, _av):
+                    _x, _y = float(_v[0]), float(_v[1])
+                    _v[0] = _c * _x - _s * _y
+                    _v[1] = _s * _x + _c * _y
+            bd = self._base_dof
+            qvel[bd:bd + 3] = _lv            # world-frame linear velocity
+            qvel[bd + 3:bd + 6] = R.T @ _av  # body-frame angular velocity
+
+    def _anchored_ref(self, frame: int):
+        """(pos, quat) of the clip anchor body at `frame`, through the
+        spawn rigid transform T (same T as _apply_clip_pose's root).
+        This is the ONLY form in which clip anchor poses may enter the
+        observation: build_obs's ref_a_pos is robot-relative, so an
+        absolute clip anchor reads as a large phantom tracking error
+        whenever spawn != clip origin (always, for windowed clips)."""
+        i = self._clip_anchor_i
+        return _anchor_root_pose(
+            self.clip["body_pos_w"][frame, i],
+            self.clip["body_quat_w"][frame, i],
+            self._clip_root0, self._spawn_root_pos, self._root_yaw_off,
+            dz=getattr(self, "_root_dz", None))
 
     # -- state extraction ---------------------------------------------------
 
     def _robot_state(self) -> dict:
         data, model = self.data, self.model
+        # Refresh derived quantities (xpos/xquat) from the current
+        # qpos/qvel before reading body poses: mj_step leaves them lagging
+        # one physics substep behind qpos, while mjlab calls sim.forward()
+        # once before computing observations. Without this the anchor/body
+        # slices are 5 ms stale relative to jp/jv every policy step.
+        mujoco.mj_forward(model, data)
         qpos_j = data.qpos[self._qpos_index]
         qvel_j = data.qvel[self._dof_index]
-        # MuJoCo free joint qvel: [0:3] angular, [3:6] linear — both in the
-        # body-local frame == mjlab root_link_{lin,ang}_vel_b (decision 5).
+        # MuJoCo free-joint qvel: [0:3] linear velocity in the WORLD frame,
+        # [3:6] angular velocity in the BODY frame (see _apply_clip_pose).
+        # mjlab's root_link_lin_vel_b = R_root^T @ v_world and
+        # root_link_ang_vel_b = body angular velocity, so lin needs the
+        # rotation and ang reads directly from +3:+6. (The previous
+        # reading swapped the two -- decision-5 comment was wrong.)
         base = self._base_dof
+        root_R = mat_from_quat(
+            data.qpos[self._base_qpos + 3:self._base_qpos + 7])
         return {
             "robot_joint_pos_rel": qpos_j - self._default,
             "robot_joint_vel": qvel_j,
-            "base_ang_vel_b": data.qvel[base:base + 3],
-            "base_lin_vel_b": data.qvel[base + 3:base + 6],
+            "base_ang_vel_b": data.qvel[base + 3:base + 6],
+            "base_lin_vel_b": root_R.T @ data.qvel[base:base + 3],
             "robot_anchor_pos": data.xpos[self._anchor_id],
             "robot_anchor_quat": data.xquat[self._anchor_id],
             "robot_body_pos": data.xpos[self._track_ids],
@@ -1058,11 +1364,12 @@ class PmtTrackingPolicy:
         frame = self._frame
         anchor_i = self._clip_anchor_i
         robot = self._robot_state()
+        _ref_pos, _ref_quat = self._anchored_ref(frame)
         flat = build_obs(
             ref_joint_pos=self.clip["joint_pos"][frame],
             ref_joint_vel=self.clip["joint_vel"][frame],
-            ref_anchor_pos=self.clip["body_pos_w"][frame, anchor_i],
-            ref_anchor_quat=self.clip["body_quat_w"][frame, anchor_i],
+            ref_anchor_pos=_ref_pos,
+            ref_anchor_quat=_ref_quat,
             prev_action=self._prev_action,
             **robot,
         )
@@ -1091,19 +1398,40 @@ class PmtTrackingPolicy:
         frame = self._frame
         anchor_i = self._clip_anchor_i
         robot = self._robot_state()
+        _ref_pos, _ref_quat = self._anchored_ref(frame)
         flat = build_obs(
             ref_joint_pos=self.clip["joint_pos"][frame],
             ref_joint_vel=self.clip["joint_vel"][frame],
-            ref_anchor_pos=self.clip["body_pos_w"][frame, anchor_i],
-            ref_anchor_quat=self.clip["body_quat_w"][frame, anchor_i],
+            ref_anchor_pos=_ref_pos,
+            ref_anchor_quat=_ref_quat,
             prev_action=self._prev_action,
             **robot,
         )
         g = _projected_gravity(
             self.data.qpos[self._base_qpos + 3: self._base_qpos + 7])
         cmd, delta, sonic = _teacher_windows(self.clip, frame, anchor_i)
-        scan = vision_scan(self.model, self.data, self._anchor_id,
-                           blind=self._vision_blind)
+        if self.vision_source == "glim":
+            scan = None
+            if self.glim_vision_provider is not None:
+                _pos, _yaw = _torso_pos_yaw(self.data, self._anchor_id)
+                scan = self.glim_vision_provider(_pos, _yaw)
+            if scan is None:
+                self._glim_fallback_frames += 1
+                if not self._glim_warned:
+                    self._glim_warned = True
+                    print("[pmt] GLIM vision: no aligned data yet - "
+                          "feeding blind scan (fallback frames counted)")
+                scan = vision_scan(self.model, self.data, self._anchor_id,
+                                   blind=True)
+            else:
+                scan = np.asarray(scan, dtype=np.float32).reshape(-1)
+                if scan.shape != (2 * VISION_RAYS,) or \
+                        not np.isfinite(scan).all():
+                    raise RuntimeError(
+                        f"bad GLIM vision scan shape/finite: {scan.shape}")
+        else:
+            scan = vision_scan(self.model, self.data, self._anchor_id,
+                               blind=self._vision_blind)
         self._hist.push({"flat": flat, "g": g, "cmd": cmd,
                          "delta": delta, "sonic": sonic})
         feed = build_vision_feed(self._hist.frames(), scan)
@@ -1111,8 +1439,9 @@ class PmtTrackingPolicy:
             [self._session.get_outputs()[0].name], feed)[0].reshape(-1)
         if action.shape != (ACT_DIM,) or not np.isfinite(action).all():
             raise RuntimeError(f"bad policy action: shape {action.shape}")
-        # RESIDUAL (finetune stage keeps scale 1.0): q_ref + action.
-        target = teacher_action_target(self.clip["joint_pos"][frame], action)
+        # ABSOLUTE (mjlab finetune env semantics): default + scale*a.
+        # NOT the teacher residual mapping -- see vision_action_target.
+        target = vision_action_target(self._default, self._scale, action)
         for i, aid in enumerate(self._act_index):
             self.data.ctrl[int(aid)] = target[i]
         self._prev_action = action
@@ -1124,12 +1453,14 @@ class PmtTrackingPolicy:
         joint_pos (BFS) ++ anchor world pos per frame (plan C)."""
         steps = self.clip["steps"]
         out = np.empty(FUTURE_FRAMES * (ACT_DIM + 3), dtype=np.float64)
-        a = self._clip_anchor_i
         for j in range(1, FUTURE_FRAMES + 1):
             idx = (frame + j) % steps
             s = (j - 1) * (ACT_DIM + 3)
             out[s:s + ACT_DIM] = self.clip["joint_pos"][idx]
-            out[s + ACT_DIM:s + ACT_DIM + 3] = self.clip["body_pos_w"][idx, a]
+            # Same spawn transform as the obs anchor (plan-C feed must be
+            # in the sim world the robot actually inhabits).
+            _p, _q = self._anchored_ref(idx)
+            out[s + ACT_DIM:s + ACT_DIM + 3] = _p
         return out
 
     def update(self) -> None:
@@ -1146,11 +1477,12 @@ class PmtTrackingPolicy:
         frame = self._frame
         anchor_i = self._clip_anchor_i
         robot = self._robot_state()
+        _ref_pos, _ref_quat = self._anchored_ref(frame)
         obs = build_obs(
             ref_joint_pos=self.clip["joint_pos"][frame],
             ref_joint_vel=self.clip["joint_vel"][frame],
-            ref_anchor_pos=self.clip["body_pos_w"][frame, anchor_i],
-            ref_anchor_quat=self.clip["body_quat_w"][frame, anchor_i],
+            ref_anchor_pos=_ref_pos,
+            ref_anchor_quat=_ref_quat,
             prev_action=self._prev_action,
             **robot,
         )
@@ -1189,11 +1521,15 @@ class PmtTrackingPolicy:
         ref_jp = self.clip["joint_pos"][f]
         q_abs = robot["robot_joint_pos_rel"] + self._default
         joint_err = float(np.linalg.norm(q_abs - ref_jp))
-        ref_a = self.clip["body_pos_w"][f, self._clip_anchor_i]
+        ref_a, _ref_a_quat = self._anchored_ref(f)
         anchor_err = float(np.linalg.norm(
             robot["robot_anchor_pos"] - ref_a))
         # Reference body cloud re-anchored to the robot root (eval's
         # body_pos_relative_w): robot xy, reference z, robot heading.
+        # (ref_b-ref_a is translation invariant, so the absolute cloud
+        # stays unanchored and delta_ori uses the RAW clip quat: it maps
+        # clip-frame relative vectors onto the robot. ref_a above is the
+        # anchored anchor -- used for anchor_err and the z datum only.)
         ref_b = self.clip["body_pos_w"][f, self._clip_track_i]
         delta_pos = robot["robot_anchor_pos"].copy()
         delta_pos[2] = ref_a[2]

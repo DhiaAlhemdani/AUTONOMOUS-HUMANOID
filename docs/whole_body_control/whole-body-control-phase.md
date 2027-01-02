@@ -2256,3 +2256,1454 @@ merged; work resumes from the merged result with the
 untruncated gated_uniform_b eval, then the frozen long run.
 Best overall remains `style_s2_i_anchorpos` (opening 0.446 /
 window 0.525, dones 0 both); terrain stays paused.
+
+**Merge done + b window seg-diagnosis (new branch off
+`18e4dcf`):** PR #17 merged to main (merge commit `18e4dcf`);
+work resumed on a fresh branch from it. Untruncated window
+eval of gated_uniform_b: joint mean 0.9125 / final 0.8427, body
+(rel) 0.0646, anchor 1.7842/6.9080 m (gait-in-place confirmed),
+rot 0.6506/1.5985, lin-vel 0.8995/1.2283, ang-vel
+0.7890/0.6096, dones 0. [seg] joint-L2 blocks: 0-150: 0.7767
+(best), 150-300: 0.9545, 300-450: 1.0415 (peak), then 0.80-0.98
+plateau to 1350-1500: 0.8544 — **stable plateau, no divergence**
+(cf. final < mean): a coarse-gait policy uniformly imprecise,
+not a transient or blow-up failure. [joints] worst-8 list was
+cut by a bad grep pattern (`rad)` vs `rad`); re-run with
+corrected grep requested before freezing the long-run recipe.
+Reading: undertraining + flat std2.0 precision kernel fits a
+uniform plateau; worst-joint distribution decides whether arm
+joints need targeted weight or general iterations suffice.
+Best overall remains `style_s2_i_anchorpos`; terrain paused.
+
+**b worst-joints rerun (corrected grep) + long-run decision:**
+window joint 0.9150 (rerun variance ~noise); worst mean |dq|:
+left_knee 0.252, right_knee 0.216, right_hip_pitch 0.190,
+right_ankle_pitch 0.190, left_hip_pitch 0.185, left_hip_yaw
+0.181, right_hip_roll 0.155, left_hip_roll 0.154 rad — **legs
+dominate, arms absent from worst-8**; lag synchronous (k=+1
+0.9136 vs k=0 0.9150, marginal); actions absmax 6.790 /
+mean|a| 0.837 still spiky. Read: general gait-phase precision
+plateau (knee swing amplitude), not arm targeting, not phase
+lag. Decision — ONE frozen long run `gated_long_a` (+6000
+resume gated_uniform_b): uniform, **joint std 1.0 set upfront**
+(vs std2.0 freeze: uniform_c's +2000 already showed std1.0
+window -0.176; at ~0.2 rad/joint the std2.0 kernel gradient is
+~4x weaker, matching the plateau; old-line std1.0 also best
+opening 0.290), stage-1 anchors, ep30, stock entropy, reset
+±0.05, epochs 3. Standing-start transient deliberately deferred
+to a short start-polish AFTER walking is learned (curriculum
+order). Can stop/eval/resume at saved checkpoints (cumulative
+index). Judge: window joint/rot/lin-vel + dones, training
+curve; opening eval after polish only. Best overall remains
+`style_s2_i_anchorpos`; terrain stays paused.
+
+**Visual confirmation (owner-rendered video of
+gated_uniform_b, window clip):** matches the numeric
+diagnosis — stiff knees / short stride / treadmill-in-place,
+arms comparatively fine. Legs-dominance confirmed visually and
+numerically; `gated_long_a` launched from b per recipe above.
+Best overall remains `style_s2_i_anchorpos`; terrain paused.
+
+**gated_long_a full eval (+6000 resume b; frozen uniform/
+std1.0/stage-1 anchors/ep30) — breakthrough:** opening joint
+**0.598** / body 0.041 / **dones 2** (first-death step 13; lag
+k=+1 marginal 0.5976; absmax 8.828) — standing-start transient
+essentially fixed WITHOUT start-polish (vs b 82 dones, c 1978,
+d 1396, e 1867). Window joint **0.6684** / body 0.0461 / dones
+0, final-block joint 0.4560 (final < mean: still improving
+within rollout); worst-8 now mixed (l_wrist_pitch 0.168,
+r_knee 0.155, r_wrist_yaw 0.146, r_ankle_pitch 0.138, l_knee
+0.136 — knees -40% from b, legs no longer dominate). Remaining
+weakness: translation/rotation — anchor 2.1070/9.3402 m
+(final worse than b 7.24), rot 1.0614/1.9772 rad (regressed
+like uniform_c), lin-vel 0.9692/1.8421 m/s; pose precision
+improved faster than path following; actions spikier (absmax
+8.334 window). Training final block not pasted. Read: first
+gated model surviving BOTH segments; freeze validated — the
+fix was iterations + std1.0 delivered as one long recipe, not
+lever churn. Decision: NO start-polish (transient already 2
+dones; polish risks window regression). `gated_long_b`
+(+4000 resume long_a, identical frozen recipe) next; judge
+window joint <0.6, anchor/rot recovery, dones 0 both. Best
+overall remains `style_s2_i_anchorpos` (0.446/0.525) — long_a
+close behind with gates alive; terrain stays paused.
+
+**gated_long_b full eval (+4000 resume long_a, identical
+frozen recipe) — diminishing/negative returns:** window joint
+0.6264 / body 0.0418 (final 0.3968/0.0209) / dones 0 — small
+joint gain over long_a (0.6684) — but global following degraded
+further: anchor 2.6936/11.4488 m (long_a 2.1070/9.3402), rot
+1.5377/2.5664 rad (1.0614/1.9772), lin-vel 1.2053/2.0869 m/s
+(0.9692/1.8421); worst-8 l_wrist_pitch 0.192 top, knees
+0.144/0.124; absmax 9.607. Opening regressed: joint 0.854 /
+body 0.064 / **dones 215, all `ee_body_pos`** (first-death
+median step 101 — survives the standing start now, dies ~2 s
+in; r_wrist crossed median 205, 15/16; phase/tail diag:
+k=0 best; mean|a| 1.014). Training final block again not
+pasted. Read: identical-recipe continuation trades path
+following for local pose precision (translation-invariant
+terms win as precision rises) and re-breaks opening survival;
+long_b checkpoint abandoned, **gated_long_a restored as gated
+base**. Next single-lever block `gated_follow_a` (+3000 resume
+long_a): **global anchor term strengthened only**
+(weight 1.0->2.0, std 1.0->0.5; uniform/std1.0/stage-1 other
+anchors/ep30/reset ±0.05 kept) targeting anchor_pos/rot/
+lin-vel recovery; judge global metrics recovering with joint
+<=0.67 and dones ~0 both segments. Best overall remains
+`style_s2_i_anchorpos`; terrain stays paused.
+
+**PIVOT (owner decision, ~2 weeks without finishing flat):
+`gated_follow_a` CANCELLED — do not run.** Root mistake: the
+perceptive (gated) architecture was trained from scratch on the
+hardest clip with terrain OFF; the proven flat tracker
+(i_anchorpos 0.446/0.525) meanwhile cannot see terrain (gates
+dead). Inverted approach — **graft**: start from i_anchorpos,
+pre-set gate alphas small (0.1 raw via new
+`graft_gate_alpha.py`; NOT m_alpha05's failed 0.5+full-LR
+recipe), freeze the proprio core (`G1_PMT_FREEZE_CORE=1` in
+trainer: only residual_policy/intent_modulator/*_gate*/critic
+train; tokens overridable via G1_PMT_FREEZE_TRAINABLE; startup
+prints every decision), train residual on generator terrain
+(G1_PMT_VISION_TERRAIN=1) + s2 uniform. Baselines first
+(i_anchorpos and gated_long_a on --terrain window eval).
+Kill criteria for graft_a (+2000): flat opening/window must
+stay ~i levels (<=0.50/<=0.58, dones 0) AND terrain eval must
+improve over the i_anchorpos terrain baseline; else abandon
+graft line and reassess. Sandbox recycled mid-turn; recovered
+from pushed tip b519d6b, nothing lost. Best overall remains
+`style_s2_i_anchorpos`; terrain stage restarts via graft.
+
+**Re-pivot (owner diagnosis): joint/anchor reward balance is
+the blocker; terrain shelved again.** Owner: terrain would
+make it worse — G1 cannot walk properly because joint+anchor
+terms prevent translation. Evidence agrees: pose terms
+saturated (window body-rel final 0.021 m, joint 0.63) while
+anchor final err 9.34-11.45 m, rot 1.06-1.54 rad, lin-vel
+0.97-1.21 m/s — marching-in-place optimum. Mechanism: joint +
+body-relative rewards are translation-invariant and dominant;
+the only global terms are exp kernels exp(-err^2/std^2) that
+die beyond ~2 m (at 2.1 m/std1.0: 0.012), so a fallen-behind
+robot gets no catch-up gradient. Note i_anchorpos (old recipe)
+follows path far better (anchor final 3.46 m) — translation is
+learnable under right balance. Graft/terrain plan SHELVED
+(freeze flag + graft script remain, unused). Fix implemented:
+new pseudo-Huber global-anchor position penalty
+(`motion_global_anchor_pos_huber`, -sqrt(1+err^2), constant
+gradient at range; env G1_PMT_ANCHOR_POS_HUBER_WEIGHT, default
+off). Next block `gated_huber_a` (+3000 resume gated_long_a,
+FLAT terrain=0): huber w0.3 + linvel w1.0->2.5 only (uniform/
+std1.0/global w1std1/ori w2std1/angvel w1std1.5/ep30/reset
+±0.05 kept). Targets: anchor final <5 m, lin-vel err <0.6,
+rot down, window joint <=0.75 dones 0, opening dones <50.
+Kill: if anchor metrics don't move, hypothesis wrong — deeper
+issue (cmd/obs/termination), stop reward iterations. Best
+overall remains `style_s2_i_anchorpos`; terrain paused.
+
+**Literature check (owner-prompted web search) — our recipe
+deviates from the convergent motion-tracking recipe in 5 ways:**
+BeyondMimic (arXiv 2508.08241), SuperMimic/RLinf, and "Driving
+the Style" (arXiv 2611.20888) use near-identical tables: task-
+space rewards ONLY (anchor/root pos w0.5-1.0 sigma0.3, anchor
+ori sigma0.4, body pos sigma0.3, body ori sigma0.4, body
+linvel sigma1.0, body angvel sigma3.14; errors MEAN over bodies
+then exp kernel) — NO dominant joint-position term (ours:
+w1.5 sum-over-joints, translation-invariant). Tight sigmas
+(0.3-0.4) vs ours loose (1.0-2.0), viable because episodes are
+10 s (ours 30 s) with RSI resets so anchor error stays in the
+kernel's live zone. BeyondMimic ablation: adaptive (failure-
+biased) sampling is decisive — without it 3/4 motions still
+failed at 30k iters; with it easy motion halved 4k->2k (we ran
+only start/uniform on gated line; old-line adaptive test was
+dead-gate context). Standing-start handled by 60-step body-
+weight ramp 0.7->1.0 (Driving Style) — our frame-0 transient
+problem has a known targeted fix. Footstep-planning literature
+names our exact failure (stand/march in place local optimum
+under hard initial tasks; curriculum prescribed). BeyondMimic
+tracks sprinting (translation!) with this recipe, PPO lr1e-3,
+30k-iter cap — translation is solved by recipe, not clip
+selection. Decision: huber_a (loose-sigma philosophy) superseded
+if barely started; `gated_lit_a` (+3000 resume gated_long_a)
+adopts literature package: ep10s, adaptive sampling, anchor
+pos w1/sigma0.3, ori w1/sigma0.4, linvel w1/sigma1.0, angvel
+w1/sigma3.14, body pos/ori sigma0.3/0.4 explicit, joint term
+w1.5->0.3 (new G1_PMT_JOINT_WEIGHT lever; literature=0),
+huber kept small w0.15 as far-field safety. New levers:
+G1_PMT_JOINT_WEIGHT, G1_PMT_BODY_POS_STD/_ORI_STD (compile
+OK). Targets: window anchor final <4 m, joint <=0.65, dones
+0; opening dones <100. Best overall remains
+`style_s2_i_anchorpos`; terrain paused.
+
+**Workspace verification of literature claims (mjlab source
+cloned + numeric check; sandbox has no GPU/torch/PMT/ckpts so
+training itself cannot be pre-tested here — tests/test_pmt_policy
+fails collection on missing deps, py_compile OK):** (1)
+`sampling_mode` Literal[adaptive, uniform, start], default
+adaptive — valid. (2) Stock mjlab rewards already ARE the
+literature table: global root pos w0.5 sigma0.3, ori w0.5
+sigma0.4, body pos w1.0 sigma0.3, body ori sigma0.4, body
+linvel sigma1.0, body angvel sigma3.14; kernel form identical
+(exp(-mean_sq_err/sigma^2) bodies; exp(-err^2/sigma^2) anchor)
+— sigma semantics transfer directly; our trainer's stage-1
+overrides (global sigma1.0/w1, ori sigma1.0/w2) were the
+deviation, plus added joint term w1.5 (sum over 29 joints,
+non-stock). Body-std env levers are no-ops vs stock (explicit). (3)
+Stock episode_length_s=10.0 (ours 30). (4) Numeric incentive
+audit at long_a window state (~0.13 rad/joint, anchor err
+2.1 m): joint term pays 1.5*exp(-29*0.13^2)=0.92/step for
+posing in place vs global-pos ours 0.012/step (~75:1);
+sigma0.3 at 2.1 m = 5e-22 (dead — package relies on ep10 +
+adaptive + RSI keeping err small, huber0.15 far-field).
+Confidence honest: literature package is a strong prior (3
+labs, sprinting tracked), NOT certainty — PMT obs/arch and
+resume-shock from long_a equilibrium unverified. PROCESS FIX:
+smoke-first — 100-iteration gated_lit_smoke (verify prints:
+adaptive, ep10, body stds, huber; sane rewards; eval runs)
+before any +3000 block; mid-run checkpoint eval ~+1500 with
+kill criteria. Best overall remains `style_s2_i_anchorpos`;
+terrain paused.
+
+**D2 review (owner-prompted) — precedents for current gated
+failures:** (1) *History first-token backfill* (teacher
+integration): zero-padded fresh history vs IsaacLab CircularBuffer
+backfill `[x0 x10]` → 9/10 zero tokens OOD → wild first action →
+fall 0.35 s; fixed by replicating first obs. Current mjlab
+train/eval share the env reset path, so semantics should match —
+but cold-start CONTEXT remains a distinct regime. (2) *[seg]
+block-0 cold-start starvation* (jointrw9 acceptance): first
+time-block joint 0.765 vs 0.17-0.27 for later blocks; fixed by
+eval-matched start-sampling + 30 s episodes → block0 0.209,
+anchor final 0.123 m (campaign best), acceptance 0.221. Direct
+precedent for gated frame-0 step-11 deaths under uniform
+sampling (forgetting) and gated_scratch_c dones-0 under start.
+(3) *Joint-vs-anchor balance:* joint-term w2.0 (4:1 vs anchor)
+gave precision (final 0.2365) but anchor drift → 30 dones;
+w1.0 stable, w1.5 (3:1, sigma0.5 joint vs stock anchor w0.5/
+sigma0.3) accepted at 59k iters — anchor sigma was NEVER
+loosened in D2; our stage-1 sigma1.0 loosening was the deviation
+(effective in-place ratio now ~75:1, far past D2's broken 4:1).
+(4) Anchor-lag signature already at D2 walk1_subject1: lag ~1 m
+by 3 s → collapse — same drift→termination chain as gated.
+(5) Run-1 death loop was undertraining (1k iters; 59k to
+acceptance). Implication for gated_lit_a: direction matches D2
+lessons (anchor sigma0.3 restored, joint weight down); tension
+— D2 cold-start fix used 30 s episodes, lit uses ep10, so
+adaptive failure-biased sampling must substitute for block-0
+coverage (guardrail: [seg] block-0 in checkpoint evals; if it
+dominates failure, add start-sampling share). Best overall
+remains `style_s2_i_anchorpos`; terrain paused.
+
+**gated_lit_smoke mechanics PASS (100 iters lit recipe resume
+long_a; startup printout not pasted, but training completed +
+evals clean):** window joint 0.6595 / body 0.0448 / dones 0
+(long_a 0.6684/0.0461/0 — no recipe shock); [seg] block0 0.5219
+best, peak 300-450: 0.8192, late blocks 0.56-0.57 (no starvation,
+no blow-up); anchor 2.6065/11.7991 m, rot 1.4217/2.7277,
+lin-vel 1.1739/2.1407 (still poor, expected at 100 iters);
+absmax 8.748. Opening joint 0.6155 / body 0.044 / dones 2
+(long_a 0.598/2 — survival held); absmax 8.962. Decision:
+launch `gated_lit_a` +3000 resume smoke ckpt, identical lit
+recipe; GO/NO-GO checkpoint eval at ~+1500 (save_interval 500;
+pause, eval newest, resume or kill): targets anchor final
+trending <6 m by +1500 and <4 m at +3000, window joint <=0.65
+dones 0, opening dones <100, [seg] block-0 not dominant.
+Best overall remains `style_s2_i_anchorpos`; terrain paused.
+
+**[ghost] ghost-vs-real decomposition added to eval
+(owner request: video shows real G1 matches ghost pose-by-
+pose except walking).** `mjlab_eval_vision.py` now records
+ref/robot anchor xy+vel and ankle (idx 3/6) pos+vel per step
+and prints: path lengths + ratio, speed during ref motion +
+velocity-direction cos, stance slip (robot ankle speed during
+ref stance, D3 rule speed<0.25 & z<0.15), touchdown placement
+error (median, at ref stance onsets), stride lengths (same-
+foot touchdown spacing), double-support fractions. Synthetic
+marching-in-place test passes (path ratio 0, stride
+0.746->0.334 m). Discriminates: H1 short stride (stride/
+touchdown err), H2 slip (slip high), H3 timing (double-
+support), H4 heading (cos low, speed ratio ~1). To run on
+gated_uniform_b vs gated_long_a (window) — owner judges b
+best by video (metrics: b joint 0.912/rot0.66 vs long_a
+0.668/rot1.06; ghost speed/path adjudicates). Sandbox
+recycled; recovered from pushed tip 6de3b8f, nothing lost.
+Best overall remains `style_s2_i_anchorpos`; terrain paused.
+
+**gated_lit_a ABANDONED (owner decision):** killed at ~44 min
+(~600/3000 iters) — live training metrics unchanged from
+long_a/smoke. Not a full falsification of the literature
+package (early, possible resume-shock masking), but flat
+curves + opportunity cost justify the kill; ghost comparison
+on the newest lit checkpoint will show whether tight-sigma/
+adaptive/ep10 changed ANY trajectory signature vs long_a.
+GPU freed for [ghost] root-cause analysis (b vs long_a vs
+lit_a-partial, window). Next fix targets the MEASURED
+mechanism (stride/slip/timing/heading), per ghost rows.
+Best overall remains `style_s2_i_anchorpos` (0.446/0.525);
+gated best remains gated_long_a (0.598/2 dones, 0.668/0);
+terrain paused.
+
+**Per-step ghost-vs-real dump implemented (owner clarified
+request: step-by-step movement comparison, not aggregates):**
+`mjlab_eval_vision.py --ghost-dump <path>` records env0 per
+step (38 cols: anchor xyz+vel ref/robot, anchor err, yaws +
+wrapped yaw err, L/R ankle xyz ref/robot, ankle speeds,
+stance flags both, joint L2 env0, done) to CSV + prints
+[ghost-stride] per-touchdown table (foot, t, ghost xy, robot
+xy, placement err, ghost/robot stride lengths, slip during
+following stance). Workspace-verified: py_compile, grep-count
+audit (each block exactly once), synthetic gait math test;
+audit caught that the prior ghost commit (1c2f3da) was missing
+list declarations (sandbox edit-sync loss — would have
+NameError'd on laptop), now fixed. Run on gated_uniform_b
+window first. Best overall remains `style_s2_i_anchorpos`;
+terrain paused.
+
+**[ghost] gated_uniform_b window results — stride collapse
+is the mechanism:** pathlen ref 29.91 m / robot 9.59 m
+(ratio 0.321); speed during ref motion ref 0.993 / robot
+0.322 m/s, vel-direction cos 0.264 (confounded: near-
+stationary wandering + ghost turning path ~24 s); stance-slip
+0.217 m/s (secondary); touchdown err median 1.567 m; **stride
+ref 0.941 m / robot 0.270 m (29%)**; **double-support ref
+0.028 / robot 0.401 (shuffle)**. Per-stride table (env0): first
+strides ~0.7 m at t~1.3-1.8 s then collapse to 0.03-0.35 m
+micro-steps; robot touchdown y oscillates ~-4.4+/-0.5 while
+ghost covers -6.8..-1.7 then turns +x at ~24 s; placement err
+grows 0.3->2.5 m by 3 s, oscillates 0.5-2.4, then diverges
+>6 m after ghost turn. Read: NOT slip-dominated, NOT pure
+heading — micro-step shuffle local optimum: small safe steps
+maximize joint/body pose rewards while anchor/progression
+terms pay ~nothing (75:1 incentive ratio). CSV saved laptop
+~/g1_pmt/ghost_b.csv (1500 rows env0). Next: ghost on
+gated_long_a to check if iterations improved stride signature
+before choosing targeted fix (progression/footstep reward vs
+more iterations). Best overall remains
+`style_s2_i_anchorpos`; terrain paused.
+
+**[ghost] gated_long_a vs b + CSV windowed analysis (owner
+video + attached ghost_longa.csv) — root cause = TURN
+FOLLOWING:** long_a vs b: stride 0.549 vs 0.270 m (2x, 58% of
+ref 0.941), path ratio 0.628 vs 0.321, speed 0.628 vs 0.322
+m/s, slip 0.114 vs 0.217, double-support 0.240 vs 0.401,
+touchdown err ~same (1.53 vs 1.57, dominated by turn
+divergence), cos 0.409 vs 0.264; rot err mean worse (0.965 vs
+0.668) because robot now walks wrong-way instead of standing.
+CSV 5 s windows: 0-5 s yaw err 0.114 rad, cos 0.925,
+progression ratio 0.83 (straight walking essentially solved);
+first sustained |yaw err|>0.5 rad at **t=4.86 s** = ghost's
+first 180-degree reversal (window clip pacing pattern);
+thereafter yaw err grows 0.66->1.64 rad, cos ->-0.257,
+progression ->-0.19 (walking away), anchor err 5.87 m in
+final window after ghost's ~24 s turn to +x that robot never
+follows (late strides 0.9 m, slip ~0.05 — confident wrong-way
+walking). Read: stride/slip mechanisms largely fixed by
+iterations (long_a resume recipe); heading-through-turns
+broken — loose ori kernel (w2 sigma1.0) + uniform sampling
+(turns are brief clip fraction) never learned reversals.
+Next block `gated_turn_a` (+3000 resume long_a): **anchor ori
+sigma 1.0->0.4 (w2.0 kept) + adaptive sampling** (failure-
+biased oversampling of turn segments), ep30 and all else
+long_a recipe kept (uniform->adaptive is the sampling change;
+joint w1.5/std1.0, global w1/std1.0, linvel w1/std1.0, angvel
+w1/std1.5, reset ±0.05, huber off). Kill/continue at +1500
+checkpoint via [ghost] window eval: continue if first
+sustained yaw divergence >10 s (vs 4.86) or 5-10 s cos >0.85
+(vs 0.703); else kill. Best gated remains gated_long_a;
+best overall `style_s2_i_anchorpos`; terrain paused.
+
+**gated_turn_a full eval (+3000 resume long_a; ori sigma0.4 +
+adaptive) — heading hypothesis FAILED, killed as base:**
+window joint 0.6589 / body 0.0456 / dones 0 (~long_a), stride
+0.590 (up from 0.549), path ratio 0.666 (up), slip 0.129,
+double-support 0.186 — but vel-direction **cos -0.010**
+(long_a 0.409), rot err 1.5876/2.3602 (long_a 0.9654/1.9772),
+anchor final 11.8551 m, lin-vel 1.1884, touchdown err 2.046.
+Opening joint 0.609 / body 0.038 but **dones 62 all
+ee_body_pos** (long_a 2; first-death median step 13 — adaptive
+sampling starved frame-0 rehearsal, cf. D2 eval-matching).
+Training final block not pasted; ghost CSV (ghost_turna.csv)
+on laptop, not attached. Read: tight ori sigma0.4 kernel is
+DEAD beyond ~1 rad — after a missed reversal there is zero
+recovery gradient (worse than loose sigma1.0); adaptive
+confounded (opening regression). gated_long_a restored as
+gated base. Next block `gated_huberori_a` (+2500 resume
+long_a): **orientation pseudo-Huber term only**
+(-sqrt(1+err^2), constant pull even at pi error; new env
+G1_PMT_ANCHOR_ORI_HUBER_WEIGHT=0.3; ori exp w2/sigma1.0 kept
+for near-path precision; uniform sampling restored; all else
+long_a recipe). Sandbox audit caught + restored sync-lost
+trainer pieces (pos-huber func, JOINT_WEIGHT lever — both
+verified present by grep + py_compile). Kill/continue at
+~+1250 checkpoint via ghost CSV windows (divergence time /
+5-10 s cos). Best overall `style_s2_i_anchorpos`; terrain
+paused.
+
+**gated_huberori_a full eval (+2500 resume long_a; ori-Huber
+w0.3 only) — heading failed again, block killed as base:**
+opening joint **0.5804** / body 0.040 / **dones 0** (best gated
+opening; uniform restored frame-0 survival). Window joint
+0.6433 / body 0.0438 / dones 0; stride 0.593, path ratio
+0.672, slip 0.122, double-support 0.187 (all ~long_a or
+slightly better) — but vel-direction **cos -0.189** (long_a
++0.409, turn_a -0.010), rot err 1.7571/2.3220, anchor final
+12.2790 m, lin-vel 1.2794, touchdown err 2.028. Training
+block + ghost CSV not pasted/attached. PATTERN (3 strikes):
+every continuation from long_a degrades heading while
+improving stride/pose — long_b identical recipe (rot
+1.06->1.54), turn_a tight-sigma+adaptive (cos -0.010,
+opening dones 62), huberori (cos -0.189). Continued PPO from
+long_a optimizes pose terms at heading's expense; long_a is
+a local sweet spot, not a base for more of the same.
+DECISION: stop heading reward blocks on gated-from-scratch
+line. gated_long_a remains gated best (opening 0.598/2,
+window 0.668/0, straight-walk cos 0.925 first 5 s). Revive
+GRAFT pivot (implemented, shelved): base = i_anchorpos
+(best flat tracker 0.446/0.525, anchor final 3.46 m — heading
+already good), alpha 0.1 via graft_gate_alpha.py, FREEZE_CORE
+(preserves heading by construction), terrain=1 residual
+training. Baselines first (i_anchorpos --terrain window).
+Best overall remains `style_s2_i_anchorpos`; terrain resumes
+via graft only.
+
+**Owner decision: proceed with graft on i_anchorpos +
+STANDING EVAL PROTOCOL (owner, this turn): after EACH
+training run, evaluate BOTH numerically (full eval:
+opening+window [+terrain/ghost as applicable]) AND virtually
+(rendered ghost+real video review) before deciding the next
+block.** Owner viewed i_anchorpos window video — confirms
+metrics (tracks ghost path incl. reversals/turns, unlike
+long_a). Graft sequence: (1) i_anchorpos --terrain window
+baseline (kill-criteria bar); (2) graft_gate_alpha.py
+--alpha 0.1 → grafted_a dir; (3) grafted_a +2000 resume,
+FREEZE_CORE=1 (startup [freeze-core] print must show TRAIN =
+residual_policy/intent_modulator/*_gate*/critic only),
+VISION_TERRAIN=1, uniform/ep30/stage-1 anchors/reset ±0.05;
+kill criteria: flat stays ~i (opening <=0.50, window <=0.58,
+dones 0) AND terrain eval beats baseline; per protocol,
+numerical + video eval after it (flat + terrain renders).
+Best overall remains `style_s2_i_anchorpos`; gated_long_a
+parked as gated-from-scratch best.
+
+**i_anchorpos terrain baseline (window, --terrain low
+<=8 cm): joint 0.5493 / body 0.0459 / dones 7; anchor
+1.1666/3.0490 m, rot 0.4610/0.5605, lin-vel 0.5511/0.6593,
+ang-vel 1.1160/1.1726 (flat: 0.525/0 dones, anchor
+1.057/3.464).** Blind proprio core is ROBUST to <=8 cm
+generator terrain (joint +0.024, anchor ~same; only dones
+7 + ang-vel degrade) — little headroom for a residual on
+this terrain. Graft prep DONE by owner: graft_gate_alpha.py
+set 2 alphas (intent_gate, residual_gate) to 0.1 →
+grafted_a/model_40985.pt. Trainer terrain knob added:
+G1_PMT_TERRAIN_GRID_MAX env (default 0.08; shared train/eval
+via make_low_terrain). Plan: re-baseline i at grid 0.15
+(headroom check), then grafted_a +2000 freeze-core on
+grid-0.15 terrain; kill criteria vs the 0.15 baseline +
+flat-preservation. Best overall remains `style_s2_i_anchorpos`.
+
+**i_anchorpos grid-0.15 terrain baseline (window,
+GRID_MAX=0.15): joint 0.6412 / body 0.0794 / dones 357**
+(mean episode ~67 steps — frequent falls); anchor
+0.6753/1.6552 m + rot 0.4088/0.3530 are RESET-MASKED (357
+resets re-place robot on reference; do not judge graft by
+anchor on this terrain); lin-vel 0.5810/0.5665, ang-vel
+1.6930/1.2184 (degraded vs 0.08 terrain: 1.1160). Headroom
+CONFIRMED on survival/joint/body/ang-vel axes. Graft launch
+criteria (grafted_a +2000, freeze-core, grid0.15): flat
+preservation opening <=0.50 / window <=0.58 / dones ~0;
+terrain@0.15 improvement = dones 357 -> <100, joint
+0.6412 -> <0.60, body down; dual eval (numeric + flat/
+terrain video) per protocol. Best overall remains
+`style_s2_i_anchorpos`.
+
+**grafted_a (+2000 freeze-core from i, alphas 0.1, grid-0.15
+terrain) numeric evals (model_42984; flat-window + videos
+PENDING):** flat opening joint 0.6433 / body 0.0358 /
+dones 0; anchor 0.3416/0.6482 m, rot 0.3589, lin-vel
+0.1499, ang-vel 0.3783; ghost path ratio 0.877, cos 0.616,
+stride 0.170 vs ref 0.280 (slow-start segment), touchdown
+median 0.322 m, slip 0.037. Flat-preservation criterion
+(opening <=0.50) FAILED (i opening 0.446). Terrain@0.15
+window: joint 0.7612 / body 0.0452 / dones **0** (baseline
+357); anchor 1.2563/4.1238 (unmasked now — drifts off
+reference), rot 0.5555, lin-vel 0.6175, ang-vel 0.9598 (vs
+1.6930); ghost path ratio 0.689, cos 0.744, speed 0.690 vs
+ref 0.993, stride 0.621 vs ref 0.941, touchdown median
+1.051 m, slip 0.103, DS 0.118 vs ref 0.028. Provisional
+verdict: residual learned survival-caution (never falls)
+at the cost of tracking (terrain joint criterion <0.60
+FAILED; worse than blind baseline 0.6412) and flat
+corruption — consistent with the frozen never-trained
+vision encoder (residual reads terrain only via fixed
+random projections; no conditional flat-vs-grid behaviour
+available). Owner pasted the opening block twice (both
+ref pathlen 5.33 m); flat walkwin re-run + flat/terrain
+videos pending before next-block decision. Best flat
+remains `style_s2_i_anchorpos`; grafted_a holds best
+terrain survival. Terrain@0.15 window re-run (same
+seed/layout): joint 0.7630 / body 0.0454 / dones 0
+confirmed; anchor 1.4588/5.4362, rot 0.7040/0.9274,
+lin-vel 0.7091, ang-vel 0.9752 — anchor/rot vary run to
+run, survival stable. **Flat window (plane, walkwin):
+joint 0.7598 / body 0.0450 / dones 0; anchor 1.2200/4.3661,
+rot 0.5666/0.7334, lin-vel 0.6288, ang-vel 0.9695; ghost
+path ratio 0.691, cos 0.732, speed 0.692 vs ref 0.993,
+stride 0.622 vs 0.941, touchdown median 0.965 m, slip
+0.100.** Flat-window criterion (<=0.58) FAILED (i: 0.525);
+flat metrics ≈ terrain metrics (0.7598 vs 0.7612) — the
+residual's caution is UNCONDITIONAL (frozen random
+`map_transformer` encoder → scan uninformative → proprio
+caution on every surface). Final grafted_a scorecard:
+terrain dones PASS (0 vs 357); flat opening/window +
+terrain joint FAIL. Videos rendered
+(`~/g1_pmt/grafted_a_window.mp4`,
+`grafted_a_terrain.mp4`); owner viewing pending.
+Encoder module name from model print: `map_transformer`
+(unfreeze token for graft v2). Owner video verdict: flat
+looks SAME as i_anchorpos (tracking camera — hides the
+path/speed shortfall: ratio 0.691, speed 0.692 vs 0.993;
+gait/turns qualitatively intact, precision degraded).
+Terrain video INCONCLUSIVE (G1 at terrain-scene edge,
+short clip) — terrain evidence rests on numerics/ghost.
+Next: alpha-0.05 diagnostic copy evals (flat window +
+terrain@0.15) to map survival/tracking tradeoff, then
+graft v2 decision (fresh graft + `map_transformer`
+unfrozen). Render tool gained `--center-env` (spawn at
+scene-center patch via `scene.env_origins`) + `--no-reset`
+(end clip at first termination) (`c31e047`). Owner verdict
+on centered terrain video: **performance on low terrain
+is good**. Alpha-0.05 diagnostic unparked. **Alpha
+diagnostic executed** (copy of model_42984, both gates set
+raw 0.05): flat window joint 0.6607 / body 0.0426 /
+dones 0 (anchor 1.2763/4.4526, rot 0.4813, path ratio
+0.735, stride 0.664) — partial recovery from 0.7598, still
+FAIL vs <=0.58 (i: 0.525). Terrain@0.15: joint 0.6822
+(reset-masked) / body 0.0607 / dones **158** (ee_body_pos
+152, anchor_pos 64; first-death median step 31), ang-vel
+1.2514 — survival mostly lost (trained-alpha: dones 0).
+Verdict: alpha is a single survival↔precision knob with
+no passing point; caution is load-bearing. Graft v2 =
+FRESH graft from `grafted_a/model_40985.pt` (i + alpha
+0.1) with `map_transformer` UNFROZEN
+(G1_PMT_FREEZE_TRAINABLE += map_transformer), freeze-core
+elsewhere, grid 0.15, +2000; same criteria (flat
+opening <=0.50 / window <=0.58 / dones 0; terrain dones
+<100, joint <0.60; dual eval). Note: final trained alpha
+values unknown (drifted from 0.1 in v1), so the 0.05 step
+may be >2x in tanh terms — conclusion unchanged.
+**grafted_b (v2: fresh graft + map_transformer unfrozen,
++2000) evals — ALL criteria FAIL:** flat opening joint
+0.5930 / body 0.0362 / dones 0 (anchor 0.7459/1.3429, rot
+0.3645/0.8200, ghost ratio 1.021, cos 0.490, stride 0.227
+vs 0.280); flat window 0.7009 / 0.0435 / dones 0 (anchor
+1.8028/6.5353, rot 0.6802, ratio 0.670, cos 0.595, stride
+0.601, touchdown 1.418); terrain@0.15 0.7086 / 0.0646 /
+dones **380** (ee_body_pos 380, first-death median step
+84; ang-vel 1.1059, slip 0.170) — terrain survival LOST
+(≈ blind i 357; v1 grafted_a: dones 0). Flat modestly
+better than v1 (0.6433/0.7598) but still fails <=0.50/
+<=0.58. Videos rendered; owner viewing pending. grafted_a
+(v1) remains best terrain policy (dones 0, owner-approved
+videos). Next decision pending owner video + gate-alpha
+readout of v1 vs v2 checkpoints (mechanism: did trained
+alphas collapse in v2?). **Alpha readout done: NO gate
+collapse.** Alphas are per-feature vectors (intent_gate
+128-d, residual_gate 29-d); means ≈0.09 in both ckpts
+(v1 resid range 0.053–0.120, v2 resid 0.057–0.115). v2
+failure = residual-weight drift under the moving encoder
+(leaned on scan features that did not transfer to the
+eval terrain draw), not gate closure. **Graft v3**:
+warm-start from v1 `model_42984` (proven dones-0 caution,
+files untouched), unfreeze `map_transformer` only-change
+(tokens as v2), +2000, grid 0.15; mid-run terrain eval at
+~halfway checkpoint as kill check (abort line if encoder
+drift again destroys caution). Owner grafted_b video verdict: heading got WORSE on
+both flat and terrain (flat ghost cos 0.595 vs v1 0.732).
+**grafted_c (v3) MID-RUN kill check** (model_44000,
++1016, terrain@0.15 walkwin): joint 0.8066 / body 0.0798 /
+dones **119** (ee_body_pos 117, first-death median step
+128); anchor 1.2308/1.7612, rot 0.4918, ang-vel 1.4703,
+slip 0.251, stride 0.569, cos 0.720, path ratio 0.714.
+Issued kill lines were >150 abort / <50 resume — 119 is
+GREY, but all secondary metrics degraded vs v1 (joint
+0.7612, body 0.0452, ang-vel 0.9598, slip 0.103, dones 0):
+encoder drift eroding caution at halfway, slower than
+v2. Decision pending owner: abort v3 (v1 final) vs resume
++1000 with encoder FROZEN at its 1000-iter state
+(residual re-learns caution around trained features).
+**grafted_c2 (v3 frozen-encoder finish, model_44999)
+evals:** flat opening joint 0.5528 / body 0.0339 /
+dones 0 (anchor 0.3556/0.6815, rot 0.3826, ghost ratio
+0.826, cos 0.601, stride 0.163 vs 0.280); flat window
+0.6940 / 0.0450 / dones 0 (anchor 1.7202/4.8151, rot
+0.7931, ratio 0.713, cos 0.546, stride 0.639, touchdown
+1.407); terrain@0.15 0.7475 / 0.0778 / dones **76**
+(ee_body_pos 75, first-death median 100; ang-vel 1.3018,
+slip 0.179, stride 0.613). Vs bars: terrain dones PASS
+(<100), flat opening FAIL narrow (0.5528 > 0.50), flat
+window + terrain joint FAIL. Trend: freezing encoder
+stopped drift (terrain dones 119 mid-run -> 76 final);
+flat best-of-grafts but still short of i (0.446/0.525).
+Videos rendered (center-env verified); owner verdict
+pending. v1 grafted_a unchanged (terrain dones 0).
+**Owner decision: grafted_a is our best so far** —
+graft line closed at v1 (v2/v3/c2 never beat dones-0 +
+owner-approved flat/terrain videos); no c3 continuation.
+`grafted_a/model_42984` = current terrain-capable
+policy; `style_s2_i_anchorpos` remains best flat-only.
+**Owner direction: keep tuning grafted_a on gradually
+complex terrain** (curriculum by `G1_PMT_TERRAIN_GRID_MAX`
+stages 0.15 -> 0.20 -> 0.25...; v1 recipe unchanged:
+freeze-core, encoder frozen, residual/intent/gates/critic
+train). Per stage: baseline eval of current best at the
+new cap, +2000 train, dual eval (flat preservation +
+terrain dones/joint at new cap + previous cap regression),
+raise cap only when stage passes. Later stages may add
+sub-terrain types (needs make_low_terrain extension).
+**T1 baseline (grafted_a @ GRID_MAX=0.20, terrain
+window): joint 0.8061 / body 0.0655 / dones 67**
+(ee_body_pos 63, anchor_pos 7; first-death median step
+137); anchor 1.1461/3.1209, rot 0.5234, ang-vel 1.3345,
+slip 0.244, stride 0.603 vs ref 0.982, cos 0.705, path
+ratio 0.668. Headroom confirmed (0.15: dones 0). T1 =
++2000 @0.20 resume model_42984, v1 tokens.
+**grafted_t1 (+2000 @0.20, model_44983) evals —
+PARTIAL:** flat opening 0.6489 / body 0.0346 / dones 0
+(≈v1 0.6433, preserved); flat window 0.7339 / 0.0430 /
+dones 0 (v1 0.7598; anchor 1.4492/5.6299, rot 0.5801,
+cos 0.740); terrain@0.20 0.7663 / 0.0588 / dones **36**
+(baseline 67; ee 34, first-death median 398 vs 137;
+ang-vel 1.1289, slip 0.169); terrain@0.15 regression
+0.7565 / 0.0485 / dones **14** (v1: 0 — mild forgetting;
+ee 10, anchor_pos 6). Centered terrain render env0 fell
+at step 33 (single-draw unrepresentative vs eval median
+398) — re-render advised. Verdict: dones halved @0.20
+but not near-0; cap raise to 0.25 premature. Owner video
+pending. Proposed T1b: +2000 more @0.20 resume
+model_44983. **Owner verdict: grafted_t1 virtual
+(video) performance is BAD — numeric improvement
+misleading; T1 line NOT accepted, T1b NOT launched.**
+Next: test grafted_a videos @0.15 then @0.20 (centered
+renders) before further tuning decisions. Owner then
+spotted G1 NOT at scene center in the centered clip:
+`--center-env` picked the patch nearest the centroid,
+which on the 3x2 grid (patch centers x{-16,0,16},
+y{-8,+8}) ties and lands at (0,-8) — 8 m off-center —
+and placement was never verified. Renderer fixed:
+spawn = exact centroid xy (z from nearest patch),
+write via terrain-entity env_origins tensor, post-reset
+robot-root VERIFIED print + fail-loud exit on >0.25 m
+mismatch. Re-render grafted_a @0.15/@0.20 after pull.
+**Verification caught layer 2 immediately:** with origin
+at (0,0) the robot root measured (-7.28,-3.59) — the
+tracking command spawns the robot at motion-start
+body_pos + env_origin (play sampling=start, pose ranges
+empty, deterministic), and walkwin starts ~8 m from its
+own clip origin. `--center-env` v2 now measures the
+spawned root, shifts env_origin by the measured offset,
+re-resets, and verifies root ≈ scene center fail-loud.
+**v2 verified on laptop (grafted_a renders):** both caps
+printed measured-offset correction [7.2822,3.5919] and
+VERIFIED root [0.0,0.0,z]. @0.15: full 1600-step render
+completed (800 f / 32 s, NO termination).
+@0.20: terminated at step 110 (55 f / 2.2 s) — early fall
+in this single-env draw (terrain layout re-randomized per
+run; consistent with baseline median first-death step 137
+@0.20). Owner video verdicts pending: centering, gait
+@0.15, survival @0.20. **OWNER VERDICT: current
+performance NOT approved — the model must excel at
+complex terrains. X-terrain program adopted** (grafted_x
+line resumes grafted_a, best-so-far). Diagnosis of why
+v1@0.15 + t1@0.20 cannot get there: (1) perception frozen
+— in the grafted_a lineage map_cnn last trained at ≤0.08 m
+cap (i_anchorpos) and was frozen through every graft;
+(2) layout overfit — only 6 patches (3x2x16 m) per run;
+(3) fixed-cap training forgets lower bands (t1: @0.15
+dones 0->14); (4) evidence noise — fresh random layout
+per eval/run made t1 numerics misleading. Trainer fixes
+(defaults unchanged): make_low_terrain levers GRID_MIN,
+FLAT/GRID/GRIDHI proportions+bands, PATCH_SIZE/ROWS/COLS,
+SEED for paired fixed-layout evals, [terrain] spec printed
+every run; G1_PMT_MAPCNN_STEP_SCALE snapshot->step->
+interpolate displacement scaling for actor map_cnn
+(Adam-safe: grad scaling is Adam-invariant and param-
+group LR splits are overwritten by rsl_rl 5.5.2's adaptive
+schedule — both verified in pinned source). Stages
+(advance only on paired-seed dual eval + owner video):
+S1 bands ≤0.22 — flat .25 / low (0,.15) .35 / hi
+(.15,.22) .40, train-only 6x6x8 m patches (36 layouts),
+tokens v1+map_cnn, step-scale 0.1, +2000 from grafted_a
+(grafted_x1). Gates: paired-seed @0.22 dones ≤5 and
+joint < paired grafted_a baseline; @0.15 dones ≤5; flat
+opening ≤0.67 / window ≤0.76; terrain stride ratio ≥0.70;
+video gait approved. S2 hi band →0.28, S3 →0.35, same
+gates. Frequent checkpoints (save_interval 50): eval
+mid+final, pick VIDEO-best, not final-by-default.
+**Elevation-map audit (owner question 2027-01-01):** the
+model DOES receive a heightmap — torso-yaw-aligned raycast
+scan 1.6x1.0 m @0.1 (17x11=187 rays, vision 374 =
+rel-heights+validity, heights relative torso frame_z,
+memoryless per-step). No persistent/larger elevation map
+was ever inserted because (a) D4b founding constraint =
+exact PMT feed contract: the lineage descends from PMT's
+pretrained ViTAC (~/PMT) consuming exactly (…,374) reshaped
+2x17x11 — strict-load parity was the D4 gate; (b) mjlab
+has no persistent-map sensor (custom stateful term needed).
+Owner hypothesis assessed LARGELY RIGHT for complex
+terrain: window sees only ±0.8 m (≈0.7 s, 2 grid cells
+ahead at walk speed) and ee-trip dones dominate @0.20
+(63/67 baseline, 34/36 t1) — the policy trips on cells it
+barely sees. Fixes wired: G1_PMT_SCAN_OFFSET_X shifts the
+window forward (contract-safe, ray count unchanged;
+S1 carries +0.5 -> sees 1.3 m ahead); G1_PMT_SCAN_SIZE_X/Y
++ RES enlarge the window (3.2x2.0 -> vision 1386) —
+BLOCKED on PMT ViTAC reshape tolerating N≠187 (~/PMT grep
+pending); pmt_vision assert now dynamic. Persistent
+accumulated map = later stage if window enlargement
+insufficient. NOTE scan-offset policies must be evaluated
+with the SAME offset (train/eval contract per policy).
+**CORRECTION (owner): the required elevation map is the
+Layer-0 output** — roadmap Layer 0: "local elevation/
+occupancy map centered on the robot"; D4: "produce a
+torso-centered elevation grid from our LiDAR/GLIM stack";
+Ch.3: GLIM = "the future source". It was never inserted:
+D4b substituted PMT's instantaneous raycast scan for
+checkpoint parity, and the GLIM-sourced persistent grid
+was deferred with no deliverable — g1_sim's pmt_policy
+still raycasts sim terrain directly; GLIM never feeds
+the policy. Now inserted in the mjlab path:
+G1_PMT_VISION_SOURCE=elevmap (default scan unchanged) —
+wide accumulator scan (4 m @0.2) integrated into a
+torso-yaw grid (4 m @0.1, 41x41), ego-warped per step,
+reset-cleared, policy window sampled from accumulated
+heights (same 374 semantics). Smoke-first (100 iters)
+before S1 switches source. Deployment GLIM->grid wiring
+in g1_sim remains the open D4 item. **PMT STAGED PIPELINE
+ADOPTED (owner-supplied canonical description):** our graft
+line skipped stages 1-3 for new terrain heights and PPO'd
+directly against the RAW reference — whose footholds are
+terrain-invalid, so tracking rewards fight the deviations
+terrain requires (t1 bad-video mechanism). Stage status:
+(1) TCRS-lite implemented (tcrs_adapt_clip.py: seeded-layout
+heightfield, stance-weighted root lift, ankle clearance
+profiles, leg IK + root-lowering, full FK rewrite;
+synthetic-biped verified: clearance p5 -0.187->+0.006 m,
+IK mean 1.3 mm, FK-consistent output). Needs
+G1_PMT_FORCE_ORIGIN (trainer+eval wired) with identical
+seed/spec vars at generation and training. (2) Blind
+teacher = alpha=0 grafted_a (graft_gate_alpha), existing
+trainer vs TCRS clip, core trains. (3) Distill = new mjlab
+BC tool next (D2 tools are g1_sim flat-only): teacher drives
+seeded terrain; student (elevmap) BCs on teacher actions.
+(4) PPO FT = graft recipe from distilled ckpt on raw clip.
+Direct-PPO S1 demoted to stage-4-after-distill; elev_smoke
+retained as elevmap input-path validation.
+
+### 2026-12-09 note (visual training + GLIM/RViz path)
+
+Owner request: see training visually together with the GLIM map (RViz).
+Implemented the PMT-playback wiring for the g1_sim GLIM stack
+(`src/g1_sim/launch/glim_slam.launch.py`, `docker/run-pmt-glim-viz.sh`):
+the launch now takes a `locomotion` argument (default `true`; `false`
+when the env-driven PMT tracker is on, since locomotion and PMT are
+mutually exclusive in `simulation.py`), and the new Mars runner mounts
+a trained-checkpoint ONNX + BFS-order clip as `G1_PMT_POLICY` /
+`G1_PMT_CLIP` with `locomotion:=false`. Two gotchas encoded: our
+mjlab clips are in model order while the g1_sim adapter expects PMT
+BFS order (shape-check only, would silently scramble) —
+`convert_clip_to_bfs.py` reorders by name with fail-loud checks,
+constants extracted verbatim from `pmt_policy.py`; and the trainer
+has no live viewer, so progress visuals during mjlab blocks come from
+`watch_training_render.py` (CPU-only renders of each new checkpoint,
+GPU-safe default). Caveats unchanged: GLIM/RViz shows the g1_sim Mars
+world (not the mjlab training terrain), and the policy vision there
+still raycasts the sim terrain — feeding it the GLIM map remains the
+open Layer-0 deployment item (D4).
+
+### 2026-12-09 note (PMT stage 1, real-clip attempt 1: IK fail -> solver rebuild)
+
+Real-clip TCRS run (seed 20270101 spec, 1600 frames): clearance fixed
+(before p5 -0.0017/+0.0063 -> after +0.0394/+0.0350; root raise
+0..0.0935; terrain top 0.213) but IK residuals failed the gate:
+mean 53.8 mm, max 1104 mm (synthetic biped was 1.3 mm). Causes in the
+v1 solver: fixed 10 iterations, single warm-start seed (bad-branch
+lock-in across frames), root adjustment that could only move DOWN.
+Rebuilt (`1644390`+ follows): dual seeds per leg (prev-frame + raw
+clip pose, best wins), bidirectional bounded root-z reconstruction
+([-0.18, +0.30] rel. raw pelvis) with re-solve, adaptive iterations
+(default 40, early-stop), median-3 root-z smoothing + final re-solve,
+distribution diagnostics (p50/p95, frac>20mm, bad-frame count).
+Verified locally on the real G1 model (vendored mjlab xml, synthetic
+gait clip): flat identity mean 0.018 mm; step terrain (+0.15 / pit
+-0.12) mean 0.116 mm, p95 0.096 mm, max 13.5 mm, 0 bad frames,
+clearance p5 -0.068 -> +0.059. Synthetic biped regression also passes
+(mean 0.62 mm, max 13.3 mm). Stage 1 gate for the rerun: mean <5 mm,
+p95 <20 mm, frac>20mm <2%, clearance-after p5 ≳0. (Also fixed en
+route: `ELEV_SCAN_NAME` used-before-defined NameError at import,
+`1644390`.)
+
+### 2026-12-09 note (PMT stage 1 PASS; stage 2 blind teacher issued)
+
+Stage 1 attempt 2 (rebuilt solver `b860dea`): ALL gates pass by wide
+margins — ik mean 0.0632 mm / p50 0.0258 / p95 0.0863 / max 4.55 mm /
+frac>20mm 0.0 / bad frames 0; clearance-after p5 +0.0394/+0.0347;
+root raise -0.0015..0.0935. Output `~/g1_pmt/walkwin_tcrs_s1.npz`
+(1600 frames) is the terrain-valid reference for the seed-20270101
+layout. STAGE 1 DONE.
+
+Stage 2 (blind teacher): seed = grafted_a model_42984 with gate
+alphas set 0.0 (`teacher_seed/`); PPO +3000 resume on the TCRS clip,
+identical terrain env vars, `G1_PMT_FORCE_ORIGIN=0,0,0`. New
+`G1_PMT_FREEZE_EXCLUDE` knob force-freezes `_gate.,map_cnn,
+map_transformer,residual_policy,intent_modulator` (actor+critic) so
+alpha=0 cannot drift open under PPO (gradient at alpha=0 is
+upstream x branch output, nonzero) — teacher stays truly blind while
+core+critic train. Mirror-verified (stub-module exec of the real
+function). Startup checks: [terrain] line, [freeze-exclude] list
+contains gate alphas, [force-origin] line. After training: numeric
+eval AND video eval (same terrain vars + TCRS clip + force-origin)
+before any stage-3 work.
+
+### 2026-12-09 note (stage 2 attempt 1 crash: GridPatternCfg.offset)
+
+Stage-2 training crashed at startup on the laptop:
+`GridPatternCfg.__init__() got an unexpected keyword argument
+'offset'` — the scan-lever code (scan audit) passed `offset=` which
+exists in newer mjlab but not the laptop's pinned version. Never
+caught earlier because no run had launched since the scan levers
+landed (compile-only checks). Fix: pattern built centered (no
+offset kwarg); `G1_PMT_SCAN_OFFSET_X` now applied in `pmt_vision`
+by shifting the (ny, nx) y-major grid along x (miss semantics for
+shifted-in cells, snapped to whole cells, default 0 = identical
+behavior). Elevmap sensor/window unaffected (offset already handled
+in its sampling coords). Numpy mirror of the slicing verified
+(k=+5/-3/0/+99-cap). Seed step (2A) unaffected; rerun 2B only.
+
+### 2026-12-09 note (stage 2 teacher training launched, startup verified)
+
+After cwd fixes (launch from `~/PMT`, full trainer path — mjlab
+`log_root` is cwd-relative `logs/rsl_rl`), training started clean:
+`[freeze-exclude]` froze 34 params incl. `actor.inner.intent_gate.
+alpha` + `actor.inner.residual_gate.alpha` (both exactly 0 — teacher
+provably blind), full `map_transformer`/`map_cnn`/`residual_policy`/
+`intent_modulator` pathway; `[force-origin] all env origins ->
+[0.0, 0.0, 0.0]`. `[terrain]` banner pending user scrollback confirm
+(seed 20270101 spec). Run: resume `teacher_seed/model_42984`, +3000
+iters -> ~model_45984, run-name `teacher_s1` under
+`~/PMT/logs/rsl_rl/d4b_vision/`. On completion: numeric eval AND
+video eval on TCRS clip (same terrain vars + force-origin) before
+stage 3.
+
+### 2026-12-09 note (stage 2 attempt 1 stopped: nefc overflow)
+
+teacher_s1 launched correctly (startup verified) and ran at
+5.99 s/iter (ETA ~4 h 44 m), but printed repeated mujoco_warp
+`nefc overflow - please increase njmax to ~270` warnings: stock
+tracking `sim.njmax=250` is exceeded by feet-on-box-edge contacts
+on the 6x8 grid terrain, so constraints get dropped — the teacher
+would learn footholds from corrupted contact physics. Stopped
+~12 min in (cheap) rather than after ~5 h. Fix:
+`apply_sim_contact_budget` sets `env.sim.njmax=1024`
+(`G1_PMT_NJMAX` override), guarded if the field is absent; wired in
+trainer + eval + render, prints `[sim] njmax 250 -> 1024` at
+startup. Rerun 2B unchanged after pull.
+
+### 2026-12-09 note (stage 2 training done; force-origin readback hardening)
+
+teacher_s1 training completed (~3000 iters from model_42984). Before
+eval, force-origin was hardened in trainer/eval/render
+(`apply_force_origin`): the old trainer/eval hook wrote
+`scene.env_origins[:]` with no readback, and the renderer's
+center-env code documents that on some mjlab versions that write
+silently no-ops (copy-view) — so teacher alignment was unproven.
+New hook writes via the terrain entity AND scene, then
+readback-verifies all envs and fails loud. Renderer gains the hook
+(was missing; mutually exclusive with --center-env). Decision rule:
+if eval (now guaranteed-aligned) performs well, the teacher trained
+aligned and stage 2 passes on video judgment; if eval is poor,
+teacher training may have been misaligned and stage 2 reruns with
+the hardened trainer before stage 3.
+
+### 2026-12-09 note (stage 2 teacher eval FAIL — diagnosis open)
+
+teacher_s1 final ckpt `2027-01-01_23-44-41_teacher_s1/model_45983.pt`,
+numeric eval on TCRS clip + seeded terrain + force-origin (hardened,
+readback-verified — eval completed so alignment held in eval):
+joint err mean 0.9441 rad (final 0.546), body_pos 0.0675 m,
+anchor_pos mean 2.08 m / anchor_rot 1.095 rad, ghost pathlen ratio
+0.210 (robot 7.53 m vs ref 35.81 m; speed 0.225 vs 0.977 m/s),
+stride 0.146 vs 0.987 m, double-support 0.638 vs 0.020, dones 7/16
+(ee_body_pos 7, anchor_pos 1; first-death median step 1281),
+seg joint L2 grows 0.67 -> 1.25 across blocks. Verdict printed by
+eval: DOES NOT TRACK. The blind teacher learned survival shuffling,
+not the adapted gait. Teacher video skipped (numeric decisive).
+Prime suspect: training-time force-origin silently no-oped (old
+unverified scene.env_origins write) -> per-env translated terrain
+under an identical reference -> blind tracking impossible -> caution
+collapse (matches stride/path/drift signature). Alternative suspect:
+TCRS clip joint-trajectory jitter from the rebuilt IK (dual-seed
+switching). Discriminators issued (minutes each): (1) eval known-good
+grafted_a on the same TCRS setup — tracks well => clip+eval fine,
+teacher training was broken -> retrain stage 2 hardened; shuffles
+too => clip suspect; (2) clip smoothness stats (per-frame joint
+delta p50/p95/p99/max + joint_vel p99, TCRS vs raw).
+
+### 2026-12-09 note (stage 2 discriminators: clip mostly exonerated; 300-iter hardened probe next)
+
+(1) Clip smoothness: TCRS vs raw joint-step p50/p95/p99 = 
+0.0105/0.0562/0.1047 vs 0.0145/0.0635/0.1111 rad (TCRS slightly
+smoother), joint_vel p99 5.21 vs 5.41 — BUT max single-frame step
+2.58 rad vs raw 0.30: rare IK branch-flip frames (dual-seed pick by
+residual alone). Fixed: final pass now scores candidates with a
+continuity penalty (resid + 0.25*max(0, jump-0.30 rad)) and diag
+gains joint_step_max_rad / joint_step_frames_gt035. Mirror-tested
+(flip candidate loses despite 20x lower resid); laptop regen of
+walkwin_tcrs_s1_v2.npz is the verification (expect max step ~0.3,
+zero >0.35 frames, IK resid still sub-mm).
+(2) grafted_a on the identical TCRS setup (force-origin readback
+verified in its banner): joint 0.8811 but WALKING — pathlen ratio
+0.636, stride 0.629 m, double-support 0.077, anchor_rot 0.305 rad,
+segment errors flat 0.86-0.89 — while dying early (186 ee dones,
+first-death median step 117) on terrain above its <=0.15 m training
+band (0.22 m layout; wrist sag crosses eval ee set). So clip+eval
+alignment are fine; the teacher's shuffle-collapse (ratio 0.21,
+DS 0.638, drift-growing segments) is specific to its training.
+Remaining hypotheses: (a) training-time force-origin silently
+no-oped (per-env translated terrain -> impossible blind task ->
+caution); (b) full-core PPO gait collapse (anchor kernel std 0.3
+dead beyond ~1 m lag + ankles-only training ee termination make
+shuffling a stable optimum; grafted_a was protected by its frozen
+core). Discriminator: 300-iter probe retrain from teacher_seed on
+the v2 clip with the hardened (readback-verified) trainer, same
+recipe otherwise (~30 min) + numeric eval. Probe walks (ratio
+>=~0.5, flat segments) => (a): full 3000-iter retrain hardened.
+Probe shuffles => (b): retrain with wider anchor kernel
+(G1_PMT_GLOBAL_ANCHOR_STD) and/or anchor XY-drift termination
+(G1_PMT_ANCHOR_XY_THRESH), both existing trainer levers.
+
+### 2026-12-09 note (D4: GLIM-sourced elevation grid wired into g1_sim policy; staged pipeline parked)
+
+Owner parked the staged-PMT setup (teacher probe unlaunched; TCRS
+v2 clip + hardened trainer remain ready) and directed D4. Landed
+the open D4 item — deployment GLIM->grid wiring:
+
+- `src/g1_sim/g1_sim/glim_elevation.py` (new, pure numpy):
+  `vision_from_points` builds the exact 374 scan-semantics feed
+  (y-major 17x11, rel=clip(torso_z-ground_z,+-3), miss fill
+  clip(torso_z-30)/mask 0) from GLIM points, ground = 20th
+  percentile of in-cell z (wall-robust); `PlanarAlignment`
+  (yaw+translation sim-world<->GLIM frame from one paired pose);
+  `decode_pointcloud2_xyz` (duck-typed, fail-soft); `GlimVisionCache`
+  (FIFO accumulation of aligned scans, alignment set once).
+- `pmt_policy.py`: `G1_PMT_VISION_SOURCE=scan|blind|glim`
+  (legacy G1_PMT_VISION_BLIND forces blind). glim mode calls a
+  duck-typed provider(torso_pos_sim, torso_yaw_sim); None (no GLIM
+  data/alignment yet) -> blind scan + counted fallback frames
+  (`_glim_fallback_frames`, one-time notice). Default scan path
+  unchanged (helper refactor only).
+- `node.py`: when source=glim and a PMT policy is active, subscribes
+  /glim_ros/aligned_points + /glim_ros/odom|/glim_ros/pose (keyed by
+  aligned cloud frame_id) + GT imu_pose; alignment set from first
+  pair with <=50 ms stamp skew (same physical imu frame both sides);
+  provider closure assigned to sim.pmt.
+- `docker/run-pmt-glim-viz.sh`: --glim-vision / --blind flags
+  (blind wins), env forwarded, glim_elevation.py mounted into image
+  alongside the other repo modules.
+- Tests: tests/test_glim_elevation.py 10/10 (flat/step/unknown/
+  wall-robust/yaw-equivalence/alignment/decode/cache); existing
+  test_pmt_policy + test_pmt_teacher 41/41 green; glim_adapter +
+  gt_display_anchor green.
+
+Laptop verification (next): export grafted_a ONNX + BFS clip (viz
+runbook), run `run-pmt-glim-viz.sh --glim-vision`, confirm
+"GLIM vision alignment set" log + walking on Mars fixture terrain
+fed by the accumulating aligned-points grid; comparison run with
+--blind. Known v1 limits: planar alignment (roll/pitch ignored),
+aligned_points accumulation instead of the throttled global
+/glim_ros/map, Mars fixture as the terrain scene (stepping-stone
+scene is a follow-up), blind fallback until first aligned pair.
+
+### 2026-12-09 note (D4 laptop run: exporter rsl_rl unwrap fix)
+
+First D4 laptop attempt: BFS clip conversion OK; ONNX export failed
+strict load — exporter unwrapped only upstream PMT formats
+(model_state_dict/state_dict) but grafted_a is an rsl_rl mjlab ckpt
+(actor_state_dict/iter/...), so the whole ckpt dict was fed as the
+state dict. Fix: recognize actor_state_dict (PmtVisionActor.
+state_dict() delegates to inner, keys unprefixed). Also corrected
+runbook flag: exporter CLI is --checkpoint/--out (not --ckpt).
+Docker runner's missing-file guard worked as designed meanwhile.
+
+### 2026-12-09 note (D4 laptop run 1: RobotVisuals geom-group crash)
+
+First --glim-vision docker run: export + BFS clip OK, D4 wiring
+activated (`D4 GLIM vision enabled` log), then g1_sim died in
+RobotVisuals init: `No visual mesh geoms in G1 model`.
+robot_visual.py selects mesh geoms at geom_group==2 (Menagerie
+visuals); PmtTrackingPolicy's vision init overwrote ALL geom groups
+(robot->0, else->1), clobbering them. Fix: preserve groups >=2
+(visual/render-only; raycast mask admits only group 1 so exclusion
+semantics unchanged), reassign only collision geoms (robot->0,
+terrain/scenery->1). Regression test added (source contract);
+test_pmt_policy+teacher green. Rerun unchanged after pull.
+
+### 2026-12-09 note (D4 laptop runs 2-3: instant collapse in BOTH vision modes = spawn overwrite)
+
+GLIM-vision and scan-control docker runs both collapsed instantly
+(scan log otherwise clean) -> D4 grid exonerated. Root cause:
+G1Simulation spawns via stand keyframe + Mars pad-top raise
+(`_mars_pad_top`), THEN PmtTrackingPolicy._apply_clip_pose(0)
+overwrote the root with the clip's absolute frame-0 pelvis pose
+(flat-ground heights) - discarding the raise/terrain alignment, so
+the robot spawned buried/floating in Mars terrain at t=0.
+Fix: rigid spawn anchoring - capture spawn root pos/yaw at policy
+construction (post-keyframe, post-raise), apply every clip root
+pose as spawn + R_yaw(clip0->spawn)@(clip_pos-clip0) with quat
+R_yaw@clip_R and world velocities rotated by the same yaw.
+Frame 0 lands exactly on the sim spawn. Unit-tested
+(test_anchor_root_pose_preserves_spawn); PMT suites green.
+Rerun --glim-vision after pull; expect stand-then-walk, alignment
+log line, then the blind comparison.
+
+### 2026-12-09 note (D4 laptop rerun after 3597167: STILL instant collapse -- qpos-only anchor insufficient; observation anchoring completed)
+
+Owner: "nothing fixed" -- the 3597167 rerun still fell instantly.
+Errata on the previous note: install_mars_scene RETURNS None, so
+there never was a _mars_pad_top raise to preserve; the qpos anchor
+was near-cosmetic. The missing half: every REF_ANCHOR pos/quat fed
+to the policy (build_obs in teacher/vision/flat update paths,
+_future_ref, tracking_errors) still used ABSOLUTE clip coordinates
+while the robot sits at the sim spawn. build_obs's ref_a_pos is
+robot-relative, so spawn-vs-clip-origin offset reads as phantom
+tracking error -> saturated first action -> instant fall, both
+vision sources. Fix: _anchored_ref() applies the same rigid spawn
+transform T to all reference anchors; root dz now from FEET
+clearance (FK-measured stance-foot bottom, spawn vs clip frame 0)
+instead of pelvis-height matching; teacher/vision initial ctrl =
+q_ref(0) not stand default; ctor prints `[pmt] spawn anchor:`
+(spawn_root, clip_root0, yaw_off, dz, foot mins) so the laptop log
+shows the actual offset sizes. Teacher windows (cmd/delta/sonic)
+are rigid-transform invariant and unchanged. Tests: feet-dz,
+anchored-ref zero phantom error (vs >1 m unanchored), source
+contract over all ref sites; PMT suites 56 passed. Sandbox cannot
+run the laptop docker stack (no model/clip/ONNX here) -- laptop
+rerun is the verification; paste the spawn-anchor line either way.
+
+### 2026-12-09 note (D4 full diagnosis, sandbox half: Mars plant falls even for stock passive stand; policy plumbing exact)
+
+Owner rerun after f054ef7: still instant collapse. Sandbox
+reproduction with Menagerie G1 + repo Mars heightfield (mujoco
+4.2.0), passive keyframe-ctrl holds (no policy):
+- flat + stock gains: stands 5 s. flat + PMT port gains: falls
+  ~2.0 s (known D2 E2/E3 soft-PD sag; policy must balance actively).
+- Mars hfield + stock: falls ~1.4 s BACKWARD (pitch-back grows
+  steadily; only ONE foot in contact after 0.2 s, 3-4 contacts vs 8
+  flat) -- invariant to spawn dz (9 cm drop vs feet planted), dt
+  (1/2/5 ms identical), and flattest 1 m patch. Stand COM x=+0.003
+  vs heel spheres x=-0.05: ~5 cm backward margin, so asymmetric
+  toe/heel contact tips it back. mars-g1-glim-current-image.md
+  already recorded locomotion "stationary falls" on this scene.
+- Eliminated: hfield orientation (collision rest heights match
+  row=y analytic + mesh raycast to ~1 cm at origin; origin patch
+  gentle 3-6%); scan geometry (mj_ray cannot hit hfields, but hits
+  the visual mesh accurately, 1 ms/scan; mesh-as-collision invalid
+  -- convex hull, falls through); dt/integrator; qpos anchoring and
+  obs anchoring (stub-ONNX + synthetic stand clip on real model:
+  _anchored_ref(0) == FK torso to 3e-8 m, vision update executes,
+  tracking ~0; PMT ctor forces dt=0.005/implicitfast/10 iters,
+  period_steps=4).
+- Remaining split (laptop-only): real policy on FLAT vs Mars.
+  New headless diag: tools/whole_body_control/diag_pmt_spawn.py +
+  docker/run-pmt-diag.sh (policy|hold x mars 0|1; logs spawn foot
+  clearances, action0 absmax, root trajectory, fall time). Flat
+  policy walks => Mars plant/contact is the blocker (fix spawn
+  handling/contact/spawn-spot, not D4 grid). Flat policy falls =>
+  policy/plumbing (action0/tracking lines discriminate).
+
+### 2026-12-09 note (D4 laptop diag decisive: FLAT policy falls 0.30 s -- vision action mapping was residual, training is absolute)
+
+Laptop diag (14f1c14): clip_root0=[-7.282,-3.592,0.742] (8.1 m
+phantom offset existed pre-anchor; anchoring verified live:
+trk_anchor=trk_joint=0.000 at t0, scan0 flat heights +0.78 mask
+1.00, feet dz-planted). But DIAG_ACTION0 absmax=3.877 (joint 25 =
+left_wrist_pitch), rms 1.101; step5 absmax 9.78, trk_joint 4.8,
+fall 0.30 s flat / 0.50 s Mars. Root cause: _update_vision applied
+the PMT-Isaac teacher RESIDUAL mapping q_ref+a (scale 1.0) to
+grafted_a, which was finetuned in mjlab's stock G1 tracking env.
+mjlab source (tasks/tracking/config/g1/env_cfgs.py:37 +
+g1_constants.py:280-288): joint_pos_action.scale = G1_ACTION_SCALE
+(0.25*effort/stiffness per joint; wrist pitch 0.075, legs
+0.35-0.55), use_default_offset=True => target = default +
+G1_ACTION_SCALE*a. Residual mapping amplified wrists x13, legs
+x2-3 and dropped the default offset. Fix: vision_action_target()
+(default+scale*a) in _update_vision, initial ctrl back to default
+for vision; teacher path keeps residual (PMT Isaac contract,
+D2-verified). Unit test pins the mapping + source contract; suites
+57 passed. Mars hold on laptop scene.xml also falls (2.0 s,
+pitch-back) matching sandbox -- Mars plant remains a separate,
+known-hostile issue to retest after the mapping fix. Rerun flat
+diag first: expect survival >>0.3 s.
+
+### 2026-12-09 note (D4 after mapping fix: still falls flat 0.8 s / Mars 3.3 s -- feed statically verified vs mjlab; ref-tracking control added)
+
+Laptop diag after 3044212: flat trk_joint@0.1s 4.82->0.73 (mapping
+fix confirmed), survival 0.3->0.8 s flat, 0.5->3.3 s Mars, but
+act_absmax stays ~4-5.4 every step and roll diverges <1 s. Static
+audit vs mjlab source + train_vision terms: term order/layout,
+sonic (per-frame jp|jv interleaved both sides), command/delta
+windows, proprio, history (mjlab CircularBuffer oldest->newest +
+reset backfill = runtime), KNEES_BENT defaults, actuator groups/
+efforts/armatures, G1_ACTION_SCALE, sim dt=0.005/iter10/ls20, no
+action clipping (clip_actions=None), clip conversion chain
+(assembler MJCF FK + name-based converter; TCRS IK coherence).
+All match. Remaining split: plant/PD vs policy feed/export.
+Diag gains --ref-track: ONNX output replaced by exact feedforward
+(q_ref-default)/scale (targets == q_ref). Walks => policy path;
+falls => plant/PD/contact. Plus clip joint-range + full action0
+vector prints.
+
+### 2026-12-09 note (D4 ref-track falls 0.6 s flat too -- plant-vs-policy split needs mjlab-side controls)
+
+Laptop --ref-track (targets == q_ref exactly, flat): pitch grows
+monotonically +15->+63 deg, fall 0.6 s; clip ranges sane (knees
+0.19..1.52, joint_vel absmax 13.25). Feedforward walking may pitch
+over even in a correct plant (no balance feedback), so this does
+not convict the plant -- but policy (0.8 s) barely beats feedforward
+(0.6 s), unlike D2 flat MLP (4.5 s same plant). Static audit now
+complete incl. PMT inner (infer_student_outputs applies normalizers
+internally; exporter wrapper faithful), POLICY_CFG identical
+training vs export, clip chain coherent. Remaining decisive tests
+(laptop, tools/whole_body_control/diag_mjlab_parity.py + diag
+--dump-feed0): (a) mjlab reset obs (permuted BFS) vs runtime feed0
+slice diffs; (b) mjlab feedforward ref-track fall time.
+
+### 2026-12-09 note (D4 parity: proprio exact, command/SONIC one frame behind mjlab reset semantics)
+
+Laptop parity result: `proprio`/`proprio_history` match to
+7.6e-08 and policy ang/jp/jv/act match to ~3e-08, but policy
+command max|diff|=2.627, SONIC=2.945, command_window=0.191,
+delta=0.0077. mjlab source explains the pattern: at reset the
+robot is written at sampled frame s, then
+`CommandManager.compute(dt=0)` increments `time_steps` to s+1
+before observations are computed (laptop printed
+`time_steps=[1]`). The runtime dump used frame 0 for reference
+terms. Fix: vision policy now starts `_frame=1` while the robot
+remains spawned at frame 0; diag gains `--dump-feed-frame` for a
+frame-1 parity proof. mjlab feedforward ref-track also
+terminated at 0.4 s, so feedforward failure in both plants is not
+evidence of a plant mismatch.
+
+### 2026-12-09 note (D4 frame-1 parity exact; flat rollout still falls at 1.2 s -- export-vs-plant discriminator next)
+
+Frame-1 dump parity: policy max|diff|=2.98e-08 (cmd and SONIC
+exactly 0.0), proprio/history <=7.64e-08, command_window
+1.19e-07, delta 1.49e-08; only vision differs, by 5.03e-03 (the
+runtime spawn is ~5 mm lower). With the frame+1 patch the flat
+real-policy diag improves 0.8 s -> 1.2 s (pitch initially
+regularizes, then roll diverges; `act_absmax` still ~5). Feed is
+now proven aligned at reset, so the remaining split is
+torch->ONNX export parity on the identical feed vs g1_sim
+rollout plant dynamics. Added `diag_torch_onnx_parity.py`
+(checkpoint vs exported ONNX on the frame-1 dump) and a mjlab
+`--mode onnx` rollout of the exported ONNX in the training plant.
+
+### 2026-12-09 note (D4 same ONNX survives 12 s in mjlab -- g1_sim plant convicted; collision-geometry port added)
+
+Laptop mjlab `--mode onnx`: the exported ONNX survived the full
+600 steps / 12 s with no termination, step-0 action vector
+identical to g1_sim's (absmax 3.87 @ joint25). Same feed, same
+ONNX, same action mapping -- only the plant differs, so the
+g1_sim rollout plant is the remaining fault. (The torch-parity
+script's assumed checkpoint path did not exist on the laptop;
+basename search fallback added.) Plant diff vs mjlab G1: Menagerie
+`g1.xml` collides whole-body convex meshes + four 5 mm foot
+spheres per foot; mjlab `g1.xml` uses simplified capsules --
+seven 1 cm-radius foot capsules per foot plus body capsules
+(FULL_COLLISION condim/priority/friction). Added gated spec-level
+port `G1_PMT_COLLISION_PORT=1` in simulation.py (disable group-3
+robot geoms, add the 33 mjlab collision geoms + contact excludes;
+33 active geoms, stand contacts feet-only locally) and diag
+runner flag `--collision-port`. Next: flat diag with the port.
+
+### 2026-12-09 note (D4 diag pitch/roll extraction was not yaw-invariant -- false DIAG_FALL)
+
+First collision-port flat run stopped at 1.0 s on
+`|roll|>50` while root z=0.801 m, up_z=0.90, ncon=7: the diag
+(and mjlab parity script) pitch/roll formulas used
+`atan2(R13,R33)` / `atan2(R32,R22)`, which are not ZYX Euler
+angles and blow up at yawed headings (also behind mjlab ONNX
+rollout's spurious +/-170 deg "roll" prints with up_z~1). Fixed
+to pitch=`asin(-R31)`, roll=`atan2(R32,R33)` (verified on known
+yaw/pitch/roll quaternions). The 1.0 s stop was a detector
+artifact, not a fall; rerun with corrected angles.
+
+### 2026-12-09 note (D4 collision port: flat walks ~2 s then rolls over at 2.3 s -- ankle tendons added)
+
+Corrected-angle flat run with the port: the robot genuinely
+walks (root progresses ~1.8 m, corrected pitch/roll stay within
+~+/-15 deg through 1.9 s, trk_joint ~0.75-1.0 like mjlab eval),
+then pitch/roll diverge and it falls at 2.3 s (up_z 0.54).
+trk_anchor grows steadily (heading/speed drift vs reference).
+Solver audit: mjlab defaults are Newton+implicitfast 10/20 --
+already matched. Remaining XML plant diff: mjlab's eight ankle
+fixed tendons (pitch/roll limit coupling) absent in Menagerie.
+Added them to the gated port (verified ntendon=8, ranges match);
+rerun flat diag with the port.
+
+### 2026-12-09 note (D4 tendons are not the cause -- mj_forward freshness + synchronized trajectory dumps next)
+
+With tendons the flat run is step-identical to ~1.9 s and falls
+at 2.4 s (roll divergence after 2.0 s; trk_anchor grows
+steadily). Tendons excluded as the main cause. Next suspects:
+(1) g1_sim read xpos/xquat lagging one physics substep behind
+qpos (mjlab calls sim.forward() before observations) -- fixed by
+mj_forward at the top of _robot_state; (2) residual contact/
+solver drift -- localized by synchronized per-step trajectory
+dumps from both plants (diag --dump-traj, mjlab onnx
+--dump-traj, diag_compare_traj.py).
+
+### 2026-12-09 note (D4 root cause found: MuJoCo free-joint qvel convention was inverted)
+
+Trajectory compare: root xy diverges in opposite directions
+from step 1 (g1 (-0.004,-0.004) vs mjlab anchored
+(+0.008,+0.006)) while joint RMS is still 0.004 -- initial root
+velocity, not contact drift. Minimal-model experiments (mujoco
+3.3.7 and 4.2.0) prove MuJoCo free-joint qvel is
+[linear velocity in WORLD frame (0:3), angular velocity in BODY
+frame (3:6)] -- locomotion.py already read angular from +3:+6.
+pmt_policy assumed [ang, lin] both body-local (decision 5):
+_apply_clip_pose wrote intended angular into the world-linear
+slots and intended linear into the body-angular slots, and
+_robot_state fed the policy world linear velocity as
+"base_ang_vel_b". Step-0 parity passed only because write/read
+slots cancelled. Fixed both sides (world lin straight into
+0:3; R.T@ang into 3:6; read ang from +3:+6, lin = R.T@qvel[0:3]);
+verified with a synthetic-instance _robot_state test at yaw90.
+
+### 2026-12-09 note (D4 flat rollout SURVIVES 12.00 s with qvel fix + collision port)
+
+Laptop flat diag at 143c1d9 (--collision-port --dump-traj, scan
+vision): `DIAG_DONE fall_t=None final_t=12.00
+root=[2.603,-0.313,0.759]`, 601 traj steps. Root moves +x/+y from
+step 5 ((+0.042,+0.020) at t=0.10) -- sign-aligned with the anchored
+reference, opposite of the pre-fix (-0.018,-0.031). Pitch/roll stay
+bounded (spawn pitch +15.2 deg from the clip pose; thereafter
+|pitch| <= ~13 deg, |roll| <= ~9 deg, up_z >= 0.97) -- no fall in
+12 s, matching the mjlab-plant ONNX survival. trk_anchor grows to
+4.13 m at 9.4 s then falls back to 1.68 m by 12 s: the robot deviates
+from the reference path but stays upright. Collision port is now
+default-on for PMT (diag + glim-viz runners; node setdefault when
+G1_PMT_POLICY is set; explicit =0/--no-collision-port opts out).
+Next: Mars scan-control diag, then --glim-vision, then blind
+comparison; numeric + video evidence required before D4 is complete.
+
+### 2026-12-09 note (D4 comparator parity + Mars fall + GLIM alignment never set)
+
+Comparator (g1 601 steps vs mjlab 201): steps 0-130 xy_err <= 0.024 m,
+joint_rms <= 0.009, step 1 identical ((+0.008,+0.006) both). Divergence
+onset ~step 140 (jv_rms 1.47), xy_err 0.78 by step 200 -- residual slow
+drift after ~2.8 s, but g1_sim stays upright the full 12 s. Plants are
+now initially equivalent; the qvel fix closed the step-1 fault.
+
+Mars scan-control diag (port on): walked ~2.4 m then pitch-over fall
+at 2.70 s. t=0 ncon=0 (flat: 5) -- spawn airborne: the stand-keyframe
+feet anchor (~z 0) sits ~9 cm above Mars terrain at the origin (scan0
+mean height 0.87 vs flat 0.78; root z settles 0.63-0.70 vs flat
+0.73-0.79). Fix: terrain-aware spawn dz in pmt_policy (raycast below
+the lowest foot in the constructor; correction only when terrain
+deviates >1 cm from stand foot level, so the proven flat anchor is
+unchanged -- verified: flat terrain=0.0 no correction, synthetic
+lowered floor -0.09 exact). ncon spikes to 35-50 on Mars (flat <=22)
+remain noted; watch after the spawn fix.
+
+GLIM viz run: no "GLIM vision alignment set" line -- the policy ran
+on blind fallback the whole run. Two wiring bugs in node.py's D4
+setup (glim_ros2 rviz_viewer at pinned dc567a1): (1) /glim_ros/odom
+is nav_msgs/Odometry, but the node subscribed PoseStamped -- never
+fires, and GLIM skips publishing odom with no matching-type
+subscription; (2) alignment compared latest-GT vs latest-GLIM stamps,
+but GLIM pose stamps are scan times published after estimation lag,
+so skew exceeds 50 ms permanently. Fixes: Odometry subscription;
+buffered GT history (30 s stamp window) with nearest-stamp matching
+(nearest_stamp_index in glim_elevation.py, unit-tested); first-cloud
+log + rate-limited pending diagnostics (counts + best skew).
+aligned_points frame_id is "map"; /glim_ros/pose is PoseStamped in
+"map" -- that path's types were correct. Next: rerun Mars diag
+(expect dz ~-0.09, ncon>0 at t=0), then GLIM viz (expect
+"alignment set" + walking), then blind comparison.
+
+### 2026-12-09 note (Mars diag fall 10.10 s; GLIM starved by PMT geom-group split -- swapped)
+
+Mars scan-control after the terrain-dz fix (dz=-0.089,
+terrain_spawn=-0.086): walks ~4 s / ~3.2 m, stalls near (3.17, 1.50)
+around 4-6 s, tracking error grows (trk_anchor peak 1.8 m at 8.5 s),
+pitch/roll excursions grow after 8 s, falls at 10.10 s. Spawn fix
+confirmed (was 2.70 s); the late Mars divergence stays open
+(heightfield contact quality / terrain following; ncon spikes 35-65
+vs flat <=22 persist). Next Mars step after GLIM: --dump-traj diag
+and compare root z vs terrain height along the path.
+
+GLIM viz still received no aligned_points (new first-cloud log
+absent; adapter empty-skip count climbed steadily; "waiting for
+odometry estimation" at exit is benign GlimROS::wait() logging).
+Root cause: the PMT constructor's geom-group split put terrain in
+group 1, but the simulated LiDAR raycasts with mask {0, 2}
+(lidar.py) -- every scan came back empty and GLIM starved; the
+topic-type/stamp fixes never got data to work with. Sandbox raycast
+check (menagerie stand, downward rays): lidar hits 0/50 under the
+terrain=1 split, 50/50 after swapping (terrain=0, robot=1);
+vision_scan mask follows the terrain group (now {0}) and stays
+50/50. Fix: swapped split assignment in pmt_policy + vision_scan
+and spawn-terrain-raycast masks to group 0; source-contract test
+added (test_geom_group_split_keeps_lidar_mask_working); terrain
+helper + vision_scan re-validated under the swapped split (flat
+terrain 0.0, lowered floor -0.09 exact). Diag's own _foot_clearances
+flip/restore is independent and unaffected. Next: GLIM viz rerun
+(expect "aligned_points flowing" + "alignment set" + walking),
+then blind comparison.
+
+### 2026-12-09 note (GLIM flowing + alignment set; RTF collapse from cache growth; multi-pair alignment + pruning)
+
+GLIM viz after the group-swap: `aligned_points flowing (frame='map',
+first cloud 2090 points)`, alignment set at skew 0.0 ms
+(yaw_off=-0.401, t=(-0.187, 0.035, -0.806) from the single first
+pair), global map publishing, RViz map rendering. Two problems in
+that run: (1) real-time factor collapsed 0.64 -> 0.39 over ~90 s
+wall (physics_and_policy stage 17 -> 53 ms/tick) -- the unpruned
+250k-point cache made every 374-grid build and every cloud
+concatenation scan the full buffer; (2) the robot was down in the
+closing screenshot (fall time unknown -- sim_seconds total ~46 s;
+the Mars scan diag falls at 10.1 s, so this may be the same late
+Mars divergence rather than a GLIM-grid fault). Fixes: cache
+prune_around(torso, 2.5 m) every 100 vision calls (grid window is
+1.6x1.0 m, semantics unchanged); alignment now estimated from a
+matched pair SET (>=8 pairs spanning >=0.3 m, else >=40 pairs;
+circular-mean yaw + median translation, PlanarAlignment.
+from_pair_sets) instead of the single first pair. Next: GLIM viz
+rerun -- confirm RTF holds, alignment line shows pairs/span, and
+note the sim-time and gait quality around any fall; then blind
+A/B, then the Mars --dump-traj divergence diag.
+
+### 2026-12-09 note (RViz robot floated off terrain: display-anchor latch was spawn pose, now stamp-matched to GLIM's first frame)
+
+Laptop GLIM-viz screenshot: G1 hangs in mid-air above the GLIM
+cloud with no ground contact (physics itself is fine -- MuJoCo
+viewer and diag show contact; display-only). Cause: gt_display_
+anchor latched `first_gt` from the first GT tracking_pose message
+it received. That worked for the locomotion policy (robot stands
+still while GLIM initializes) but PMT plays the clip from t=0, so
+the latch captured the spawn/clip frame-0 pose while GLIM's odom
+origin is the robot pose ~1-2 s later, already ~1 m along the path
+-- the rendered robot is displaced by exactly that motion (sandbox
+numeric check: 1.12 m error with first-GT latch, 0 with stamp
+match). Fix: buffer GT tracking poses (30 s window) and latch on
+the first /glim_ros/pose, nearest-stamp matched (nearest_pose);
+fallback latch + warning if GLIM pose never arrives. New log line
+"GT display anchor latched at first GLIM pose stamp (skew=...)".
+Relay math unchanged. Next viz rerun: robot should sit ON the
+cloud surface; still need RTF trend + fall sim-time from the log.
+
+### 2026-12-09 note (RViz anchor replaced: continuous stamp-matched IMU-pair anchor, latch approach abandoned)
+
+The stamp-matched latch (7e0a368) did not hold on the laptop:
+owner still sees the robot unanchored/floating in RViz. The relay
+chain (map->odom TF lookup composed with a one-time latched GT
+pose) proved too timing/frame fragile to debug blind. Replaced
+gt_display_anchor's anchoring entirely: on every /glim_ros/pose,
+compute map<-ground_truth_world directly as
+T_map_imu o inv(T_gtworld_imu) from the nearest-stamped buffered
+/g1/ground_truth/imu_pose (same physical IMU frame both sides --
+no TF lookup, no latch, no torso/IMU mixing), broadcast at 200 Hz.
+Rendered robot = anchor o GT tracking pose o articulation, i.e.
+exactly GLIM's own torso pose in map at the matched instant plus
+zero-lag GT motion between GLIM poses. New log: "GT display anchor
+set (skew=..., map<-gt_world t=...)". Unit-tested with a synthetic
+rigid-transform recovery (77 tests pass). Next viz rerun: robot
+must sit on the cloud; if the anchor-set line repeats with jumps,
+paste it -- it localizes any remaining frame error numerically.
+
+### 2026-12-09 note (recovery decision: SEPARATE get-up policy trained on dataset clip segments)
+
+Decision (owner-approved): train a separate get-up policy rather than
+fine-tuning grafted_a. Rationale: grafted_a is the proven walker and
+get-up data is a very different state distribution (forgetting risk +
+full walk re-validation); a separate proprio-only policy fits the
+existing Stage-1 teacher -> Stage-2 RL pipeline unchanged, trains at
+nominal gains, and one
+policy trained from randomized fallen inits covers prone/supine/side.
+grafted_a stays untouched; handover = fall detection in pmt_policy ->
+get-up policy -> standing-stable -> walk policy (history reset).
+
+Clip sourcing: the PMT/TCRS mocap dataset our walking clip was picked
+from (terrain_mocaphouse/walk_dance1sub2start: public repo subset is
+ONE walk+dance performance x99 placement transforms, raw+optimized;
+owner holds the full local set). New tool
+tools/whole_body_control/scan_getup_segments.py scans clips for
+floor->stand segments (pelvis z sustained <0.35 then >0.65 upright)
+and extracts TCRS-schema clips recentered/yaw-normalized; unit-tested
+on synthetic clips (tests/test_scan_getup_segments.py). Sandbox could
+not fetch clip CONTENTS (LFS media host blocked by proxy) -- owner
+runs the scan on the full local dataset:
+  python tools/whole_body_control/scan_getup_segments.py scan <dataset-root>
+  python tools/whole_body_control/scan_getup_segments.py auto <dataset-root> --out getup_clips/
+Prefer raw (flat) clips for detection (optimized clips are
+terrain-offset). If the dataset has no floor->stand segments, fallback
+clip synthesis from a separately captured/optimized get-up performance.
+
+Training plan (next steps, laptop/mjlab): TCRS-lite adapt extracted
+clip(s) -> Stage-1 teacher -> Stage-2 RL with fallen-init distribution
+(prone/supine/side x yaw x joint jitter, matching diag spawns) ->
+export ONNX. Validation: fallen spawns all classes stand + hand back
+to grafted_a; non-fall disturbances do NOT trigger handover (no
+walking regression); GLIM-vision walking unchanged (grafted_a path
+untouched).
+
+### 2026-12-09 note (D4 anchor v2: TF-sourced, frame-aware, smoothed)
+
+Owner: RViz anchoring still bad after ce62cb7 (continuous stamp-matched
+IMU-pair anchor). Audit: pose math exact (unit tests), GT/GLIM frames
+consistent on paper (MuJoCo imu site is axis-aligned with torso; GLIM
+T_lidar_imu matches site pos; glim_ros master publishes /glim_ros/pose
+as map-frame IMU pose at scan stamp). Suspect: pinned image's pose-topic
+frame semantics differ (odom vs map) -- poisons latch and continuous
+versions identically -- plus per-frame GLIM pose jitter passed straight
+through. Fix in gt_display_anchor: source the GLIM side from the TF
+tree (map->imu_link at pose stamp: GLIM map->odom->tracking + sim's
+exact tracking->imu edge; publish_imu2lidar=false so no edge conflict),
+fall back to pose-topic-through-TF then pose-as-is; exponential anchor
+smoothing with snap-on-frame-correction; >2 s stamp-skew guard keeps
+last anchor; log line now carries src=/skew=/jump=/snapped= for laptop
+diagnosis. Tests: 21 anchor tests pass. Laptop verification pending:
+expect src=tf-imu, small jumps after settle, robot grounded on cloud.
+
+### 2026-12-09 note (D4 anchor v3: log-verdict -- single pose source + heavy smoothing)
+
+Laptop log (725c433 run) verdicts: /glim_ros/pose IS map-frame
+(src=pose:map alternating with tf-imu, skew=0.0 ms throughout,
+vision alignment frame=map yaw_off=-0.401) -- frame-semantics
+hypothesis dead. The two sources disagreed 10-30 cm per update and
+anchor t drifted meters over the run (GLIM map-frame motion) with
+10-35 cm raw jumps; alpha=0.35 smoothing still passed ~10 cm steps
+at pose rate = visible swimming ("fallen elsewhere" in RViz).
+v3: pose topic as the ONLY source (TF-compose fallback only if its
+frame is ever not map; keep-last-anchor if unresolvable), alpha
+0.35->0.05 (~2 s const, tracks drift, rejects jitter), snap only
+>1 m/0.5 rad. Log spam collapses (no src flapping). Separate,
+unchanged: MuJoCo obstacle-collision fall (known Mars issue) and
+RTF decay 0.64->0.31 in the same log (physics_and_policy stage
+16->70 ms/tick after the fall -- wedged-contact cost suspected).
+Laptop verification of v3 pending.
+
+### 2026-12-09 note (D4: anchor v3 improved on laptop; GLIM scan fall-gate added)
+
+Owner: RViz anchoring improved with v3, but map quality degraded at
+the fallen area. Cause: GLIM keeps consuming scans while the robot
+lies fallen/tumbling (ground-level lidar, wild motion) and inserts
+them at badly estimated poses, smearing the map around the fall
+site (the display anchor cannot affect the map -- display only).
+Fix: glim_cloud adapter gates its GLIM feed on ground-truth torso
+up_z with hysteresis (enter <0.45, exit >0.65); while gated GLIM
+coasts on IMU and the map keeps pre-fall quality; scans resume when
+upright (future get-up). KISS/recording consumers of
+/g1/fusion/lidar_geometry untouched. Adapter mounted in both docker
+scripts. Tests: gate hysteresis/unit tests pass. Laptop verification
+pending (expect 'GLIM scans gated: torso fallen' at the fall and a
+clean map at the fall site).
