@@ -109,7 +109,7 @@ def _install_mjlab_collision_port(spec):
         if body is None:
             raise ValueError(f"collision port: missing body {body_name!r}")
         body.add_geom(
-            name=name, type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[radius],
+            name=name, type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[radius, 0.0, 0.0],
             pos=list(pos), group=3, contype=1, conaffinity=1, condim=1,
             priority=0, density=0.0)
     for name, body_name, radius, fromto in _MJLAB_COLLISION_CAPSULES:
@@ -118,7 +118,7 @@ def _install_mjlab_collision_port(spec):
             raise ValueError(f"collision port: missing body {body_name!r}")
         is_foot = "foot" in name and name.endswith("_collision")
         body.add_geom(
-            name=name, type=mujoco.mjtGeom.mjGEOM_CAPSULE, size=[radius],
+            name=name, type=mujoco.mjtGeom.mjGEOM_CAPSULE, size=[radius, 0.0, 0.0],
             fromto=list(fromto), group=3, contype=1, conaffinity=1,
             condim=3 if is_foot else 1, priority=1 if is_foot else 0,
             friction=[0.6, 0.005, 0.0001] if is_foot else [1.0, 0.005, 0.0001],
