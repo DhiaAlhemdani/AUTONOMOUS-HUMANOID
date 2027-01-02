@@ -3559,3 +3559,25 @@ terrain 0.0, lowered floor -0.09 exact). Diag's own _foot_clearances
 flip/restore is independent and unaffected. Next: GLIM viz rerun
 (expect "aligned_points flowing" + "alignment set" + walking),
 then blind comparison.
+
+### 2026-12-09 note (GLIM flowing + alignment set; RTF collapse from cache growth; multi-pair alignment + pruning)
+
+GLIM viz after the group-swap: `aligned_points flowing (frame='map',
+first cloud 2090 points)`, alignment set at skew 0.0 ms
+(yaw_off=-0.401, t=(-0.187, 0.035, -0.806) from the single first
+pair), global map publishing, RViz map rendering. Two problems in
+that run: (1) real-time factor collapsed 0.64 -> 0.39 over ~90 s
+wall (physics_and_policy stage 17 -> 53 ms/tick) -- the unpruned
+250k-point cache made every 374-grid build and every cloud
+concatenation scan the full buffer; (2) the robot was down in the
+closing screenshot (fall time unknown -- sim_seconds total ~46 s;
+the Mars scan diag falls at 10.1 s, so this may be the same late
+Mars divergence rather than a GLIM-grid fault). Fixes: cache
+prune_around(torso, 2.5 m) every 100 vision calls (grid window is
+1.6x1.0 m, semantics unchanged); alignment now estimated from a
+matched pair SET (>=8 pairs spanning >=0.3 m, else >=40 pairs;
+circular-mean yaw + median translation, PlanarAlignment.
+from_pair_sets) instead of the single first pair. Next: GLIM viz
+rerun -- confirm RTF holds, alignment line shows pairs/span, and
+note the sim-time and gait quality around any fall; then blind
+A/B, then the Mars --dump-traj divergence diag.

@@ -261,6 +261,13 @@ class G1SimNode(Node):
         self._glim_points_seen = 0
         self._glim_pose_seen = {'map': 0, 'odom': 0}
         self._glim_best_skew_ms = None
+        # Matched (glim_pos, glim_yaw, sim_pos, sim_yaw) pairs per key;
+        # alignment is estimated from a set (motion-spanned) rather
+        # than the single first pair, whose GLIM pose may still be
+        # converging during estimator initialization.
+        self._glim_pairs = {'map': [], 'odom': []}
+        self._glim_pair_stamp = {'map': None, 'odom': None}
+        self._glim_scan_calls = 0
         self.create_subscription(PointCloud2, '/glim_ros/aligned_points',
                                  self._on_glim_aligned_points, 10)
         self.create_subscription(PoseStamped, '/g1/ground_truth/imu_pose',
@@ -303,7 +310,7 @@ class G1SimNode(Node):
                 f'first cloud {xyz.shape[0]} points)')
         self._glim_points_seen += 1
         self._glim_cache.add_points(xyz, msg.header.frame_id)
-        self._maybe_set_glim_alignment()
+        self._try_set_glim_alignment()
         if (self._glim_cache.alignment is None
                 and self._glim_points_seen % 1000 == 0):
             best = ('none yet' if self._glim_best_skew_ms is None
@@ -322,7 +329,7 @@ class G1SimNode(Node):
         cutoff = self._glim_gt_history[-1][0] - 30_000_000_000
         while self._glim_gt_history and self._glim_gt_history[0][0] < cutoff:
             self._glim_gt_history.pop(0)
-        self._maybe_set_glim_alignment()
+        self._try_set_glim_alignment()
 
     def _on_glim_odom(self, msg):
         self._on_glim_imu_pose('odom', msg.pose.pose,
@@ -332,36 +339,63 @@ class G1SimNode(Node):
         pos, yaw = self._pose_pos_yaw(pose)
         self._glim_imu_poses[key] = (int(stamp_ns), pos, yaw)
         self._glim_pose_seen[key] = self._glim_pose_seen.get(key, 0) + 1
-        self._maybe_set_glim_alignment(key)
+        match = (self._glim_match(key)
+                 if self._glim_cache.alignment is None else None)
+        if match is not None and self._glim_pair_stamp.get(key) != int(stamp_ns):
+            self._glim_pair_stamp[key] = int(stamp_ns)
+            glim_pose, gt_pose, _skew_ms = match
+            self._glim_pairs.setdefault(key, []).append(
+                (glim_pose[1], glim_pose[2], gt_pose[1], gt_pose[2]))
+        self._try_set_glim_alignment()
 
-    def _maybe_set_glim_alignment(self, preferred_key=None):
+    def _glim_match(self, key):
+        """Nearest-stamp GT partner for the latest GLIM pose of a key.
+
+        Returns (glim_pose, gt_entry, skew_ms) with skew <= 50 ms,
+        else None (best skew is tracked for diagnostics either way).
+        """
+        if not self._glim_gt_history:
+            return None
+        pair = self._glim_imu_poses.get(key)
+        if pair is None:
+            return None
+        from .glim_elevation import nearest_stamp_index
+        stamps = [h[0] for h in self._glim_gt_history]
+        idx, skew_ns = nearest_stamp_index(stamps, pair[0])
+        if idx is None:
+            return None
+        skew_ms = skew_ns / 1e6
+        if self._glim_best_skew_ms is None or skew_ms < self._glim_best_skew_ms:
+            self._glim_best_skew_ms = skew_ms
+        if skew_ns > 50_000_000:
+            return None
+        return pair, self._glim_gt_history[idx], skew_ms
+
+    def _try_set_glim_alignment(self):
         cache = getattr(self, '_glim_cache', None)
-        if cache is None or cache.alignment is not None or not self._glim_gt_history:
+        if cache is None or cache.alignment is not None:
             return
-        from .glim_elevation import PlanarAlignment, nearest_stamp_index
         frame = cache.frame_id or ''
         keys = ['map', 'odom'] if 'map' in frame else ['odom', 'map']
-        if preferred_key in keys:
-            keys = [preferred_key] + [k for k in keys if k != preferred_key]
-        stamps = [h[0] for h in self._glim_gt_history]
         for key in keys:
-            pair = self._glim_imu_poses.get(key)
-            if pair is None:
+            pairs = self._glim_pairs.get(key) or []
+            if len(pairs) < 8:
                 continue
-            idx, skew_ns = nearest_stamp_index(stamps, pair[0])
-            if idx is None:
-                continue
-            skew_ms = skew_ns / 1e6
-            if self._glim_best_skew_ms is None or skew_ms < self._glim_best_skew_ms:
-                self._glim_best_skew_ms = skew_ms
-            if skew_ns > 50_000_000:
-                continue
-            gt = self._glim_gt_history[idx]
-            alignment = PlanarAlignment.from_pairs(pair[1], pair[2], gt[1], gt[2])
+            sim_xy = np.array([[q[2][0], q[2][1]] for q in pairs])
+            span = float(np.hypot(*(sim_xy.max(axis=0) - sim_xy.min(axis=0))))
+            if span < 0.3 and len(pairs) < 40:
+                continue  # wait for motion excitation (or 40 pairs)
+            from .glim_elevation import PlanarAlignment
+            alignment = PlanarAlignment.from_pair_sets(
+                [q[0] for q in pairs], [q[1] for q in pairs],
+                [q[2] for q in pairs], [q[3] for q in pairs])
             cache.set_alignment(alignment)
+            best = ('none yet' if self._glim_best_skew_ms is None
+                    else f'{self._glim_best_skew_ms:.1f} ms')
             self.get_logger().info(
                 f'GLIM vision alignment set (frame={cache.frame_id or key}, '
-                f'skew={skew_ms:.1f} ms, yaw_off={alignment.yaw_offset:.3f}, '
+                f'pairs={len(pairs)}, span={span:.2f} m, best_skew={best}, '
+                f'yaw_off={alignment.yaw_offset:.3f}, '
                 f't=({alignment.tx:.3f}, {alignment.ty:.3f}, {alignment.tz:.3f}))')
             return
 
@@ -372,6 +406,12 @@ class G1SimNode(Node):
         from .glim_elevation import vision_from_points
         pos_g, yaw_g = cache.alignment.apply_pose(
             np.asarray(torso_pos_sim, dtype=np.float64), float(torso_yaw_sim))
+        self._glim_scan_calls = getattr(self, '_glim_scan_calls', 0) + 1
+        if self._glim_scan_calls % 100 == 0:
+            # Keep only the local window the grid can see; an unpruned
+            # 250k-point cache made every grid build (and cloud
+            # concatenation) scan the full buffer -> RTF collapse.
+            cache.prune_around(pos_g, 2.5)
         return vision_from_points(cache.points, pos_g, yaw_g)
 
     def on_command(self, msg):

@@ -134,6 +134,32 @@ class CacheTest(unittest.TestCase):
         self.assertIs(cache.alignment, a1)
 
 
+class PairSetsAlignmentTest(unittest.TestCase):
+    def test_from_pair_sets_recovers_transform(self):
+        rng = np.random.default_rng(7)
+        true = PlanarAlignment(0.4, 1.0, -2.0, 0.5)
+        sim_pos = rng.normal(size=(40, 3)) * np.array([2.0, 2.0, 0.3]) \
+            + np.array([5.0, -3.0, 0.8])
+        sim_yaw = rng.uniform(-3.0, 3.0, size=40)
+        glim_pos = np.array([true.apply_pos(p) for p in sim_pos]) \
+            + rng.normal(scale=0.005, size=(40, 3))
+        glim_yaw = sim_yaw + true.yaw_offset \
+            + rng.normal(scale=0.002, size=40)
+        est = PlanarAlignment.from_pair_sets(glim_pos, glim_yaw,
+                                             sim_pos, sim_yaw)
+        self.assertAlmostEqual(est.yaw_offset, 0.4, places=2)
+        self.assertAlmostEqual(est.tx, 1.0, places=2)
+        self.assertAlmostEqual(est.ty, -2.0, places=2)
+        self.assertAlmostEqual(est.tz, 0.5, places=2)
+
+    def test_prune_around_drops_far_points(self):
+        cache = GlimVisionCache()
+        cache.add_points(np.array([[0.0, 0, 0], [5.0, 0, 0],
+                                   [0.5, 0.5, 1.0], [-9.0, 9.0, 2.0]]))
+        self.assertEqual(cache.prune_around((0.0, 0.0), 1.0), 2)
+        self.assertEqual(cache.points.shape[0], 2)
+
+
 class NearestStampTest(unittest.TestCase):
     def test_nearest_and_skew(self):
         stamps = [0, 25_000_000, 50_000_000, 100_000_000]

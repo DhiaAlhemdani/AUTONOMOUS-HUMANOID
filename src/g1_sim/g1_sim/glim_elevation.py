@@ -66,7 +66,7 @@ def nearest_stamp_index(stamps, stamp_ns: int):
 class PlanarAlignment:
     """Rigid sim-world -> GLIM-frame transform (yaw + translation).
 
-    Estimated from one paired pose (same physical frame observed in
+    Estimated from paired poses (same physical frame observed in
     both worlds, e.g. imu_link via GT and via GLIM odometry). Ground
     robots keep roll/pitch small, so a planar (yaw-only rotation)
     alignment is the deliberate v1 model; z is a pure offset.
@@ -77,6 +77,30 @@ class PlanarAlignment:
         self.tx, self.ty, self.tz = float(tx), float(ty), float(tz)
         self._c = float(np.cos(self.yaw_offset))
         self._s = float(np.sin(self.yaw_offset))
+
+    @classmethod
+    def from_pair_sets(cls, glim_pos, glim_yaw, sim_pos,
+                       sim_yaw) -> "PlanarAlignment":
+        """Alignment from N paired poses (arrays (N,3) / (N,)).
+
+        Yaw offset = circular mean of per-pair offsets; translation =
+        per-pair residual median at that yaw (robust to a few bad
+        GLIM poses while the estimator settles). Far more stable than
+        a single first-frame pair when GLIM's initial poses are still
+        converging.
+        """
+        glim_pos = np.asarray(glim_pos, dtype=np.float64).reshape(-1, 3)
+        sim_pos = np.asarray(sim_pos, dtype=np.float64).reshape(-1, 3)
+        offs = (np.asarray(glim_yaw, dtype=np.float64).reshape(-1)
+                - np.asarray(sim_yaw, dtype=np.float64).reshape(-1))
+        off = float(np.arctan2(float(np.mean(np.sin(offs))),
+                               float(np.mean(np.cos(offs)))))
+        c, s = float(np.cos(off)), float(np.sin(off))
+        rx = c * sim_pos[:, 0] - s * sim_pos[:, 1]
+        ry = s * sim_pos[:, 0] + c * sim_pos[:, 1]
+        t_xy = np.median(glim_pos[:, :2] - np.column_stack([rx, ry]), axis=0)
+        tz = float(np.median(glim_pos[:, 2] - sim_pos[:, 2]))
+        return cls(off, float(t_xy[0]), float(t_xy[1]), tz)
 
     @classmethod
     def from_pairs(cls, glim_pos, glim_yaw: float,
@@ -142,7 +166,7 @@ def vision_from_points(points_xyz, torso_pos, torso_yaw: float,
                          .astype(int), 0, VISION_MAP_W - 1)
             key = iy * VISION_MAP_H + ix
             z = pts[keep, 2]
-            order = np.argsort(key, kind="stable")
+            order = np.argsort(key)  # percentile is order-independent
             key_s = key[order]
             z_s = z[order]
             counts = np.bincount(key, minlength=VISION_RAYS)
@@ -216,6 +240,23 @@ class GlimVisionCache:
             np.concatenate([self._points, pts])
         if self._points.shape[0] > self.max_points:
             self._points = self._points[-self.max_points:]
+
+    def prune_around(self, center_xy, radius: float) -> int:
+        """Drop points farther than ``radius`` (xy) from a GLIM-frame
+        center. The policy grid only needs a local window; pruning
+        keeps the accumulated cache (and the per-step grid build and
+        per-cloud concatenation) from growing to the FIFO cap, which
+        collapsed the sim real-time factor in viz runs. Returns the
+        number dropped."""
+        if self._points.shape[0] == 0:
+            return 0
+        dx = self._points[:, 0] - float(center_xy[0])
+        dy = self._points[:, 1] - float(center_xy[1])
+        keep = dx * dx + dy * dy <= float(radius) * float(radius)
+        dropped = int(np.count_nonzero(~keep))
+        if dropped:
+            self._points = self._points[keep]
+        return dropped
 
     def set_alignment(self, alignment: PlanarAlignment) -> bool:
         if self.alignment is not None:
