@@ -8,13 +8,13 @@ MuJoCo viewer. This node never feeds estimation:
   from the stamp-matched GT/GLIM IMU pair
   (``T_map_imu o inv(T_gtworld_imu)``), lightly smoothed against
   per-frame estimation jitter, so the simulator's truth frame joins
-  the RViz tree exactly where GLIM's map expects the robot. The GLIM
-  side is sourced from the TF tree (``map -> imu_link``: GLIM's
-  ``map -> odom -> g1_tracking_link`` plus the simulator's exact
-  tracking->IMU edge) so it is in the map frame by construction,
-  whatever frame the ``/glim_ros/pose`` topic happens to carry in the
-  pinned GLIM build; the pose topic (composed through TF when its
-  frame is not ``map``) is the fallback, and
+  robot. The GLIM side is the ``/glim_ros/pose`` topic (verified
+  map-frame in the pinned build; composed through TF if its frame is
+  ever not ``map``). Laptop logs showed the two candidate sources
+  disagreeing by 10-30 cm per update and the map frame itself
+  drifting meters over a run, so the anchor is heavily smoothed
+  (tracks slow drift, rejects per-frame jitter) from a single source,
+  and
 * recomposes ``/g1/visual_markers`` (articulation relative to the
   estimated tracking frame) with ``/g1/ground_truth/tracking_pose`` into
   ``/g1/visual_markers_gt`` framed and stamped in ``ground_truth_world``.
@@ -98,14 +98,16 @@ def quat_angle_between(a, b):
     return 2.0 * math.acos(min(1.0, dot))
 
 
-def smooth_anchor(previous, new, alpha=0.35, jump_dist=0.5, jump_angle=0.35):
+def smooth_anchor(previous, new, alpha=0.05, jump_dist=1.0, jump_angle=0.5):
     """Low-pass an anchor update; snap on genuine frame corrections.
 
-    Per-frame GLIM poses carry estimation jitter that a raw per-pose
-    anchor passes straight into the rendered robot. Exponential
-    smoothing (normalized-lerp rotation) suppresses it; a large step
-    means the map frame itself was corrected (loop closure), so the
-    new anchor is adopted immediately instead of slewing. Returns
+    Per-frame GLIM poses carry 10-30 cm estimation jitter (laptop
+    logs) that a raw per-pose anchor passes straight into the rendered
+    robot as swimming. Heavy exponential smoothing (normalized-lerp
+    rotation, ~2 s time constant at pose rate) suppresses it while
+    still tracking slow map-frame drift; a >1 m step means the map
+    frame itself was corrected (loop closure), so the new anchor is
+    adopted immediately instead of slewing. Returns
     (anchor, translation_jump_m, rotation_jump_rad, snapped).
     """
     if previous is None:
@@ -220,14 +222,19 @@ def main():
         def _glim_pose_in_map(self, msg):
             """GLIM IMU pose expressed in map, plus which path produced it.
 
-            Preferred: the TF tree at the pose stamp (map -> imu_link),
-            which is map-frame by construction regardless of the pose
-            topic's frame semantics in the pinned GLIM build. Next: the
-            pose topic composed through TF when its frame is not map.
-            Last resort: the pose topic taken at face value.
+            The pose topic is map-frame in the pinned GLIM build
+            (frame_id verified on the laptop, and it agrees with the
+            TF-tree composition to ~10 cm -- the disagreement itself
+            was a jitter source, so one source only). If a future
+            build publishes it in another frame, compose through TF;
+            if TF is unavailable then, return (None, src) and the
+            caller keeps the last anchor rather than placing the
+            robot in a wrong frame.
             """
             pose = self._pose_tuple(msg)
             frame = (msg.header.frame_id or '').lstrip('/')
+            if not frame or frame == 'map':
+                return pose, f'pose:{frame}'
             if self.tf_buffer is not None:
                 from rclpy.duration import Duration
                 from rclpy.time import Time
@@ -236,30 +243,20 @@ def main():
                 # GLIM stamps TF at scan_stamp + tf_time_offset (1 us), so
                 # an exact-stamp lookup can extrapolation-fail; retry 1 ms
                 # later (negligible against the simulator-edge interp).
-                whens = [Time(nanoseconds=stamp_ns),
-                         Time(nanoseconds=stamp_ns + 1_000_000)]
-                for source in dict.fromkeys(('imu_link', frame)):
-                    if not source or source == 'map':
-                        continue
-                    tf = None
-                    for when in whens:
-                        try:
-                            tf = self.tf_buffer.lookup_transform(
-                                'map', source, when,
-                                timeout=Duration(seconds=0.0))
-                            break
-                        except TransformException:
-                            continue
-                    if tf is None:
+                for when in (Time(nanoseconds=stamp_ns),
+                             Time(nanoseconds=stamp_ns + 1_000_000)):
+                    try:
+                        tf = self.tf_buffer.lookup_transform(
+                            'map', frame, when,
+                            timeout=Duration(seconds=0.0))
+                    except TransformException:
                         continue
                     t, r = tf.transform.translation, tf.transform.rotation
                     tf_pose = ((t.x, t.y, t.z), (r.w, r.x, r.y, r.z))
-                    if source == 'imu_link':
-                        return tf_pose, 'tf-imu'
                     return (compose_gt(tf_pose[0], tf_pose[1],
                                        pose[0], pose[1]),
                             f'tf-frame:{frame}')
-            return pose, f'pose:{frame}'
+            return None, f'pose:{frame}'
 
         def on_glim_pose(self, msg):
             gt_pose, skew_ns = nearest_pose(self.gt_imu_history,
@@ -277,6 +274,13 @@ def main():
                         f'keeping last anchor')
                 return
             glim_pose, src = self._glim_pose_in_map(msg)
+            if glim_pose is None:
+                self.anchor_skew_warned += 1
+                if self.anchor_skew_warned == 1 or self.anchor_skew_warned % 200 == 0:
+                    self.get_logger().warning(
+                        f'GT display anchor: GLIM pose frame {src!r} not '
+                        f'resolvable into map via TF; keeping last anchor')
+                return
             raw_anchor = anchor_from_pairs(glim_pose, gt_pose)
             new_anchor, jump_m, jump_rad, snapped = smooth_anchor(
                 self.anchor, raw_anchor)

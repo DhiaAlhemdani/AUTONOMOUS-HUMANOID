@@ -3673,3 +3673,21 @@ smoothing with snap-on-frame-correction; >2 s stamp-skew guard keeps
 last anchor; log line now carries src=/skew=/jump=/snapped= for laptop
 diagnosis. Tests: 21 anchor tests pass. Laptop verification pending:
 expect src=tf-imu, small jumps after settle, robot grounded on cloud.
+
+### 2026-12-09 note (D4 anchor v3: log-verdict -- single pose source + heavy smoothing)
+
+Laptop log (725c433 run) verdicts: /glim_ros/pose IS map-frame
+(src=pose:map alternating with tf-imu, skew=0.0 ms throughout,
+vision alignment frame=map yaw_off=-0.401) -- frame-semantics
+hypothesis dead. The two sources disagreed 10-30 cm per update and
+anchor t drifted meters over the run (GLIM map-frame motion) with
+10-35 cm raw jumps; alpha=0.35 smoothing still passed ~10 cm steps
+at pose rate = visible swimming ("fallen elsewhere" in RViz).
+v3: pose topic as the ONLY source (TF-compose fallback only if its
+frame is ever not map; keep-last-anchor if unresolvable), alpha
+0.35->0.05 (~2 s const, tracks drift, rejects jitter), snap only
+>1 m/0.5 rad. Log spam collapses (no src flapping). Separate,
+unchanged: MuJoCo obstacle-collision fall (known Mars issue) and
+RTF decay 0.64->0.31 in the same log (physics_and_policy stage
+16->70 ms/tick after the fall -- wedged-contact cost suspected).
+Laptop verification of v3 pending.

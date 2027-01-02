@@ -219,10 +219,15 @@ class SmoothAnchorTest(unittest.TestCase):
         for a, b in zip(via_tf[0], via_direct[0]):
             self.assertAlmostEqual(a, b, places=9)
 
-    def test_tf_sourced_wiring(self):
+    def test_pose_topic_wiring(self):
+        # Laptop logs: pose topic is map-frame and agrees with the TF
+        # composition only to ~10-30 cm, so the anchor uses the pose
+        # topic alone (TF-compose only if its frame is ever not map);
+        # mixing sources per-update was itself a jitter source.
         source = (ROOT / 'src/g1_sim/g1_sim/gt_display_anchor.py').read_text()
         self.assertIn("lookup_transform(", source)
-        self.assertIn("'tf-imu'", source)
+        self.assertIn("frame == 'map'", source)
+        self.assertNotIn('tf-imu', source)
         self.assertIn('smooth_anchor(', source)
         self.assertIn('TransformListener', source)
 
