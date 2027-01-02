@@ -3740,7 +3740,7 @@ rather than filled by inference.
 | jointrw4 model_28994 (entropy 0.001) | 29k | 0.391 (0.315) | 0.029 | 0 | — | descending, mean decaying |
 | jointrw5 model_34993 (joint w2.0) | 35k | 0.463 (0.2365) | 0.035 | 30 | 0.61 | precision yes, stability no |
 | jointrw6 model_40992 (w1.0) | 41k | 0.356 (0.280) | 0.028 | 0 | 0.286 | stable again |
-| jointrw7 (w1.5) | ~47k | 0.322 | — | — | — | from campaign-path line only |
+| jointrw7 (w1.5) | — (between 41k and 59k) | 0.322 | — | — | — | from campaign-path line only |
 | jointrw8 | — | — | — | — | — | **NOT RECORDED** (no doc/commit mention) |
 | **jointrw9 model_58989** (w1.5, ent 0.001, eval-matched start sampling + 30 s eps) | 59k | **0.2207** | **0.0206** | **0** | 0.123 | **PHASE D ACCEPTANCE PASS** |
 
@@ -3856,7 +3856,7 @@ window 0.525, dones 0, anchor 1.057/3.464; terrain <=0.08:
 |---|---|---|---|
 | multimotionv2_flat x dance (mjlab M3) | 1.0253 | 0.0598 | 30 s, anchor 0.5178 |
 | multimotionv2_flat x walk1 (mjlab) | 0.6869 | 0.0376 | 30 s, anchor 0.4155 |
-| uniform_flat x walk1 (mjlab / g1_sim) | 0.787 / ~0.8 | — | mjlab 30 s; g1_sim FELL 1.60 s |
+| uniform_flat x walk1 (mjlab / g1_sim) | 0.787 / — | — | mjlab 30 s (anchor 1.42/1.11); g1_sim FELL 1.60 s |
 | PMT flat ckpt x walk_dance raw (g1_sim D2) | ~0.75-0.78 | 0.051 | FELL 2.85 s |
 | PMT flat ckpt x walk1 (g1_sim) | ~0.8 | — | FELL 4.15 s |
 | walkdance_bigmap_teacher (g1_sim, pre-backfill-fix) | worst elbow 0.96 | — | FELL 0.35 s |
