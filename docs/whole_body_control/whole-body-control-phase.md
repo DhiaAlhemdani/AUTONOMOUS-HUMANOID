@@ -3960,3 +3960,12 @@ eval of jointrw9 on supine1, then `mjlab_train_joint.py`
 warm-start jointrw9 model_58989 (exp d2_walk) on supine1,
 ~3000 iters; probe evals supine1 (in-class) + prone1
 (cross-class). Metrics recorded here at run time (standing rule).
+
+FK gate result (owner laptop, 2026-12-09): **PASS both clips** -
+supine1: 269/269 frames, max 1e-6 m, mean 0, p95 0 (worst:
+right_wrist_pitch_link frames 255/267); prone1: 247/247 frames,
+max 1e-6 m, mean 0, p95 0. LAFAN source order = PMT BFS confirmed;
+conversion chain sound. M1 probe unblocked: jointrw9 zero-shot
+baseline eval on supine1, then warm-start probe train (~3000 iters,
+jointrw9 model_58989), then probe evals supine1 + prone1
+(cross-class). Results to be recorded here at run time.
