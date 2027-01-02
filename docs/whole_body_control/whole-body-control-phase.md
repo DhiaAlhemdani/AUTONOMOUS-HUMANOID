@@ -4049,3 +4049,22 @@ supercip builder 2/2 (+fk 2/2, scanner 7/7). Next: curate
 ~16 clips (4 per class supine/prone/side/sit-kneel), convert +
 FK-check, build supercip, offset-reset smoke test, train
 ~8000 iters warm-start probe2 model_67987, eval per class.
+
+Stage-1 curation (2026-12-09, from owner `ls` of getup_clips,
+99 files): 16 segments picked - supine x5 (incl. probe supine1
+`fallAndGetUp1_subject1 5.5-10.8`), prone x4 (incl. probe prone1
+`21.6-26.5`), side x3 (only 3 clean side segments exist:
+fallAndGetUp2_subject2 47.3-53.1 + 77.2-90.1 (12.9 s, longest -
+sets supercip seg_frames), fallAndGetUp3_subject1 80.8-84.8),
+sit-kneel x4. Subjects s1-s5 and all three fallAndGetUp clips
+represented. Rejected: >10 s segments (except the side 12.9 s
+for class coverage), <3 s edges, overlapping duplicate
+detections (subject4 sit-kneel 32.5-40.2/34.3-40.2; subject2
+123.7-136.5-prone/130.1-136.5-supine; subject3 supine
+81.4-87.1/84.4-87.1; subject5 sit-kneel 45.2-53.0/48.4-53.0),
+walk3 incidental segments (incl. 27 s outlier). Supercip:
+seg_frames 675 (13.5 s), GETUP_EPISODE_LENGTH_S=13.5. Gate
+order: convert + FK (16 PASS expected) -> build supercip ->
+reset-offset smoke test -> train 8000 iters warm-start probe2
+model_67987. Exact curated filenames issued to owner
+2026-12-09 (chat log).
