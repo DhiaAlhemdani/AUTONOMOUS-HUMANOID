@@ -3939,3 +3939,24 @@ became a path separator in the output filename
 slug (`sit-kneel`) + per-segment error isolation in the auto loop;
 regression tests (slug unit + auto sit/kneel integration) added,
 7/7 scanner tests pass. Rerun extraction after pull.
+
+Extraction complete + conversion gate (2026-12-09, owner laptop):
+`auto --max-per-clip 25` rerun after the slug fix wrote 99/99 clips
+to `~/g1_pmt/getup_clips` (incl. one 27 s outlier,
+walk3_subject4 194.8-221.7 s supine - curation reject). Probe
+segments converted via `pmt_npz_to_mjlab.py` (supine1, prone1).
+IMPORTANT: the converter is a pure permutation with NO runtime FK
+check ("FK-verified" in its docstring = Phase A dev-time), so a
+clean conversion does not prove the LAFAN source order is PMT BFS.
+New gate: `tools/whole_body_control/fk_check_clip.py` replays
+joint_pos + root pose through MuJoCo FK vs clip body_pos_w
+(tol 1 mm). Sandbox-validated: synthetic mini-model tests 2/2
+(`tests/test_fk_check_clip.py`) and real menagerie g1_mjlab.xml
+(consistent clip max 0.000000 m PASS; two swapped joint columns
+max 0.81 m FAIL). Owner runs it on both converted clips pre-M1
+(if FAIL, also run on unconverted source - pass there means the
+source was already MJCF-order). M1 probe next: baseline zero-shot
+eval of jointrw9 on supine1, then `mjlab_train_joint.py`
+warm-start jointrw9 model_58989 (exp d2_walk) on supine1,
+~3000 iters; probe evals supine1 (in-class) + prone1
+(cross-class). Metrics recorded here at run time (standing rule).
