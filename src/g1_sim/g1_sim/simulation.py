@@ -14,8 +14,10 @@ from .scene import FEATURE_RICH_BOXES, MAPPING_BOXES, SLAM_WALL_TILES
 # FULL_COLLISION in g1_constants.py): simplified capsules/spheres instead
 # of Menagerie's whole-body collision meshes. The foot difference is the
 # big one: seven 1 cm-radius capsules per foot here vs four 5 mm spheres
-# in Menagerie g1.xml. Gated by G1_PMT_COLLISION_PORT=1 (diagnostic until
-# the flat rollout proves it; see phase doc D4 plant bisect).
+# in Menagerie g1.xml. Gated by G1_PMT_COLLISION_PORT=1; PMT runners and
+# the node (when G1_PMT_POLICY is set) default it on -- the PMT policy was
+# trained in this plant and the flat rollout only survives with it plus
+# the free-joint qvel convention fix (phase doc D4, 2026-12-09).
 _MJLAB_COLLISION_SPHERES = (
     ("pelvis_collision", "pelvis", 0.07, (0.0, 0.0, -0.08)),
     ("head_collision", "torso_link", 0.06, (0.0, 0.0, 0.43)),

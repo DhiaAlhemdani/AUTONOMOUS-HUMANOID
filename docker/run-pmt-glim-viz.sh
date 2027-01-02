@@ -20,6 +20,7 @@ pmt_clip=
 pmt_sha256=
 vision_source=scan
 blind_vision=0
+collision_port=1
 
 usage() {
     cat <<'EOF'
@@ -36,6 +37,7 @@ GPU GLIM, NVIDIA OpenGL override, 20 FPS viewer cap, fresh /data run dir.
   --sha256 HEX          Optional ONNX SHA256 pin (G1_PMT_ONNX_SHA256)
   --glim-vision         D4: policy grid from GLIM aligned points (G1_PMT_VISION_SOURCE=glim)
   --blind               D4 comparison: zeroed vision grid (G1_PMT_VISION_BLIND=1; wins over --glim-vision)
+  --no-collision-port   Stock Menagerie collision plant instead of mjlab port (default on)
   -h, --help            Show this help
 EOF
 }
@@ -64,6 +66,10 @@ while (($#)); do
             vision_source=glim; shift ;;
         --blind)
             blind_vision=1; shift ;;
+        --collision-port)
+            collision_port=1; shift ;;
+        --no-collision-port)
+            collision_port=0; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
     esac
@@ -125,6 +131,7 @@ exec "${docker_cmd[@]}" run --rm -it --name g1-sim --gpus all \
     -e G1_PMT_ONNX_SHA256="$pmt_sha256" \
     -e G1_PMT_VISION_SOURCE="$vision_source" \
     -e G1_PMT_VISION_BLIND="$blind_vision" \
+    -e G1_PMT_COLLISION_PORT="$collision_port" \
     -v "$pmt_onnx:/mnt/pmt/policy.onnx:ro" \
     -v "$pmt_clip:/mnt/pmt/clip_bfs.npz:ro" \
     -v /tmp/.X11-unix:/tmp/.X11-unix:ro \

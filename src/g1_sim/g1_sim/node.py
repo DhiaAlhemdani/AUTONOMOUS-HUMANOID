@@ -77,6 +77,10 @@ class G1SimNode(Node):
         locomotion_enabled = self.get_parameter('locomotion').value
         from .locomotion import CommandWatchdog
         self.velocity_watchdog = CommandWatchdog(self.get_parameter('velocity_command_timeout').value)
+        if os.environ.get('G1_PMT_POLICY'):
+            # PMT was trained in the mjlab plant; default to its collision
+            # geometry for PMT runs (explicit G1_PMT_COLLISION_PORT=0 opts out).
+            os.environ.setdefault('G1_PMT_COLLISION_PORT', '1')
         self.sim = G1Simulation(path, with_sensors=self.sensors_enabled, motion_mode=motion_mode,
                                 with_lidar=self.lidar_enabled, fixture_profile=self.fixture_profile,
                                 slam_landmarks=self.get_parameter('slam_landmarks').value,

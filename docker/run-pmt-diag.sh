@@ -23,14 +23,15 @@ seconds=12
 ref_track=0
 dump_feed0=0
 dump_feed_frame=0
-collision_port=0
+collision_port=1
 dump_traj=0
 
 usage() {
     cat <<'EOF'
 Usage: run-pmt-diag.sh [--mode policy|hold] [--mars 0|1] [--vision scan|blind|glim]
-                       [--seconds N] [--ref-track] [--dump-feed0] [--dump-feed-frame N] [--dump-traj] [--collision-port] [--image TAG] [--context NAME]
+                       [--seconds N] [--ref-track] [--dump-feed0] [--dump-feed-frame N] [--dump-traj] [--no-collision-port] [--image TAG] [--context NAME]
                        [--onnx POLICY.onnx --clip CLIP_BFS.npz]
+  --collision-port     mjlab collision plant on (default; --no-collision-port opts out)
 EOF
 }
 
@@ -48,6 +49,7 @@ while (($#)); do
         --dump-feed0) dump_feed0=1; shift ;;
         --dump-feed-frame)   (($# >= 2)) || { echo '--dump-feed-frame requires a value.' >&2; exit 1; }; dump_feed_frame="$2"; shift 2 ;;
         --collision-port) collision_port=1; shift ;;
+        --no-collision-port) collision_port=0; shift ;;
         --dump-traj) dump_traj=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;

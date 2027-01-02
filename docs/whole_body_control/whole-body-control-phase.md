@@ -3477,3 +3477,20 @@ _robot_state fed the policy world linear velocity as
 slots cancelled. Fixed both sides (world lin straight into
 0:3; R.T@ang into 3:6; read ang from +3:+6, lin = R.T@qvel[0:3]);
 verified with a synthetic-instance _robot_state test at yaw90.
+
+### 2026-12-09 note (D4 flat rollout SURVIVES 12.00 s with qvel fix + collision port)
+
+Laptop flat diag at 143c1d9 (--collision-port --dump-traj, scan
+vision): `DIAG_DONE fall_t=None final_t=12.00
+root=[2.603,-0.313,0.759]`, 601 traj steps. Root moves +x/+y from
+step 5 ((+0.042,+0.020) at t=0.10) -- sign-aligned with the anchored
+reference, opposite of the pre-fix (-0.018,-0.031). Pitch/roll stay
+bounded (spawn pitch +15.2 deg from the clip pose; thereafter
+|pitch| <= ~13 deg, |roll| <= ~9 deg, up_z >= 0.97) -- no fall in
+12 s, matching the mjlab-plant ONNX survival. trk_anchor grows to
+4.13 m at 9.4 s then falls back to 1.68 m by 12 s: the robot deviates
+from the reference path but stays upright. Collision port is now
+default-on for PMT (diag + glim-viz runners; node setdefault when
+G1_PMT_POLICY is set; explicit =0/--no-collision-port opts out).
+Next: Mars scan-control diag, then --glim-vision, then blind
+comparison; numeric + video evidence required before D4 is complete.
