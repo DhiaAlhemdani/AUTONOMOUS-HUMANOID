@@ -92,6 +92,7 @@ def main() -> int:
 
     from mjlab_train_vision import (
         add_elevmap_sensor,
+        apply_force_origin,
         apply_sim_contact_budget,
         make_low_terrain,
         make_pmt_observations,
@@ -154,6 +155,12 @@ def main() -> int:
     agent_cfg.critic.class_name = "pmt_vision_models:PmtVisionCritic"
 
     raw_env = ManagerBasedRlEnv(cfg=env_cfg, device=device, render_mode="rgb_array")
+    if os.environ.get("G1_PMT_FORCE_ORIGIN", "").strip() and args.center_env:
+        raise SystemExit(
+            "[video] --center-env and G1_PMT_FORCE_ORIGIN are mutually "
+            "exclusive (TCRS clips spawn at the forced origin)"
+        )
+    apply_force_origin(raw_env, device)
     center_xy = None
     if args.center_env:
         if not args.terrain:

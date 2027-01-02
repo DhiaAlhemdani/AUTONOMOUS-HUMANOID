@@ -72,6 +72,7 @@ def main() -> int:
 
     from mjlab_train_vision import (
         add_elevmap_sensor,
+        apply_force_origin,
         apply_sim_contact_budget,
         make_low_terrain,
         make_pmt_observations,
@@ -124,13 +125,7 @@ def main() -> int:
     agent_cfg.critic.class_name = "pmt_vision_models:PmtVisionCritic"
 
     env = ManagerBasedRlEnv(cfg=env_cfg, device=device)
-    _force_origin = os.environ.get("G1_PMT_FORCE_ORIGIN", "").strip()
-    if _force_origin:
-        _xyz = [float(v) for v in _force_origin.split(",")]
-        env.scene.env_origins[:] = torch.tensor(
-            _xyz, device=device, dtype=torch.float32
-        )
-        print(f"[eval] force-origin -> {_xyz} (TCRS alignment)")
+    apply_force_origin(env, device)
     env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
 
     runner = MjlabOnPolicyRunner(env, asdict(agent_cfg), device=device)

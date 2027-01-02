@@ -3105,3 +3105,19 @@ would learn footholds from corrupted contact physics. Stopped
 (`G1_PMT_NJMAX` override), guarded if the field is absent; wired in
 trainer + eval + render, prints `[sim] njmax 250 -> 1024` at
 startup. Rerun 2B unchanged after pull.
+
+### 2026-12-09 note (stage 2 training done; force-origin readback hardening)
+
+teacher_s1 training completed (~3000 iters from model_42984). Before
+eval, force-origin was hardened in trainer/eval/render
+(`apply_force_origin`): the old trainer/eval hook wrote
+`scene.env_origins[:]` with no readback, and the renderer's
+center-env code documents that on some mjlab versions that write
+silently no-ops (copy-view) — so teacher alignment was unproven.
+New hook writes via the terrain entity AND scene, then
+readback-verifies all envs and fails loud. Renderer gains the hook
+(was missing; mutually exclusive with --center-env). Decision rule:
+if eval (now guaranteed-aligned) performs well, the teacher trained
+aligned and stage 2 passes on video judgment; if eval is poor,
+teacher training may have been misaligned and stage 2 reruns with
+the hardened trainer before stage 3.

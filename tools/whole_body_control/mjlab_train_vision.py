@@ -865,6 +865,38 @@ def _apply_exclude_freeze(runner, tokens: list[str]) -> None:
         )
 
 
+def apply_force_origin(env_raw, device) -> bool:
+    """Pin every env origin to G1_PMT_FORCE_ORIGIN (TCRS alignment).
+
+    Writes via BOTH the terrain entity tensor and scene.env_origins
+    (on some mjlab versions scene.env_origins is a copy-view and a
+    slice write silently no-ops — cf. render center-env), then
+    READBACK-verifies and fails loud on mismatch: a misaligned
+    terrain-conformal reference must never train/render silently.
+    Returns True if applied."""
+    _fo = os.environ.get("G1_PMT_FORCE_ORIGIN", "").strip()
+    if not _fo:
+        return False
+    _xyz = [float(v) for v in _fo.split(",")]
+    _t = torch.tensor(_xyz, device=device, dtype=torch.float32)
+    try:
+        env_raw.scene.terrain.env_origins[:] = _t
+    except Exception:
+        pass
+    env_raw.scene.env_origins[:] = _t
+    _rb = env_raw.scene.env_origins
+    if _rb.numel() and not torch.allclose(
+        _rb, _t.view(1, 3).expand_as(_rb), atol=1e-4
+    ):
+        raise SystemExit(
+            f"[force-origin] FAILED: readback {_rb[0].tolist()} != "
+            f"{_xyz}; refusing misaligned run"
+        )
+    print(f"[force-origin] all env origins -> {_xyz} "
+          "(TCRS alignment, readback verified)")
+    return True
+
+
 class PmtVisionRunner(MotionTrackingOnPolicyRunner):
     def __init__(self, env, train_cfg, log_dir=None, device="cpu", registry_name=None):
         super().__init__(env, train_cfg, log_dir, device, registry_name=registry_name)
@@ -884,15 +916,9 @@ class PmtVisionRunner(MotionTrackingOnPolicyRunner):
         # terrain-conformal reference clip (adapted for the layout at
         # absolute coords, recentered at origin) stays aligned with
         # the seeded terrain instead of being shifted per-patch.
-        _force_origin = os.environ.get("G1_PMT_FORCE_ORIGIN", "").strip()
-        if _force_origin:
-            _xyz = [float(v) for v in _force_origin.split(",")]
-            _raw = getattr(self.env, "env", self.env)
-            _raw.scene.env_origins[:] = torch.tensor(
-                _xyz, device=_raw.device, dtype=torch.float32
-            )
+        _raw = getattr(self.env, "env", self.env)
+        if apply_force_origin(_raw, _raw.device):
             self.env.reset()
-            print(f"[force-origin] all env origins -> {_xyz} (TCRS alignment)")
 
 
 def main() -> None:
