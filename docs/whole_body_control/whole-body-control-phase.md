@@ -3121,3 +3121,27 @@ if eval (now guaranteed-aligned) performs well, the teacher trained
 aligned and stage 2 passes on video judgment; if eval is poor,
 teacher training may have been misaligned and stage 2 reruns with
 the hardened trainer before stage 3.
+
+### 2026-12-09 note (stage 2 teacher eval FAIL — diagnosis open)
+
+teacher_s1 final ckpt `2027-01-01_23-44-41_teacher_s1/model_45983.pt`,
+numeric eval on TCRS clip + seeded terrain + force-origin (hardened,
+readback-verified — eval completed so alignment held in eval):
+joint err mean 0.9441 rad (final 0.546), body_pos 0.0675 m,
+anchor_pos mean 2.08 m / anchor_rot 1.095 rad, ghost pathlen ratio
+0.210 (robot 7.53 m vs ref 35.81 m; speed 0.225 vs 0.977 m/s),
+stride 0.146 vs 0.987 m, double-support 0.638 vs 0.020, dones 7/16
+(ee_body_pos 7, anchor_pos 1; first-death median step 1281),
+seg joint L2 grows 0.67 -> 1.25 across blocks. Verdict printed by
+eval: DOES NOT TRACK. The blind teacher learned survival shuffling,
+not the adapted gait. Teacher video skipped (numeric decisive).
+Prime suspect: training-time force-origin silently no-oped (old
+unverified scene.env_origins write) -> per-env translated terrain
+under an identical reference -> blind tracking impossible -> caution
+collapse (matches stride/path/drift signature). Alternative suspect:
+TCRS clip joint-trajectory jitter from the rebuilt IK (dual-seed
+switching). Discriminators issued (minutes each): (1) eval known-good
+grafted_a on the same TCRS setup — tracks well => clip+eval fine,
+teacher training was broken -> retrain stage 2 hardened; shuffles
+too => clip suspect; (2) clip smoothness stats (per-frame joint
+delta p50/p95/p99/max + joint_vel p99, TCRS vs raw).
