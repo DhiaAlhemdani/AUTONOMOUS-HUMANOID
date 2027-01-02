@@ -1219,14 +1219,25 @@ class PmtTrackingPolicy:
         for i in range(ACT_DIM):
             qpos[int(self._qpos_index[i])] = self.clip["joint_pos"][frame, i]
         qvel[:] = 0.0
-        # Free-joint velocity layout: [0:3] angular, [3:6] linear, local frame.
-        # Joint velocities take the clip frame's values (training does the same).
+        # Free-joint qvel layout is NOT [ang, lin]: MuJoCo stores
+        # [0:3] = linear velocity of the joint origin in the WORLD frame
+        # and [3:6] = angular velocity in the BODY frame (verified
+        # empirically on a minimal free body; locomotion.py likewise
+        # reads angular velocity from +3:+6). Joint velocities take the
+        # clip frame's values (training does the same).
         for i in range(ACT_DIM):
             qvel[int(self._dof_index[i])] = self.clip["joint_vel"][frame, i]
         # Root velocity: training's _reset_robot_state writes the REFERENCE
         # root velocities (body_lin_vel_w / body_ang_vel_w at the reset frame,
-        # plus noise) — not zero. MuJoCo free-joint qvel is body-local, so
-        # rotate world -> base with the just-written root quaternion.
+        # plus noise) — not zero. Per the layout above: world linear
+        # velocity goes straight into qvel[0:3] (after the anchored yaw
+        # rotation); angular velocity is rotated world -> body with the
+        # just-written root quaternion into qvel[3:6]. (Previously the
+        # two were written swapped with R.T applied to both -- decision-5
+        # comment was wrong; spawn parity could not see it because the
+        # same slots were read back, but physics integrated the swapped
+        # vectors from step 1: trajectory compare showed g1 root motion
+        # opposite the reference while joints still matched.)
         blv, bav = self.clip.get("body_lin_vel_w"), self.clip.get("body_ang_vel_w")
         if blv is not None and bav is not None:
             R = mat_from_quat(qpos[self._base_qpos + 3:self._base_qpos + 7])
@@ -1242,8 +1253,9 @@ class PmtTrackingPolicy:
                     _x, _y = float(_v[0]), float(_v[1])
                     _v[0] = _c * _x - _s * _y
                     _v[1] = _s * _x + _c * _y
-            qvel[0:3] = R.T @ _av
-            qvel[3:6] = R.T @ _lv
+            bd = self._base_dof
+            qvel[bd:bd + 3] = _lv            # world-frame linear velocity
+            qvel[bd + 3:bd + 6] = R.T @ _av  # body-frame angular velocity
 
     def _anchored_ref(self, frame: int):
         """(pos, quat) of the clip anchor body at `frame`, through the
@@ -1271,14 +1283,20 @@ class PmtTrackingPolicy:
         mujoco.mj_forward(model, data)
         qpos_j = data.qpos[self._qpos_index]
         qvel_j = data.qvel[self._dof_index]
-        # MuJoCo free joint qvel: [0:3] angular, [3:6] linear — both in the
-        # body-local frame == mjlab root_link_{lin,ang}_vel_b (decision 5).
+        # MuJoCo free-joint qvel: [0:3] linear velocity in the WORLD frame,
+        # [3:6] angular velocity in the BODY frame (see _apply_clip_pose).
+        # mjlab's root_link_lin_vel_b = R_root^T @ v_world and
+        # root_link_ang_vel_b = body angular velocity, so lin needs the
+        # rotation and ang reads directly from +3:+6. (The previous
+        # reading swapped the two -- decision-5 comment was wrong.)
         base = self._base_dof
+        root_R = mat_from_quat(
+            data.qpos[self._base_qpos + 3:self._base_qpos + 7])
         return {
             "robot_joint_pos_rel": qpos_j - self._default,
             "robot_joint_vel": qvel_j,
-            "base_ang_vel_b": data.qvel[base:base + 3],
-            "base_lin_vel_b": data.qvel[base + 3:base + 6],
+            "base_ang_vel_b": data.qvel[base + 3:base + 6],
+            "base_lin_vel_b": root_R.T @ data.qvel[base:base + 3],
             "robot_anchor_pos": data.xpos[self._anchor_id],
             "robot_anchor_quat": data.xquat[self._anchor_id],
             "robot_body_pos": data.xpos[self._track_ids],

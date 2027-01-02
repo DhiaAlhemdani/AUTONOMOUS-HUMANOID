@@ -47,16 +47,18 @@ def main() -> int:
     clip0 = np.asarray(m["clip_root0"], dtype=np.float64)
     c, s = np.cos(yaw), np.sin(yaw)
 
+    rp_g = np.asarray(g["root_qpos"], dtype=np.float64)[:, :3]
+
     def anchored(p):
-        # (N,3) clip-world -> g1 anchored world (xy rotated, z relative)
+        # (N,3) clip-world -> g1 anchored world (xy rotated about spawn,
+        # z relative to each trace's own start via g1's initial root z)
         d = p - clip0
         out = np.empty_like(d)
         out[:, 0] = c * d[:, 0] - s * d[:, 1] + spawn[0]
         out[:, 1] = s * d[:, 0] + c * d[:, 1] + spawn[1]
-        out[:, 2] = d[:, 2] + spawn[2]
+        out[:, 2] = d[:, 2] + rp_g[0, 2]
         return out
 
-    rp_g = np.asarray(g["root_qpos"], dtype=np.float64)[:, :3]
     rp_m = anchored(np.asarray(m["root_pos"], dtype=np.float64))
     q_g = np.asarray(g["joint_pos"], dtype=np.float64)          # BFS
     q_m = np.asarray(m["joint_pos"], dtype=np.float64)[:, _OBS_IDX]  # -> BFS

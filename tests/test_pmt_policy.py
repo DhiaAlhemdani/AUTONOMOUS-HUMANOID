@@ -398,5 +398,23 @@ def test_vision_action_target_absolute_mjlab():
     # (robot at frame s, command at s+1); the vision path must mirror
     # that phase instead of feeding frame 0.
     assert 'self._frame = 1 % self.clip["steps"]' in src
+
+
+def test_freejoint_qvel_convention_mujoco():
+    # MuJoCo free-joint qvel = [linear vel in WORLD frame, angular vel in
+    # BODY frame] (empirically verified on mujoco 3.3.7 + 4.2.0 minimal
+    # models; locomotion.py reads angular from +3:+6 likewise). The
+    # adapter previously assumed [ang, lin] both body-local (decision-5
+    # comment): spawn writes/reads cancelled in parity, but physics
+    # integrated swapped vectors -- g1 root motion ran opposite the
+    # reference from step 1 (trajectory compare, laptop 2026-12-09).
+    src = (
+        Path(__file__).resolve().parents[1]
+        / "src/g1_sim/g1_sim/pmt_policy.py"
+    ).read_text()
+    assert '"base_ang_vel_b": data.qvel[base + 3:base + 6]' in src
+    assert "root_R.T @ data.qvel[base:base + 3]" in src
+    assert "qvel[bd:bd + 3] = _lv" in src
+    assert "qvel[bd + 3:bd + 6] = R.T @ _av" in src
     tea = src.split("def _update_teacher")[1].split("def _update_vision")[0]
     assert "teacher_action_target(self.clip" in tea

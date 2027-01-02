@@ -3459,3 +3459,21 @@ mj_forward at the top of _robot_state; (2) residual contact/
 solver drift -- localized by synchronized per-step trajectory
 dumps from both plants (diag --dump-traj, mjlab onnx
 --dump-traj, diag_compare_traj.py).
+
+### 2026-12-09 note (D4 root cause found: MuJoCo free-joint qvel convention was inverted)
+
+Trajectory compare: root xy diverges in opposite directions
+from step 1 (g1 (-0.004,-0.004) vs mjlab anchored
+(+0.008,+0.006)) while joint RMS is still 0.004 -- initial root
+velocity, not contact drift. Minimal-model experiments (mujoco
+3.3.7 and 4.2.0) prove MuJoCo free-joint qvel is
+[linear velocity in WORLD frame (0:3), angular velocity in BODY
+frame (3:6)] -- locomotion.py already read angular from +3:+6.
+pmt_policy assumed [ang, lin] both body-local (decision 5):
+_apply_clip_pose wrote intended angular into the world-linear
+slots and intended linear into the body-angular slots, and
+_robot_state fed the policy world linear velocity as
+"base_ang_vel_b". Step-0 parity passed only because write/read
+slots cancelled. Fixed both sides (world lin straight into
+0:3; R.T@ang into 3:6; read ang from +3:+6, lin = R.T@qvel[0:3]);
+verified with a synthetic-instance _robot_state test at yaw90.
