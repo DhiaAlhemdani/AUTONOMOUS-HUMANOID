@@ -776,6 +776,33 @@ def build_vision_feed(recs: list[dict], scan: np.ndarray) -> dict:
     return {k: np.asarray(v, dtype=np.float32) for k, v in out.items()}
 
 
+def vision_action_target(default_joint_pos: np.ndarray, scale: np.ndarray,
+                         action: np.ndarray) -> np.ndarray:
+    """ABSOLUTE action target for the mjlab-finetuned vision policy:
+    ``q_target = default + G1_ACTION_SCALE * action`` (per-joint scale
+    from the live plant, ``self._scale``).
+
+    Verified against mjlab source (tasks/tracking/config/g1/env_cfgs.py):
+    ``joint_pos_action.scale = G1_ACTION_SCALE`` (0.25*effort/stiffness)
+    on top of tracking_env_cfg's ``use_default_offset=True`` -- the env
+    grafted_a was finetuned in (mjlab_train_vision, stock
+    Mjlab-Tracking-Flat-Unitree-G1). The residual ``q_ref + a`` mapping
+    used here previously is the PMT-Isaac stepping-stone TEACHER's
+    contract (see teacher_action_target) -- applying it to grafted_a
+    amplified every joint by 1/scale (wrist pitch: x13) and threw the
+    robot within 0.1 s on flat ground (laptop diag 2027-01-02:
+    action0 absmax 3.88 wrist_pitch, step-5 absmax 9.78, fall 0.30 s).
+    """
+    target = np.asarray(default_joint_pos, dtype=np.float64) \
+        + np.asarray(scale, dtype=np.float64) \
+        * np.asarray(action, dtype=np.float64)
+    if target.shape != (ACT_DIM,):
+        raise ValueError(f"vision target shape {target.shape}, expected ({ACT_DIM},)")
+    if not np.isfinite(target).all():
+        raise RuntimeError("non-finite vision action target")
+    return target
+
+
 def teacher_action_target(ref_joint_pos: np.ndarray, action: np.ndarray) -> np.ndarray:
     """Residual action target for the transformer teacher.
 
@@ -1145,11 +1172,12 @@ class PmtTrackingPolicy:
               f"clip0={_feet_clip})", flush=True)
         self._apply_clip_pose(0)
         for i, aid in enumerate(self._act_index):
-            # Teacher/vision targets are q_ref+action: hold q_ref(0), not
-            # the stand default, until the first update() overwrites it.
+            # Teacher targets are q_ref+action: hold q_ref(0) until the
+            # first update(). Vision/flat targets are default+scale*a:
+            # hold the stand default (first update overwrites anyway).
             self.data.ctrl[int(aid)] = (
                 self.clip["joint_pos"][0, i]
-                if (self._teacher or self._vision) else self._default[i])
+                if self._teacher else self._default[i])
         mujoco.mj_forward(model, self.data)
 
     @staticmethod
@@ -1321,8 +1349,9 @@ class PmtTrackingPolicy:
             [self._session.get_outputs()[0].name], feed)[0].reshape(-1)
         if action.shape != (ACT_DIM,) or not np.isfinite(action).all():
             raise RuntimeError(f"bad policy action: shape {action.shape}")
-        # RESIDUAL (finetune stage keeps scale 1.0): q_ref + action.
-        target = teacher_action_target(self.clip["joint_pos"][frame], action)
+        # ABSOLUTE (mjlab finetune env semantics): default + scale*a.
+        # NOT the teacher residual mapping -- see vision_action_target.
+        target = vision_action_target(self._default, self._scale, action)
         for i, aid in enumerate(self._act_index):
             self.data.ctrl[int(aid)] = target[i]
         self._prev_action = action

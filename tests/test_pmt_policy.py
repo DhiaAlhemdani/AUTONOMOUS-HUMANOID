@@ -368,3 +368,31 @@ def test_all_policy_ref_sites_anchored():
     ).read_text()
     assert src.count("self._anchored_ref(") >= 5
     assert 'ref_anchor_pos=self.clip["body_pos_w"]' not in src
+
+
+def test_vision_action_target_absolute_mjlab():
+    # grafted_a was finetuned in mjlab's G1 tracking env: scale =
+    # G1_ACTION_SCALE per joint, use_default_offset=True (verified in
+    # mjlab src tasks/tracking/config/g1/env_cfgs.py). The residual
+    # q_ref+a mapping (teacher contract) applied here threw the robot
+    # on flat ground in 0.3 s (laptop diag 2027-01-02).
+    from g1_sim.pmt_policy import vision_action_target
+    default = np.full(29, 0.2)
+    scale = np.full(29, 0.5)
+    scale[25] = 0.075  # wrist pitch
+    action = np.zeros(29)
+    action[25] = 3.88  # the observed laptop action0 absmax (wrist pitch)
+    tgt = vision_action_target(default, scale, action)
+    np.testing.assert_allclose(tgt[25], 0.2 + 0.075 * 3.88)  # 0.49, not 3.88+
+    np.testing.assert_allclose(tgt[0], 0.2)
+    # Source contract: vision update uses the absolute mapping, teacher
+    # keeps the residual one.
+    src = (
+        Path(__file__).resolve().parents[1]
+        / "src/g1_sim/g1_sim/pmt_policy.py"
+    ).read_text()
+    vis = src.split("def _update_vision")[1].split("def _future_ref")[0]
+    assert "vision_action_target(self._default, self._scale, action)" in vis
+    assert "teacher_action_target" not in vis
+    tea = src.split("def _update_teacher")[1].split("def _update_vision")[0]
+    assert "teacher_action_target(self.clip" in tea

@@ -59,7 +59,7 @@ def _foot_clearances(model, data):
         bot = float(data.geom_xpos[g, 2] - model.geom_size[g, 0])
         d = float(mujoco.mj_ray(model, data, np.array([x, y, bot + 3.0]),
                                 np.array([0.0, 0.0, -1.0]), mask, 1, -1, gid))
-        tz = None if (d < 0 or d > 3.0) else bot + 3.0 - d
+        tz = None if (d < 0 or d > 3.5) else bot + 3.0 - d
         out.append((bn, g, bot, tz, None if tz is None else bot - tz))
     model.geom_group[:] = saved
     return out

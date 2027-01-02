@@ -3317,3 +3317,27 @@ reproduction with Menagerie G1 + repo Mars heightfield (mujoco
   policy walks => Mars plant/contact is the blocker (fix spawn
   handling/contact/spawn-spot, not D4 grid). Flat policy falls =>
   policy/plumbing (action0/tracking lines discriminate).
+
+### 2026-12-09 note (D4 laptop diag decisive: FLAT policy falls 0.30 s -- vision action mapping was residual, training is absolute)
+
+Laptop diag (14f1c14): clip_root0=[-7.282,-3.592,0.742] (8.1 m
+phantom offset existed pre-anchor; anchoring verified live:
+trk_anchor=trk_joint=0.000 at t0, scan0 flat heights +0.78 mask
+1.00, feet dz-planted). But DIAG_ACTION0 absmax=3.877 (joint 25 =
+left_wrist_pitch), rms 1.101; step5 absmax 9.78, trk_joint 4.8,
+fall 0.30 s flat / 0.50 s Mars. Root cause: _update_vision applied
+the PMT-Isaac teacher RESIDUAL mapping q_ref+a (scale 1.0) to
+grafted_a, which was finetuned in mjlab's stock G1 tracking env.
+mjlab source (tasks/tracking/config/g1/env_cfgs.py:37 +
+g1_constants.py:280-288): joint_pos_action.scale = G1_ACTION_SCALE
+(0.25*effort/stiffness per joint; wrist pitch 0.075, legs
+0.35-0.55), use_default_offset=True => target = default +
+G1_ACTION_SCALE*a. Residual mapping amplified wrists x13, legs
+x2-3 and dropped the default offset. Fix: vision_action_target()
+(default+scale*a) in _update_vision, initial ctrl back to default
+for vision; teacher path keeps residual (PMT Isaac contract,
+D2-verified). Unit test pins the mapping + source contract; suites
+57 passed. Mars hold on laptop scene.xml also falls (2.0 s,
+pitch-back) matching sandbox -- Mars plant remains a separate,
+known-hostile issue to retest after the mapping fix. Rerun flat
+diag first: expect survival >>0.3 s.
