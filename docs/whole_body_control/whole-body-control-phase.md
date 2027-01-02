@@ -3220,3 +3220,14 @@ fed by the accumulating aligned-points grid; comparison run with
 aligned_points accumulation instead of the throttled global
 /glim_ros/map, Mars fixture as the terrain scene (stepping-stone
 scene is a follow-up), blind fallback until first aligned pair.
+
+### 2026-12-09 note (D4 laptop run: exporter rsl_rl unwrap fix)
+
+First D4 laptop attempt: BFS clip conversion OK; ONNX export failed
+strict load — exporter unwrapped only upstream PMT formats
+(model_state_dict/state_dict) but grafted_a is an rsl_rl mjlab ckpt
+(actor_state_dict/iter/...), so the whole ckpt dict was fed as the
+state dict. Fix: recognize actor_state_dict (PmtVisionActor.
+state_dict() delegates to inner, keys unprefixed). Also corrected
+runbook flag: exporter CLI is --checkpoint/--out (not --ckpt).
+Docker runner's missing-file guard worked as designed meanwhile.
