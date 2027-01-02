@@ -1,0 +1,170 @@
+"""Laptop-side decisive controls (mjlab venv, from ~/PMT):
+
+  parity - build the training env (flat, PMT six-input obs groups),
+           reset (frame 0), permute obs MJCF->BFS via the training
+           actor's own _permute_obs, and diff slice-by-slice against
+           the g1_sim runtime step-0 feed dump (diag --dump-feed0).
+           Any slice with max|diff| >> 1e-4 is a feed bug.
+  ref    - feedforward reference-tracking rollout in mjlab itself:
+           action = (q_ref(t)-default)/G1_ACTION_SCALE each step
+           (PD targets == q_ref, no policy). Fall time here vs the
+           g1_sim ref-track fall (0.6 s) splits plant vs policy path.
+
+Run (laptop):
+  source ~/mjlab-venv/bin/activate
+  python3 ~/AUTONOMOUS-HUMANOID/tools/whole_body_control/diag_mjlab_parity.py \
+      --mode parity --motion ~/g1_pmt/walk1s2_walkwin_mjlab.npz
+  python3 ~/AUTONOMOUS-HUMANOID/tools/whole_body_control/diag_mjlab_parity.py \
+      --mode ref --motion ~/g1_pmt/walk1s2_walkwin_mjlab.npz
+
+--motion is the MJCF-order (mjlab) clip npz -- the converter source
+that produced walkwin_bfs.npz for g1_sim.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+
+import numpy as np
+
+
+def _neutralize(cfg) -> None:
+    """Match the runtime's fixed setup (dump_mjlab_flat_obs pattern)."""
+    try:
+        cfg.events["foot_friction"].params["ranges"] = (0.6, 0.6)
+    except Exception:
+        pass
+    for ev in ("base_com", "encoder_bias"):
+        cfg.events.pop(ev, None)
+    mc = cfg.commands["motion"]
+    for attr, val in (("joint_position_range", (0.0, 0.0)),
+                      ("pose_range", None), ("velocity_range", None),
+                      ("joint_velocity_range", (0.0, 0.0))):
+        if hasattr(mc, attr):
+            try:
+                setattr(mc, attr, val if val is not None else
+                        {k: (0.0, 0.0) for k in
+                         ("x", "y", "z", "roll", "pitch", "yaw")})
+            except Exception as e:
+                print(f"[parity] WARN could not zero {attr}: {e}")
+    if hasattr(mc, "sampling_mode"):
+        mc.sampling_mode = "start"
+        print("[parity] sampling_mode=start (reset at clip frame 0)")
+
+
+def _pitch_roll(quat_wxyz):
+    w, x, y, z = [float(v) for v in quat_wxyz]
+    pitch = np.degrees(np.arctan2(2 * (w * y + x * z), 1 - 2 * (x * x + y * y)))
+    roll = np.degrees(np.arctan2(2 * (w * x + y * z), 1 - 2 * (y * y + z * z)))
+    return pitch, roll, 1.0 - 2.0 * (x * x + y * y)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--mode", choices=["parity", "ref"], required=True)
+    ap.add_argument("--motion", required=True,
+                    help="MJCF-order mjlab clip npz (converter source)")
+    ap.add_argument("--runtime-feed", default=os.path.expanduser(
+        "~/AUTONOMOUS-HUMANOID/diag_out/runtime_feed0.npz"))
+    ap.add_argument("--steps", type=int, default=600)
+    args = ap.parse_args()
+
+    tools_dir = os.path.dirname(os.path.abspath(__file__))
+    sys.path.insert(0, tools_dir)
+    sys.path.insert(0, os.path.expanduser("~/PMT"))
+
+    import torch
+    from mjlab.envs import ManagerBasedRlEnv
+    from mjlab.tasks.tracking.config.g1.env_cfgs import (
+        unitree_g1_flat_tracking_env_cfg,
+    )
+    from mjlab_train_vision import (apply_sim_contact_budget,
+                                    make_pmt_observations, make_scan_sensor,
+                                    regroup_terrain_geoms)
+
+    cfg = unitree_g1_flat_tracking_env_cfg(play=True)
+    cfg.scene.num_envs = 1
+    cfg.commands["motion"].motion_file = os.path.expanduser(args.motion)
+    _neutralize(cfg)
+    cfg.observations = make_pmt_observations()
+    apply_sim_contact_budget(cfg)
+    cfg.scene.spec_fn = regroup_terrain_geoms
+    cfg.scene.sensors = tuple(cfg.scene.sensors) + (make_scan_sensor(),)
+
+    env = ManagerBasedRlEnv(cfg=cfg, device="cpu")
+    unwrapped = env.unwrapped
+    obs, _ = env.reset()
+    cmd = unwrapped.command_manager.get_term("motion")
+    print(f"[parity] reset time_steps={cmd.time_steps.tolist()} "
+          f"obs groups={ {k: tuple(v.shape) for k, v in obs.items()} }",
+          flush=True)
+
+    if args.mode == "parity":
+        from pmt_vision_models import _permute_obs
+        permuted = _permute_obs({k: v for k, v in obs.items()})
+        rt = np.load(args.runtime_feed)
+        print(f"[parity] runtime feed keys={sorted(rt.files)}")
+        slices = {"policy": [("cmd", 0, 580), ("sonic", 580, 1160),
+                             ("ang", 1160, 1190), ("jp", 1190, 1480),
+                             ("jv", 1480, 1770), ("act", 1770, 2060)]}
+        for name in ("policy", "proprio", "proprio_history",
+                     "command_window", "motion_anchor_delta_window",
+                     "vision"):
+            mj = permuted[name].detach().cpu().numpy().astype(np.float64)
+            rv = np.asarray(rt[name], dtype=np.float64)
+            if mj.shape != rv.shape:
+                print(f"[parity] {name}: SHAPE mjlab={mj.shape} runtime={rv.shape}")
+                continue
+            d = np.abs(mj - rv)
+            print(f"[parity] {name}: max|diff|={d.max():.3e} mean|diff|={d.mean():.3e}")
+            for sname, lo, hi in slices.get(name, []):
+                print(f"[parity]   policy.{sname}: max|diff|={d.reshape(-1)[lo:hi].max():.3e}")
+        return 0
+
+    # --- ref mode: feedforward q_ref tracking in mjlab itself ---
+    robot = unwrapped.scene["robot"]
+    clip = np.load(os.path.expanduser(args.motion))
+    jp_clip = np.asarray(clip["joint_pos"], dtype=np.float64)
+    default = robot.data.default_joint_pos[0].detach().cpu().numpy().astype(np.float64)
+    term = unwrapped.action_manager.get_term("joint_pos")
+    scale = None
+    for attr in ("_scale", "scale"):
+        v = getattr(term, attr, None)
+        if isinstance(v, torch.Tensor) and v.numel() == default.shape[0]:
+            scale = v.detach().cpu().numpy().astype(np.float64).reshape(-1)
+            break
+    if scale is None:
+        from mjlab.asset_zoo.robots.unitree_g1.g1_constants import G1_ACTION_SCALE
+        names = list(robot.joint_names)
+        scale = np.array([G1_ACTION_SCALE[n] for n in names], dtype=np.float64)
+        print(f"[ref] scale from G1_ACTION_SCALE by joint_names ({len(names)} names)")
+    print(f"[ref] default[:4]={default[:4]} scale[:4]={scale[:4]} "
+          f"joint_names[:4]={list(robot.joint_names)[:4]}", flush=True)
+    fall_t = None
+    for i in range(args.steps):
+        t = int(cmd.time_steps[0].item())
+        a = (jp_clip[t] - default) / scale
+        obs, _rew, done, _extras = env.step(
+            torch.tensor(a, dtype=torch.float32).unsqueeze(0))
+        if i % 25 == 0 or i == args.steps - 1:
+            pos = robot.data.root_link_pos_w[0].detach().cpu().numpy()
+            quat = robot.data.root_link_quat_w[0].detach().cpu().numpy()
+            pitch, roll, up_z = _pitch_roll(quat)
+            print(f"[ref] step{i} t={i * 0.02:.2f} clip={t} "
+                  f"root=({pos[0]:+.3f},{pos[1]:+.3f},{pos[2]:+.3f}) "
+                  f"pitch={pitch:+.1f} roll={roll:+.1f} up_z={up_z:.2f} "
+                  f"done={bool(done.any())}", flush=True)
+            if up_z < 0.6 or pos[2] < 0.35:
+                fall_t = i * 0.02
+                break
+        if bool(done.any()):
+            print(f"[ref] env done at step {i} (termination fired)")
+            fall_t = i * 0.02
+            break
+    print(f"[ref] DIAG_MJLAB_REF_DONE fall_t={fall_t}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

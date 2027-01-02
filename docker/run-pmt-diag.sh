@@ -21,11 +21,12 @@ mode=policy
 vision_source=scan
 seconds=12
 ref_track=0
+dump_feed0=0
 
 usage() {
     cat <<'EOF'
 Usage: run-pmt-diag.sh [--mode policy|hold] [--mars 0|1] [--vision scan|blind|glim]
-                       [--seconds N] [--ref-track] [--image TAG] [--context NAME]
+                       [--seconds N] [--ref-track] [--dump-feed0] [--image TAG] [--context NAME]
                        [--onnx POLICY.onnx --clip CLIP_BFS.npz]
 EOF
 }
@@ -41,6 +42,7 @@ while (($#)); do
         --vision)  (($# >= 2)) || { echo '--vision requires a value.' >&2; exit 1; }; vision_source="$2"; shift 2 ;;
         --seconds) (($# >= 2)) || { echo '--seconds requires a value.' >&2; exit 1; }; seconds="$2"; shift 2 ;;
         --ref-track) ref_track=1; shift ;;
+        --dump-feed0) dump_feed0=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
     esac
@@ -83,7 +85,11 @@ elif [[ "$mode" != "hold" ]]; then
     echo "--mode must be policy|hold." >&2; exit 1
 fi
 
+if [[ "$dump_feed0" == "1" ]]; then
+    mkdir -p "$repo/diag_out"
+    mount_args+=(-v "$repo/diag_out:/mnt/diag_out")
+fi
 echo "DIAG mode=$mode mars=$mars vision=$vision_source seconds=$seconds image=$image"
 exec "${docker_cmd[@]}" run --rm \
     "${env_args[@]}" "${mount_args[@]}" \
-    "$image" bash -lc "source /workspace/install/setup.bash && python3 /mnt/diag_pmt_spawn.py --mode $mode --seconds $seconds $([[ $ref_track == 1 ]] && echo --ref-track)"
+    "$image" bash -lc "source /workspace/install/setup.bash && python3 /mnt/diag_pmt_spawn.py --mode $mode --seconds $seconds $([[ $ref_track == 1 ]] && echo --ref-track) $([[ $dump_feed0 == 1 ]] && echo --dump-feed0 /mnt/diag_out/runtime_feed0.npz)"

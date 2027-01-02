@@ -30,3 +30,6 @@ __pycache__/
 /stack-build-*.log
 /stack-build-manifest-*.json
 /4104ccc.patch
+
+# diag outputs (runtime feed dumps)
+diag_out/

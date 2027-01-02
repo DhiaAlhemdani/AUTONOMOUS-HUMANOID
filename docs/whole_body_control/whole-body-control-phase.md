@@ -3359,3 +3359,18 @@ Diag gains --ref-track: ONNX output replaced by exact feedforward
 (q_ref-default)/scale (targets == q_ref). Walks => policy path;
 falls => plant/PD/contact. Plus clip joint-range + full action0
 vector prints.
+
+### 2026-12-09 note (D4 ref-track falls 0.6 s flat too -- plant-vs-policy split needs mjlab-side controls)
+
+Laptop --ref-track (targets == q_ref exactly, flat): pitch grows
+monotonically +15->+63 deg, fall 0.6 s; clip ranges sane (knees
+0.19..1.52, joint_vel absmax 13.25). Feedforward walking may pitch
+over even in a correct plant (no balance feedback), so this does
+not convict the plant -- but policy (0.8 s) barely beats feedforward
+(0.6 s), unlike D2 flat MLP (4.5 s same plant). Static audit now
+complete incl. PMT inner (infer_student_outputs applies normalizers
+internally; exporter wrapper faithful), POLICY_CFG identical
+training vs export, clip chain coherent. Remaining decisive tests
+(laptop, tools/whole_body_control/diag_mjlab_parity.py + diag
+--dump-feed0): (a) mjlab reset obs (permuted BFS) vs runtime feed0
+slice diffs; (b) mjlab feedforward ref-track fall time.
